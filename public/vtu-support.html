@@ -3,33 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Airtime & Data Recharge | @BL SOVEREIGN GATEWAY</title>
+    <title>Instant Airtime & Mobile Data | @BL SOVEREIGN GATEWAY</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
         body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
-        
-        .grid-container {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 25px;
-            width: 100%;
-            max-width: 980px;
-        }
-
-        .card { 
-            background: #1e293b; 
-            border: 1px solid #38bdf8; 
-            border-radius: 16px; 
-            padding: 28px; 
-            box-shadow: 0 20px 25px rgba(0,0,0,0.5); 
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-        }
-
+        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 30px; width: 100%; max-width: 500px; box-shadow: 0 20px 25px rgba(0,0,0,0.5); }
         .brand-header { text-align: center; margin-bottom: 20px; }
-        .brand-header h2 { font-size: 1.25rem; font-weight: 800; color: #38bdf8; margin: 0; }
-        .brand-header p { font-size: 0.72rem; color: #94a3b8; letter-spacing: 1px; margin-top: 3px; text-transform: uppercase; }
+        .brand-header h2 { font-size: 1.3rem; font-weight: 800; color: #38bdf8; margin: 0; }
+        .brand-header p { font-size: 0.75rem; color: #94a3b8; letter-spacing: 1px; margin-top: 2px; text-transform: uppercase; }
 
         .wallet-badge {
             background: #0f172a;
@@ -38,233 +19,223 @@
             padding: 8px 12px;
             font-size: 0.8rem;
             color: #cbd5e1;
-            margin-bottom: 14px;
+            margin-bottom: 16px;
             display: flex;
             justify-content: space-between;
             align-items: center;
         }
 
         .form-group { margin-bottom: 14px; }
-        label { display: block; font-size: 0.85rem; color: #cbd5e1; margin-bottom: 6px; font-weight: 600; }
+        label { display: block; font-size: 0.85rem; color: #cbd5e1; margin-bottom: 6px; }
         input, select { width: 100%; padding: 12px; border-radius: 8px; background: #0f172a; border: 1px solid #334155; color: #fff; font-size: 0.9rem; outline: none; }
         input:focus, select:focus { border-color: #38bdf8; }
 
-        .payment-options { display: flex; gap: 8px; margin: 15px 0; }
-        .pay-option { flex: 1; padding: 10px 4px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; text-align: center; cursor: pointer; font-size: 0.75rem; font-weight: 600; color: #cbd5e1; }
+        .price-tag { font-size: 0.8rem; color: #10b981; font-weight: 700; margin-top: 4px; display: block; }
+
+        .payment-options { display: flex; gap: 10px; margin: 15px 0; }
+        .pay-option { flex: 1; padding: 10px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; text-align: center; cursor: pointer; font-size: 0.8rem; font-weight: 600; color: #cbd5e1; }
         .pay-option.active { border-color: #38bdf8; color: #38bdf8; background: rgba(56, 189, 248, 0.1); }
 
-        .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 0.95rem; margin-top: 10px; }
+        .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; margin-top: 10px; }
         .btn-submit:hover { background: #059669; }
 
         .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); align-items: center; justify-content: center; z-index: 1000; }
         .modal-box { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 24px; width: 90%; max-width: 440px; text-align: center; }
-        .modal-btn { background: #0ea5e9; color: #fff; border: none; padding: 10px 24px; border-radius: 8px; font-weight: 700; cursor: pointer; margin-top: 12px; }
-
-        @media (max-width: 768px) {
-            .grid-container { grid-template-columns: 1fr; }
-        }
     </style>
 </head>
 <body>
 
-<div class="grid-container">
-
-    <!-- COLUMN 1: INSTANT AIRTIME RECHARGE -->
-    <div class="card">
-        <div>
-            <div class="brand-header">
-                <h2>📞 INSTANT AIRTIME</h2>
-                <p>ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY</p>
-            </div>
-            <div class="wallet-badge" id="airtimeWalletBanner">
-                <span>💼 Gateway Wallet:</span>
-                <strong id="airtimeWalletDisplay" style="color:#10b981;">₦0.00</strong>
-            </div>
-        </div>
-
-        <form id="airtimeForm">
-            <div class="form-group">
-                <label>Select Network Operator *</label>
-                <select id="airtimeNetworkSelect" required>
-                    <option value="MTN Nigeria">MTN Nigeria</option>
-                    <option value="Airtel Nigeria">Airtel Nigeria</option>
-                    <option value="Glo Nigeria">Glo Nigeria</option>
-                    <option value="9mobile Nigeria">9mobile Nigeria</option>
-                </select>
-            </div>
-
-            <div class="form-group">
-                <label>Phone Number *</label>
-                <input type="tel" id="airtimePhoneNumber" placeholder="08012345678" maxlength="11" required>
-            </div>
-
-            <div class="form-group">
-                <label>Airtime Amount (₦) *</label>
-                <input type="number" id="airtimeAmount" placeholder="1000" min="50" required>
-            </div>
-
-            <label>Payment Method</label>
-            <div class="payment-options">
-                <div class="pay-option active" onclick="setPayMethod('WALLET', this, 'AIRTIME')">💼 Wallet</div>
-                <div class="pay-option" onclick="setPayMethod('TRANSFER', this, 'AIRTIME')">🏦 Dynamic 15-Min NUBAN</div>
-            </div>
-
-            <button type="submit" class="btn-submit" id="airtimeSubmitBtn">Buy Airtime</button>
-        </form>
+<div class="card">
+    <div class="brand-header">
+        <h2 id="cardTitle">📞 INSTANT AIRTIME & MOBILE DATA</h2>
+        <p>ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY</p>
     </div>
 
-    <!-- COLUMN 2: MOBILE DATA BUNDLES -->
-    <div class="card">
-        <div>
-            <div class="brand-header">
-                <h2>📶 MOBILE DATA BUNDLES</h2>
-                <p>ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY</p>
-            </div>
-            <div class="wallet-badge" id="dataWalletBanner">
-                <span>💼 Gateway Wallet:</span>
-                <strong id="dataWalletDisplay" style="color:#10b981;">₦0.00</strong>
-            </div>
-        </div>
-
-        <form id="dataForm">
-            <div class="form-group">
-                <label>Select Network Operator *</label>
-                <select id="dataNetworkSelect" required onchange="updateDataPlans()">
-                    <option value="MTN Nigeria">MTN Nigeria</option>
-                    <option value="Airtel Nigeria">Airtel Nigeria</option>
-                    <option value="Glo Nigeria">Glo Nigeria</option>
-                    <option value="9mobile Nigeria">9mobile Nigeria</option>
-                </select>
-            </div>
-
-            <div class="form-group">
-                <label>Select Data Plan *</label>
-                <select id="dataPlanSelect" required></select>
-            </div>
-
-            <div class="form-group">
-                <label>Recipient Phone Number *</label>
-                <input type="tel" id="dataPhoneNumber" placeholder="08012345678" maxlength="11" required>
-            </div>
-
-            <label>Payment Method</label>
-            <div class="payment-options">
-                <div class="pay-option active" onclick="setPayMethod('WALLET', this, 'DATA')">💼 Wallet</div>
-                <div class="pay-option" onclick="setPayMethod('TRANSFER', this, 'DATA')">🏦 Dynamic 15-Min NUBAN</div>
-            </div>
-
-            <button type="submit" class="btn-submit" id="dataSubmitBtn">Purchase Data Bundle</button>
-        </form>
+    <div class="wallet-badge">
+        <span>💼 Gateway Wallet:</span>
+        <strong id="walletBalanceDisplay" style="color:#10b981;">₦0.00</strong>
     </div>
 
+    <form id="vtuForm">
+        <div class="form-group">
+            <label>Select VTU Service Type *</label>
+            <select id="vtuCategory" onchange="handleVtuCategoryChange()" required>
+                <option value="AIRTIME">Instant Airtime Top-Up</option>
+                <option value="DATA">Mobile Data Bundles</option>
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label>Select Network Operator *</label>
+            <select id="networkSelect" onchange="handleNetworkChange()" required>
+                <option value="01" data-name="MTN Nigeria">MTN Nigeria</option>
+                <option value="02" data-name="Glo Nigeria">Glo Nigeria</option>
+                <option value="03" data-name="9mobile (T2)">9mobile (T2)</option>
+                <option value="04" data-name="Airtel Nigeria">Airtel Nigeria</option>
+            </select>
+        </div>
+
+        <div class="form-group" id="dataPlanGroup" style="display:none;">
+            <label>Select Data Plan *</label>
+            <select id="dataPlanSelect" onchange="updateDataAmount()"></select>
+            <span class="price-tag" id="dataPlanNotice">Select a data bundle to set amount.</span>
+        </div>
+
+        <div class="form-group">
+            <label id="phoneLabel">Phone Number *</label>
+            <input type="tel" id="phoneInput" value="08012345678" placeholder="08012345678" required>
+        </div>
+
+        <div class="form-group">
+            <label id="amountLabel">Airtime Amount (₦) *</label>
+            <input type="number" id="amount" value="1000" min="50" required>
+        </div>
+
+        <label>Payment Method</label>
+        <div class="payment-options">
+            <div class="pay-option active" onclick="setPayMethod('WALLET', this)">💼 Wallet</div>
+            <div class="pay-option" onclick="setPayMethod('TRANSFER', this)">🏦 Dynamic 15-Min NUBAN</div>
+        </div>
+
+        <button type="submit" class="btn-submit" id="submitBtn">Buy Airtime</button>
+    </form>
 </div>
 
-<!-- Universal Modal Popup for Receipts, Wallet Alerts & Dynamic Virtual Accounts -->
 <div class="modal-overlay" id="customModal">
     <div class="modal-box">
         <h3 style="color:#38bdf8; margin-bottom:12px;">@BL SOVEREIGN GATEWAY</h3>
         <div id="modalBody" style="font-size:0.9rem; color:#cbd5e1; line-height:1.5; margin-bottom:15px; text-align:left;"></div>
-        <button class="modal-btn" onclick="closeModal()">Close</button>
+        <button onclick="document.getElementById('customModal').style.display='none'" style="margin-top:12px; padding:8px 20px; background:#0ea5e9; color:#fff; border:none; border-radius:6px; cursor:pointer; font-weight:700;">Close</button>
     </div>
 </div>
 
 <script>
-let selectedPayMethodAirtime = 'WALLET';
-let selectedPayMethodData = 'WALLET';
-
-function getActiveMerchant() {
-    const rawSession = localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession') || '{}';
-    try { return JSON.parse(rawSession); } catch(err) { return {}; }
-}
-
-function refreshWalletIndicators() {
-    const merchant = getActiveMerchant();
-    const airEl = document.getElementById('airtimeWalletDisplay');
-    const dataEl = document.getElementById('dataWalletDisplay');
-
-    if (!merchant.phone) {
-        airEl.textContent = 'Not Signed In';
-        airEl.style.color = '#f59e0b';
-        dataEl.textContent = 'Not Signed In';
-        dataEl.style.color = '#f59e0b';
-        return;
-    }
-
-    const bal = parseFloat(merchant.balance || 0);
-    const formatted = `₦${bal.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
-    const label = bal <= 0 ? `${formatted} (Empty)` : formatted;
-    const color = bal <= 0 ? '#ef4444' : '#10b981';
-
-    airEl.textContent = label;
-    airEl.style.color = color;
-    dataEl.textContent = label;
-    dataEl.style.color = color;
-}
-
-const dataPlans = {
-    "MTN Nigeria": [
-        { plan: "100MB Daily Plan (24 Hours)", price: 100 },
-        { plan: "350MB 2-Day Plan", price: 200 },
-        { plan: "750MB 3-Day Plan", price: 500 },
-        { plan: "1.0GB Weekly Plan (7 Days)", price: 350 },
-        { plan: "1.0GB SME Data (30 Days)", price: 300 },
-        { plan: "2.0GB SME Data (30 Days)", price: 600 },
-        { plan: "5.0GB SME Data (30 Days)", price: 1500 }
+const DATA_PLANS_BY_NETWORK = {
+    '01': [
+        { code: '1000', name: '100MB Daily Plan (24 Hours)', amount: 100 },
+        { code: '500', name: '500MB SME Data (30 Days)', amount: 300 },
+        { code: '1000.01', name: '1GB SME Data (30 Days)', amount: 550 },
+        { code: '2000', name: '2GB SME Data (30 Days)', amount: 1100 },
+        { code: '3000', name: '3GB SME Data (30 Days)', amount: 1650 },
+        { code: '5000', name: '5GB SME Data (30 Days)', amount: 2750 }
     ],
-    "Airtel Nigeria": [
-        { plan: "100MB Daily Plan (24 Hours)", price: 100 },
-        { plan: "300MB 2-Day Plan", price: 200 },
-        { plan: "750MB 14-Day Plan", price: 500 },
-        { plan: "1.5GB Monthly Data (30 Days)", price: 1000 },
-        { plan: "3.0GB Monthly Data (30 Days)", price: 1500 }
+    '02': [
+        { code: 'glo-500mb', name: '500MB Data Plan (14 Days)', amount: 250 },
+        { code: 'glo-1gb', name: '1GB Data Plan (30 Days)', amount: 500 },
+        { code: 'glo-2gb', name: '2GB Data Plan (30 Days)', amount: 1000 },
+        { code: 'glo-5gb', name: '5GB Data Plan (30 Days)', amount: 2500 }
     ],
-    "Glo Nigeria": [
-        { plan: "150MB Daily Plan (24 Hours)", price: 100 },
-        { plan: "350MB 2-Day Plan", price: 200 },
-        { plan: "1.05GB Evening/Weekend Plan", price: 500 },
-        { plan: "1.35GB Monthly Data (30 Days)", price: 500 },
-        { plan: "2.9GB Monthly Data (30 Days)", price: 1000 }
+    '03': [
+        { code: '9mobile-500mb', name: '500MB Data Plan (30 Days)', amount: 250 },
+        { code: '9mobile-1gb', name: '1GB Data Plan (30 Days)', amount: 500 },
+        { code: '9mobile-2gb', name: '2GB Data Plan (30 Days)', amount: 1000 },
+        { code: '9mobile-5gb', name: '5GB Data Plan (30 Days)', amount: 2500 }
     ],
-    "9mobile Nigeria": [
-        { plan: "100MB Daily Plan (24 Hours)", price: 100 },
-        { plan: "650MB 7-Day Weekly Plan", price: 500 },
-        { plan: "1.0GB Monthly Data (30 Days)", price: 1000 },
-        { plan: "2.5GB Monthly Data (30 Days)", price: 1500 }
+    '04': [
+        { code: 'airtel-500mb', name: '500MB Data Plan (30 Days)', amount: 300 },
+        { code: 'airtel-1gb', name: '1GB Data Plan (30 Days)', amount: 550 },
+        { code: 'airtel-2gb', name: '2GB Data Plan (30 Days)', amount: 1100 },
+        { code: 'airtel-5gb', name: '5GB Data Plan (30 Days)', amount: 2750 }
     ]
 };
 
-function updateDataPlans() {
-    const network = document.getElementById('dataNetworkSelect').value;
-    const planSelect = document.getElementById('dataPlanSelect');
-    planSelect.innerHTML = '';
-    
-    (dataPlans[network] || []).forEach(p => {
-        const opt = document.createElement('option');
-        opt.value = p.price;
-        opt.dataset.planName = p.plan;
-        opt.textContent = `${p.plan} — ₦${p.price.toLocaleString('en-NG')}`;
-        planSelect.appendChild(opt);
-    });
+let selectedPayMethod = 'WALLET';
+
+function getActiveMerchant() {
+    const rawSession = localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession') || '{}';
+    try { return JSON.parse(rawSession); } catch (err) { return {}; }
 }
 
-function setPayMethod(method, el, section) {
-    if (section === 'AIRTIME') {
-        selectedPayMethodAirtime = method;
-    } else {
-        selectedPayMethodData = method;
+function refreshWalletIndicator() {
+    const merchant = getActiveMerchant();
+    const displayEl = document.getElementById('walletBalanceDisplay');
+    if (!merchant.phone) {
+        displayEl.textContent = 'Not Signed In';
+        displayEl.style.color = '#f59e0b';
+        return;
     }
-    el.parentElement.querySelectorAll('.pay-option').forEach(opt => opt.classList.remove('active'));
+    const bal = parseFloat(merchant.balance || 0);
+    const formatted = `₦${bal.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
+    displayEl.textContent = bal <= 0 ? `${formatted} (Empty)` : formatted;
+    displayEl.style.color = bal <= 0 ? '#ef4444' : '#10b981';
+}
+
+function populateDataPlans() {
+    const netCode = document.getElementById('networkSelect').value || '01';
+    const planSelect = document.getElementById('dataPlanSelect');
+    const plans = DATA_PLANS_BY_NETWORK[netCode] || DATA_PLANS_BY_NETWORK['01'];
+
+    planSelect.innerHTML = '';
+    plans.forEach((plan) => {
+        const opt = document.createElement('option');
+        opt.value = plan.code;
+        opt.setAttribute('data-price', plan.amount);
+        opt.setAttribute('data-name', plan.name);
+        opt.textContent = `${plan.name} — ₦${plan.amount.toLocaleString('en-NG')}`;
+        planSelect.appendChild(opt);
+    });
+
+    updateDataAmount();
+}
+
+function updateDataAmount() {
+    const planSelect = document.getElementById('dataPlanSelect');
+    const selected = planSelect.options[planSelect.selectedIndex];
+    if (!selected) return;
+
+    const price = parseFloat(selected.getAttribute('data-price') || '0');
+    document.getElementById('amount').value = price > 0 ? price : 0;
+    document.getElementById('dataPlanNotice').textContent = price > 0
+        ? `Selected Bundle Rate: ₦${price.toLocaleString('en-NG')}`
+        : 'Select a valid data bundle.';
+}
+
+function handleVtuCategoryChange() {
+    const category = document.getElementById('vtuCategory').value;
+    const dataPlanGroup = document.getElementById('dataPlanGroup');
+    const phoneLabel = document.getElementById('phoneLabel');
+    const amountLabel = document.getElementById('amountLabel');
+    const amountInput = document.getElementById('amount');
+    const submitBtn = document.getElementById('submitBtn');
+    const cardTitle = document.getElementById('cardTitle');
+
+    if (category === 'DATA') {
+        cardTitle.textContent = '📶 MOBILE DATA BUNDLES';
+        dataPlanGroup.style.display = 'block';
+        phoneLabel.textContent = 'Recipient Phone Number *';
+        amountLabel.textContent = 'Bundle Amount (₦) *';
+        amountInput.readOnly = true;
+        submitBtn.textContent = 'Purchase Data Bundle';
+        populateDataPlans();
+    } else {
+        cardTitle.textContent = '📞 INSTANT AIRTIME';
+        dataPlanGroup.style.display = 'none';
+        phoneLabel.textContent = 'Phone Number *';
+        amountLabel.textContent = 'Airtime Amount (₦) *';
+        amountInput.readOnly = false;
+        if (!amountInput.value || parseFloat(amountInput.value) <= 0) {
+            amountInput.value = '1000';
+        }
+        submitBtn.textContent = 'Buy Airtime';
+    }
+}
+
+function handleNetworkChange() {
+    if (document.getElementById('vtuCategory').value === 'DATA') {
+        populateDataPlans();
+    }
+}
+
+function setPayMethod(method, el) {
+    selectedPayMethod = method;
+    document.querySelectorAll('.pay-option').forEach((opt) => opt.classList.remove('active'));
     el.classList.add('active');
 }
 
-function closeModal() {
-    document.getElementById('customModal').style.display = 'none';
-}
-
-function showWalletErrorModal(message) {
+function showErrorModal(message) {
     document.getElementById('modalBody').innerHTML = `
         <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid #ef4444; text-align:center;">
-            <p style="color:#ef4444; font-weight:800; font-size:1rem; margin-bottom:8px;">❌ WALLET PAYMENT DECLINED</p>
+            <p style="color:#ef4444; font-weight:800; font-size:1rem; margin-bottom:8px;">❌ VTU TRANSACTION DECLINED</p>
             <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:10px;">${message}</p>
             <a href="/dashboard" style="color:#38bdf8; font-size:0.8rem; text-decoration:underline;">Fund your wallet via GTBank Virtual Account</a>
         </div>
@@ -272,182 +243,93 @@ function showWalletErrorModal(message) {
     document.getElementById('customModal').style.display = 'flex';
 }
 
-function renderReceipt(data) {
-    const modalBody = document.getElementById('modalBody');
-    const isSuccess = data.status === 'success';
-    modalBody.innerHTML = `
-        <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid ${isSuccess ? '#10b981' : '#ef4444'};">
-            <p style="color:${isSuccess ? '#10b981' : '#ef4444'}; font-weight:800; font-size:1rem; margin-bottom:8px;">${isSuccess ? '✅ TRANSACTION SUCCESSFUL' : '❌ TRANSACTION DECLINED'}</p>
-            <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Transaction Ref:</strong> <span style="color:#38bdf8;">${data.orderRef}</span></p>
-            <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Service:</strong> ${data.serviceTitle}</p>
-            <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Recipient:</strong> ${data.recipient}</p>
-            <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Amount Charged:</strong> ₦${parseFloat(data.amount).toLocaleString('en-NG', {minimumFractionDigits:2})}</p>
-            <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Payment Method:</strong> ${data.paymentMethod}</p>
-            <p style="font-size:0.7rem; color:#94a3b8; margin-top:10px; border-top:1px dashed #334155; padding-top:6px;">Squad Gateway Verified & Auto-Released</p>
-        </div>
-    `;
-    document.getElementById('customModal').style.display = 'flex';
-}
-
-updateDataPlans();
-refreshWalletIndicators();
-
-/* ==========================================
-1. AIRTIME FORM SUBMISSION
-   ========================================== */
-document.getElementById('airtimeForm').addEventListener('submit', async (e) => {
+document.getElementById('vtuForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const btn = document.getElementById('airtimeSubmitBtn');
-    btn.disabled = true;
-    btn.textContent = 'Processing...';
+    const btn = document.getElementById('submitBtn');
+    const originalBtnText = btn.textContent;
 
-    const merchant = getActiveMerchant();
-    const network = document.getElementById('airtimeNetworkSelect').value;
-    const phone = document.getElementById('airtimePhoneNumber').value;
-    const amount = parseFloat(document.getElementById('airtimeAmount').value);
-    const txRef = `BLSG-AIR-${Date.now()}`;
-
-    try {
-        if (selectedPayMethodAirtime === 'WALLET') {
-            if (!merchant.phone) {
-                showWalletErrorModal('You are not signed in. Please sign in to pay from your wallet or select Dynamic 15-Min NUBAN.');
-                btn.disabled = false;
-                btn.textContent = 'Buy Airtime';
-                return;
-            }
-
-            const res = await fetch('/api/v1/checkout/wallet', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({
-                    merchantPhone: merchant.phone,
-                    serviceType: `Airtime (${network})`,
-                    targetInput: phone,
-                    amount: amount,
-                    reference: txRef
-                })
-            });
-
-            const data = await res.json();
-            if (res.ok && (data.status === 'success' || data.success)) {
-                if (data.newBalance !== undefined) {
-                    merchant.balance = data.newBalance;
-                    localStorage.setItem('activeMerchant', JSON.stringify(merchant));
-                    refreshWalletIndicators();
-                }
-                renderReceipt({ status: 'success', orderRef: data.txRef || txRef, serviceTitle: `Airtime (${network})`, recipient: phone, amount: amount, paymentMethod: 'Gateway Wallet Balance' });
-            } else {
-                if (data.currentBalance !== undefined) {
-                    merchant.balance = data.currentBalance;
-                    localStorage.setItem('activeMerchant', JSON.stringify(merchant));
-                    refreshWalletIndicators();
-                }
-                showWalletErrorModal(data.message || 'Wallet balance is empty or insufficient.');
-            }
-        } else {
-            const res = await fetch('/api/v1/checkout/dynamic-account', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({
-                    serviceType: `Airtime (${network})`,
-                    targetInput: phone,
-                    amount: amount,
-                    email: merchant.email || 'checkout@alltimebusiness.com.ng',
-                    channel: 'va'
-                })
-            });
-            const data = await res.json();
-
-            if (res.ok && data.status === 'success') {
-                const chk = data.checkout;
-                document.getElementById('modalBody').innerHTML = `
-                    <div style="text-align:center;">
-                        <h3 style="color:#38bdf8; margin-bottom:6px;">⏱️ 15-Min Dynamic Checkout NUBAN</h3>
-                        <p style="font-size:0.8rem; color:#cbd5e1; margin-bottom:8px;">Transfer exact total (Principal + Gateway/Squad Fees & VAT):</p>
-                        <div style="background:#0f172a; padding:12px; border-radius:8px; margin:10px 0; border:1px dashed #38bdf8;">
-                            <p style="font-size:0.75rem; color:#94a3b8;">${chk.virtualBank} (${chk.accountName})</p>
-                            <p style="font-size:1.4rem; font-weight:800; color:#f59e0b; margin:6px 0;">${chk.virtualNuban}</p>
-                            <p style="font-size:1rem; color:#10b981; font-weight:700;">₦${chk.expectedAmount.toLocaleString('en-NG')}</p>
-                        </div>
-                        <p style="font-size:0.7rem; color:#38bdf8;">Ref: <strong>${data.orderRef}</strong></p>
-                        <small style="color:#f97316; display:block; margin-top:6px;">⏳ Account expires in 15 minutes. Airtime dispatches automatically upon payment.</small>
-                    </div>
-                `;
-                document.getElementById('customModal').style.display = 'flex';
-            } else {
-                showWalletErrorModal(data.message || 'Failed to generate dynamic account.');
-            }
-        }
-    } catch (err) {
-        showWalletErrorModal('Server communication error. Please try again.');
-    }
-
-    btn.disabled = false;
-    btn.textContent = 'Buy Airtime';
-});
-
-/* ==========================================
-2. DATA BUNDLE FORM SUBMISSION
-   ========================================== */
-document.getElementById('dataForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const btn = document.getElementById('dataSubmitBtn');
-    btn.disabled = true;
-    btn.textContent = 'Processing...';
-
-    const merchant = getActiveMerchant();
-    const network = document.getElementById('dataNetworkSelect').value;
+    const category = document.getElementById('vtuCategory').value;
+    const netSelect = document.getElementById('networkSelect');
+    const networkCode = netSelect.value;
+    const networkName = netSelect.options[netSelect.selectedIndex]?.getAttribute('data-name') || networkCode;
     const planSelect = document.getElementById('dataPlanSelect');
-    const amount = parseFloat(planSelect.value);
-    const planName = planSelect.options[planSelect.selectedIndex].dataset.planName;
-    const phone = document.getElementById('dataPhoneNumber').value;
-    const txRef = `BLSG-DATA-${Date.now()}`;
+    const selectedPlan = planSelect.options[planSelect.selectedIndex];
+    const planCode = category === 'DATA' ? (selectedPlan?.value || '') : '';
+    const planName = category === 'DATA' ? (selectedPlan?.getAttribute('data-name') || 'Data Bundle') : '';
+
+    const targetInput = document.getElementById('phoneInput').value.trim();
+    const amount = parseFloat(document.getElementById('amount').value);
+
+    if (!targetInput || isNaN(amount) || amount <= 0) {
+        showErrorModal('Please enter a valid recipient phone number and amount.');
+        return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = 'Processing via ClubKonnect...';
+
+    const serviceType = category === 'DATA' ? `data (${networkName})` : `airtime (${networkName})`;
+    const serviceLabel = category === 'DATA' ? `${networkName} — ${planName}` : `${networkName} Airtime`;
+    const txRef = `BLSG-VTU-${Date.now()}`;
+    const merchant = getActiveMerchant();
 
     try {
-        if (selectedPayMethodData === 'WALLET') {
+        if (selectedPayMethod === 'WALLET') {
             if (!merchant.phone) {
-                showWalletErrorModal('You are not signed in. Please sign in to pay from your wallet or select Dynamic 15-Min NUBAN.');
+                showErrorModal('You are not signed in. Please sign in to pay from your wallet or choose Dynamic 15-Min NUBAN.');
                 btn.disabled = false;
-                btn.textContent = 'Purchase Data Bundle';
+                btn.textContent = originalBtnText;
                 return;
             }
 
-            const res = await fetch('/api/v1/checkout/wallet', {
+            const res = await fetch('/api/v1/vtu/purchase', {
                 method: 'POST',
-                headers: {'Content-Type': 'application/json'},
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     merchantPhone: merchant.phone,
-                    serviceType: `Data (${network} - ${planName})`,
-                    targetInput: phone,
-                    amount: amount,
+                    serviceType,
+                    networkCode,
+                    planCode,
+                    targetInput,
+                    amount,
                     reference: txRef
                 })
             });
 
             const data = await res.json();
+
             if (res.ok && (data.status === 'success' || data.success)) {
                 if (data.newBalance !== undefined) {
                     merchant.balance = data.newBalance;
-                    localStorage.setItem('activeMerchant', JSON.stringify(merchant));
-                    refreshWalletIndicators();
+                    const serialized = JSON.stringify(merchant);
+                    localStorage.setItem('activeMerchant', serialized);
+                    localStorage.setItem('merchantSession', serialized);
+                    refreshWalletIndicator();
                 }
-                renderReceipt({ status: 'success', orderRef: data.txRef || txRef, serviceTitle: `Data (${network} - ${planName})`, recipient: phone, amount: amount, paymentMethod: 'Gateway Wallet Balance' });
+
+                document.getElementById('modalBody').innerHTML = `
+                    <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid #10b981;">
+                        <p style="color:#10b981; font-weight:800; font-size:1rem; margin-bottom:8px;">✅ VTU DISPATCH SUCCESSFUL</p>
+                        <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Reference:</strong> <span style="color:#38bdf8;">${data.orderRef || txRef}</span></p>
+                        <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Service:</strong> ${serviceLabel}</p>
+                        <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Recipient:</strong> ${targetInput}</p>
+                        <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Amount Charged:</strong> ₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
+                    </div>
+                `;
+                document.getElementById('customModal').style.display = 'flex';
             } else {
-                if (data.currentBalance !== undefined) {
-                    merchant.balance = data.currentBalance;
-                    localStorage.setItem('activeMerchant', JSON.stringify(merchant));
-                    refreshWalletIndicators();
-                }
-                showWalletErrorModal(data.message || 'Wallet balance is empty or insufficient.');
+                showErrorModal(data.message || 'Insufficient wallet balance.');
             }
         } else {
             const res = await fetch('/api/v1/checkout/dynamic-account', {
                 method: 'POST',
-                headers: {'Content-Type': 'application/json'},
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    serviceType: `Data (${network} - ${planName})`,
-                    targetInput: phone,
-                    amount: amount,
+                    serviceType,
+                    networkCode,
+                    planCode,
+                    targetInput,
+                    amount,
                     email: merchant.email || 'checkout@alltimebusiness.com.ng',
                     channel: 'va'
                 })
@@ -459,28 +341,33 @@ document.getElementById('dataForm').addEventListener('submit', async (e) => {
                 document.getElementById('modalBody').innerHTML = `
                     <div style="text-align:center;">
                         <h3 style="color:#38bdf8; margin-bottom:6px;">⏱️ 15-Min Dynamic Checkout NUBAN</h3>
-                        <p style="font-size:0.8rem; color:#cbd5e1; margin-bottom:8px;">Transfer exact total (Principal + Gateway/Squad Fees & VAT):</p>
+                        <p style="font-size:0.8rem; color:#cbd5e1; margin-bottom:8px;">Transfer exact total (VTU + Gateway/Squad Fees & VAT):</p>
                         <div style="background:#0f172a; padding:12px; border-radius:8px; margin:10px 0; border:1px dashed #38bdf8;">
                             <p style="font-size:0.75rem; color:#94a3b8;">${chk.virtualBank} (${chk.accountName})</p>
                             <p style="font-size:1.4rem; font-weight:800; color:#f59e0b; margin:6px 0;">${chk.virtualNuban}</p>
                             <p style="font-size:1rem; color:#10b981; font-weight:700;">₦${chk.expectedAmount.toLocaleString('en-NG')}</p>
                         </div>
                         <p style="font-size:0.7rem; color:#38bdf8;">Ref: <strong>${data.orderRef}</strong></p>
-                        <small style="color:#f97316; display:block; margin-top:6px;">⏳ Account expires in 15 minutes. Data dispatches automatically upon payment.</small>
+                        <small style="color:#f97316; display:block; margin-top:6px;">⏳ Account expires in 15 minutes. ClubKonnect auto-dispatches immediately upon payment.</small>
                     </div>
                 `;
                 document.getElementById('customModal').style.display = 'flex';
             } else {
-                showWalletErrorModal(data.message || 'Failed to generate dynamic account.');
+                showErrorModal(data.message || 'Failed to generate dynamic account.');
             }
         }
     } catch (err) {
-        showWalletErrorModal('Server communication error. Please try again.');
+        showErrorModal('Server communication error. Please try again.');
     }
 
     btn.disabled = false;
-    btn.textContent = 'Purchase Data Bundle';
+    btn.textContent = originalBtnText;
 });
+
+window.onload = () => {
+    handleVtuCategoryChange();
+    refreshWalletIndicator();
+};
 </script>
 
 </body>
