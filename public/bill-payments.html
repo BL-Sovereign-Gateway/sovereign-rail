@@ -69,12 +69,12 @@
         <div class="form-group" id="bouquetGroup">
             <label>Select Package Bouquet *</label>
             <select id="bouquetSelect" onchange="updateBillPrice()" required>
-                <option value="gotv_smallie" data-price="1590">GOTV Smallie (Monthly) — ₦1,590</option>
-                <option value="gotv_jinja" data-price="3320">GOTV Jinja (Monthly) — ₦3,320</option>
-                <option value="gotv_jolli" data-price="4870">GOTV Jolli (Monthly) — ₦4,870</option>
-                <option value="dstv_yanga" data-price="5120">DSTV Yanga (Monthly) — ₦5,120</option>
-                <option value="dstv_confam" data-price="9320">DSTV Confam (Monthly) — ₦9,320</option>
-                <option value="startimes_basic" data-price="3320">Startimes Basic (Monthly) — ₦3,320</option>
+                <option value="gotv_smallie">GOTV Smallie (Monthly) — Live Rate</option>
+                <option value="gotv_jinja">GOTV Jinja (Monthly) — Live Rate</option>
+                <option value="gotv_jolli">GOTV Jolli (Monthly) — Live Rate</option>
+                <option value="dstv_yanga">DSTV Yanga (Monthly) — Live Rate</option>
+                <option value="dstv_confam">DSTV Confam (Monthly) — Live Rate</option>
+                <option value="startimes_basic">Startimes Basic (Monthly) — Live Rate</option>
             </select>
         </div>
 
@@ -85,8 +85,8 @@
 
         <div class="form-group">
             <label>Bill Amount (₦) [Includes ₦50 Special Utility Gateway Fee] *</label>
-            <input type="number" id="amount" value="1640" readonly required>
-            <span class="price-tag" id="priceTagNotice">Official Package Price: ₦1,590.00 + ₦50 Utility Fee</span>
+            <input type="number" id="amount" value="0" required>
+            <span class="price-tag" id="priceTagNotice">Live provider rate + ₦50 Special Utility Gateway Fee</span>
         </div>
 
         <label>Payment Method</label>
@@ -140,24 +140,20 @@ function handleCategoryChange() {
 
     if (category === 'cable') {
         bouquetGroup.style.display = 'block';
-        amountInput.readOnly = true;
-        updateBillPrice();
+        amountInput.readOnly = false;
+        priceTag.textContent = 'Enter or confirm live bouquet amount + ₦50 Special Utility Gateway Fee.';
     } else {
         bouquetGroup.style.display = 'none';
         amountInput.readOnly = false;
-        amountInput.value = "1640"; // 1590 base + 50 utility fee
-        priceTag.textContent = "Custom electricity token purchase + ₦50 Utility Fee.";
+        priceTag.textContent = 'Custom electricity token amount + ₦50 Special Utility Gateway Fee.';
     }
 }
 
 function updateBillPrice() {
     const select = document.getElementById('bouquetSelect');
     const selectedOption = select.options[select.selectedIndex];
-    const basePrice = parseInt(selectedOption.getAttribute('data-price'));
-    const totalWithFee = basePrice + 50;
-
-    document.getElementById('amount').value = totalWithFee;
-    document.getElementById('priceTagNotice').textContent = `Official Package Price: ₦${basePrice.toLocaleString('en-NG')}.00 + ₦50 Special Utility Fee`;
+    const labelText = selectedOption ? selectedOption.text.split(' — ')[0] : 'Bouquet';
+    document.getElementById('priceTagNotice').textContent = `${labelText}: enter live provider amount + ₦50 Special Utility Gateway Fee.`;
 }
 
 function setPayMethod(method, el) {
@@ -194,7 +190,6 @@ function renderReceipt(data) {
     document.getElementById('customModal').style.display = 'flex';
 }
 
-// 🚀 Verified Form Submission Handler
 document.getElementById('billForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = document.getElementById('submitBtn');
@@ -203,10 +198,10 @@ document.getElementById('billForm').addEventListener('submit', async (e) => {
 
     const category = document.getElementById('categorySelect').value;
     const bouquetSelect = document.getElementById('bouquetSelect');
-    const serviceTitle = category === 'cable' 
+    const serviceTitle = category === 'cable'
         ? bouquetSelect.options[bouquetSelect.selectedIndex].text.split(' — ')[0]
         : 'Electricity Token';
-        
+
     const targetInput = document.getElementById('targetInput').value;
     const amount = parseFloat(document.getElementById('amount').value);
     const txRef = `BLSG-BILL-${Date.now()}`;
@@ -239,7 +234,9 @@ document.getElementById('billForm').addEventListener('submit', async (e) => {
             if (res.ok && (data.status === 'success' || data.success)) {
                 if (data.newBalance !== undefined) {
                     merchant.balance = data.newBalance;
-                    localStorage.setItem('activeMerchant', JSON.stringify(merchant));
+                    const serialized = JSON.stringify(merchant);
+                    localStorage.setItem('activeMerchant', serialized);
+                    localStorage.setItem('merchantSession', serialized);
                     refreshWalletIndicator();
                 }
 
@@ -254,13 +251,14 @@ document.getElementById('billForm').addEventListener('submit', async (e) => {
             } else {
                 if (data.currentBalance !== undefined) {
                     merchant.balance = data.currentBalance;
-                    localStorage.setItem('activeMerchant', JSON.stringify(merchant));
+                    const serialized = JSON.stringify(merchant);
+                    localStorage.setItem('activeMerchant', serialized);
+                    localStorage.setItem('merchantSession', serialized);
                     refreshWalletIndicator();
                 }
                 showWalletErrorModal(data.message || 'Wallet balance is empty or insufficient.');
             }
         } else {
-            // Dynamic 15-Minute Expiring Virtual Account Checkout
             const res = await fetch('/api/v1/checkout/dynamic-account', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
