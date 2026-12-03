@@ -1475,4 +1475,24 @@ app.post('/api/v1/webhooks/squad', async (req, res) => {
 
 app.get('/api/v1/broadcasts', (req, res) => {
     broadcastPosts = loadBroadcasts();
-    return res.status(200).
+    return res.status(200).json({ status: 'success', broadcasts: broadcastPosts });
+});
+
+app.post('/api/v1/broadcasts', (req, res) => {
+    broadcastPosts = loadBroadcasts();
+    const newPost = {
+        id: `BRDCST-${Date.now()}`,
+        title: req.body.title || 'Gateway Update',
+        category: req.body.category || 'Announcement',
+        summary: req.body.summary || '',
+        content: req.body.content || '',
+        createdAt: new Date().toISOString()
+    };
+    broadcastPosts.unshift(newPost);
+    saveBroadcasts(broadcasts);
+    return res.status(201).json({ status: 'success', broadcast: newPost });
+});
+
+app.listen(PORT, () => {
+    console.log(`🏛️ @BL SOVEREIGN GATEWAY SERVER RUNNING ON PORT ${PORT}`);
+});
