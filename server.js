@@ -6,6 +6,7 @@
  * Local/Sandbox VA Fallback Support + Live Key Guardrail |
  * Full Nigerian Banks Directory API (/api/v1/banks) |
  * Live ClubKonnect E-PIN & Cable TV Package Lookup (/api/v1/epin/price, /api/v1/bills/cable-packages) |
+ * On-Click Live ClubKonnect Bouquet Price Handshake (/api/v1/bills/cable-package-price) |
  * JAMB Profile, Smartcard/IUC & Electricity Meter Verification (/api/v1/education/verify-jamb, /api/v1/bills/verify) |
  * Full Squad Static VA UAT Compliance (Scenarios 1-7) |
  * Merchant Agreement Reconciliation, Settlement & Audit Trail Engine |
@@ -299,6 +300,11 @@ function hasLiveClubKonnectCredentials() {
     );
 }
 
+function stripPriceTagLabel(label) {
+    const raw = String(label || '').trim();
+    return raw.replace(/\s*[-—]\s*[₦N]?\s*[\d,]+(?:\.\d{1,2})?/gi, '').trim() || raw;
+}
+
 function normalizeSquadCustomerIdentifier(rawId, fallbackPhone = '') {
     const cleanPhone = normalizePhoneNumber(fallbackPhone);
     const candidate = String(rawId || cleanPhone || `CUST_${Date.now()}`).trim();
@@ -419,6 +425,91 @@ function calculateTotalPayableAmount(principalAmount, channel) {
 // =========================================================================
 // 🔌 CLUBKONNECT NATIVE ENGINE (PRICING, VERIFICATION & AUTO-DISPATCH)
 // =========================================================================
+
+const FALLBACK_CABLE_BOUQUETS = {
+    dstv: [
+        { code: 'dstv-padi', name: 'DStv Padi', amount: 4400 },
+        { code: 'dstv-yanga', name: 'DStv Yanga', amount: 6000 },
+        { code: 'dstv-confam', name: 'DStv Confam', amount: 11000 },
+        { code: 'dstv79', name: 'DStv Compact', amount: 19000 },
+        { code: 'dstv7', name: 'DStv Compact Plus', amount: 30000 },
+        { code: 'dstv3', name: 'DStv Premium', amount: 44500 }
+    ],
+    gotv: [
+        { code: 'gotv-smallie', name: 'GOtv Smallie', amount: 1900 },
+        { code: 'gotv-jinja', name: 'GOtv Jinja', amount: 3900 },
+        { code: 'gotv-jolli', name: 'GOtv Jolli', amount: 5800 },
+        { code: 'gotv-max', name: 'GOtv Max', amount: 8500 },
+        { code: 'gotv-supa', name: 'GOtv Supa', amount: 11400 },
+        { code: 'gotv-supa-plus', name: 'GOtv Supa Plus', amount: 16800 }
+    ],
+    startimes: [
+        { code: 'nova', name: 'StarTimes Nova', amount: 2100 },
+        { code: 'basic', name: 'StarTimes Basic', amount: 4000 },
+        { code: 'smart', name: 'StarTimes Smart', amount: 5100 },
+        { code: 'classic', name: 'StarTimes Classic', amount: 6000 },
+        { code: 'super', name: 'StarTimes Super', amount: 9800 }
+    ],
+    showmax: [
+        { code: 'showmax-mobile', name: 'Showmax Entertainment Mobile', amount: 1600 },
+        { code: 'showmax-full', name: 'Showmax Entertainment', amount: 3500 },
+        { code: 'showmax-pro-mobile', name: 'Showmax Premier League Mobile', amount: 3200 }
+    ]
+};
+
+async function fetchClubKonnectCableCatalog(provider) {
+    const normalizedProvider = String(provider || 'dstv').trim().toLowerCase();
+
+    if (CLUBKONNECT_USER_ID) {
+        const url = `https://www.nellobytesystems.com/APICableTVPackagesV2.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}`;
+        const response = await axios.get(url, { timeout: 10000 });
+        const raw = response.data || {};
+        const tvGroup = raw.TV_ID || raw;
+
+        if (tvGroup && typeof tvGroup === 'object') {
+            const candidateKeys = Object.keys(tvGroup).filter((k) =>
+                k.toLowerCase().includes(normalizedProvider)
+            );
+            const groupsToSearch = candidateKeys.length > 0
+                ? candidateKeys.flatMap((k) => tvGroup[k] || [])
+                : Object.values(tvGroup).flat();
+
+            const products = groupsToSearch.flatMap((entry) =>
+                Array.isArray(entry?.PRODUCT) ? entry.PRODUCT : [entry]
+            );
+
+            const parsed = products
+                .map((item) => {
+                    const code = String(item?.PACKAGE_ID || item?.PRODUCT_CODE || item?.code || '').trim();
+                    const rawName = String(item?.PACKAGE_NAME || item?.PRODUCT_NAME || item?.name || code).trim();
+                    const amount = parseFloat(item?.PACKAGE_AMOUNT || item?.PRODUCT_AMOUNT || item?.amount || 0);
+                    return {
+                        code,
+                        name: stripPriceTagLabel(rawName),
+                        rawName,
+                        amount: isNaN(amount) ? 0 : amount
+                    };
+                })
+                .filter((p) => p.code && p.name);
+
+            if (parsed.length > 0) {
+                return { packages: parsed, source: 'clubkonnect_live' };
+            }
+        }
+    }
+
+    const fallbackList = (FALLBACK_CABLE_BOUQUETS[normalizedProvider] || FALLBACK_CABLE_BOUQUETS.dstv).map((item) => ({
+        code: item.code,
+        name: stripPriceTagLabel(item.name),
+        rawName: item.name,
+        amount: item.amount
+    }));
+
+    return {
+        packages: fallbackList,
+        source: CLUBKONNECT_USER_ID ? 'clubkonnect_fallback' : 'sandbox_fallback'
+    };
+}
 
 // 1. Live E-PIN Package & Price Lookup via ClubKonnect APIJAMBPackagesV2 / APIWAECPackagesV2
 app.get('/api/v1/epin/price', async (req, res) => {
@@ -541,88 +632,125 @@ app.post('/api/v1/education/verify-jamb', async (req, res) => {
     }
 });
 
-// 3. Live Cable TV Bouquets Lookup via ClubKonnect APICableTVPackagesV2.asp
+// 3. Cable TV Bouquets Lookup via ClubKonnect APICableTVPackagesV2.asp (Labels Only, No Pre-Loaded Price Tag)
 app.get('/api/v1/bills/cable-packages', async (req, res) => {
-    const provider = String(req.query.provider || 'dstv').trim().toLowerCase();
-
-    const fallbackBouquets = {
-        dstv: [
-            { code: 'dstv-padi', name: 'DStv Padi', amount: 4400 },
-            { code: 'dstv-yanga', name: 'DStv Yanga', amount: 6000 },
-            { code: 'dstv-confam', name: 'DStv Confam', amount: 11000 },
-            { code: 'dstv79', name: 'DStv Compact', amount: 19000 },
-            { code: 'dstv7', name: 'DStv Compact Plus', amount: 30000 },
-            { code: 'dstv3', name: 'DStv Premium', amount: 44500 }
-        ],
-        gotv: [
-            { code: 'gotv-smallie', name: 'GOtv Smallie', amount: 1900 },
-            { code: 'gotv-jinja', name: 'GOtv Jinja', amount: 3900 },
-            { code: 'gotv-jolli', name: 'GOtv Jolli', amount: 5800 },
-            { code: 'gotv-max', name: 'GOtv Max', amount: 8500 },
-            { code: 'gotv-supa', name: 'GOtv Supa', amount: 11400 },
-            { code: 'gotv-supa-plus', name: 'GOtv Supa Plus', amount: 16800 }
-        ],
-        startimes: [
-            { code: 'nova', name: 'StarTimes Nova', amount: 2100 },
-            { code: 'basic', name: 'StarTimes Basic', amount: 4000 },
-            { code: 'smart', name: 'StarTimes Smart', amount: 5100 },
-            { code: 'classic', name: 'StarTimes Classic', amount: 6000 },
-            { code: 'super', name: 'StarTimes Super', amount: 9800 }
-        ],
-        showmax: [
-            { code: 'showmax-mobile', name: 'Showmax Entertainment Mobile', amount: 1600 },
-            { code: 'showmax-full', name: 'Showmax Entertainment', amount: 3500 },
-            { code: 'showmax-pro-mobile', name: 'Showmax Premier League Mobile', amount: 3200 }
-        ]
-    };
-
     try {
-        if (hasLiveClubKonnectCredentials()) {
-            const url = `https://www.nellobytesystems.com/APICableTVPackagesV2.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}`;
-            const response = await axios.get(url, { timeout: 8000 });
-            const raw = response.data || {};
-            const tvGroup = raw.TV_ID || raw;
-
-            if (tvGroup && typeof tvGroup === 'object') {
-                const matchedKey = Object.keys(tvGroup).find(
-                    (k) => k.toLowerCase().includes(provider)
-                );
-                const providerEntries = matchedKey ? tvGroup[matchedKey] : [];
-                const list = Array.isArray(providerEntries)
-                    ? providerEntries.flatMap((entry) => (Array.isArray(entry?.PRODUCT) ? entry.PRODUCT : [entry]))
-                    : [];
-
-                const packages = list
-                    .map((item) => ({
-                        code: String(item?.PACKAGE_ID || item?.PRODUCT_CODE || item?.code || '').trim(),
-                        name: String(item?.PACKAGE_NAME || item?.PRODUCT_NAME || item?.name || '').trim(),
-                        amount: parseFloat(item?.PACKAGE_AMOUNT || item?.PRODUCT_AMOUNT || item?.amount || 0)
-                    }))
-                    .filter((p) => p.code && p.name && p.amount > 0);
-
-                if (packages.length > 0) {
-                    return res.status(200).json({
-                        status: 'success',
-                        provider,
-                        packages,
-                        source: 'clubkonnect_live'
-                    });
-                }
-            }
+        const provider = String(req.query.provider || 'dstv').trim().toLowerCase();
+        let catalog;
+        try {
+            catalog = await fetchClubKonnectCableCatalog(provider);
+        } catch (apiErr) {
+            console.warn(`⚠️ ClubKonnect Cable TV Packages Warning [${provider}]:`, apiErr.message);
+            const fallbackList = (FALLBACK_CABLE_BOUQUETS[provider] || FALLBACK_CABLE_BOUQUETS.dstv).map((item) => ({
+                code: item.code,
+                name: stripPriceTagLabel(item.name)
+            }));
+            return res.status(200).json({
+                status: 'success',
+                provider,
+                packages: fallbackList,
+                source: 'fallback_bouquets'
+            });
         }
-    } catch (apiErr) {
-        console.warn(`⚠️ ClubKonnect Cable TV Packages Warning [${provider}]:`, apiErr.message);
-    }
 
-    return res.status(200).json({
-        status: 'success',
-        provider,
-        packages: fallbackBouquets[provider] || fallbackBouquets.dstv,
-        source: 'fallback_bouquets'
-    });
+        const labelOnlyPackages = catalog.packages.map((p) => ({
+            code: p.code,
+            name: p.name
+        }));
+
+        return res.status(200).json({
+            status: 'success',
+            provider,
+            packages: labelOnlyPackages,
+            source: catalog.source
+        });
+    } catch (err) {
+        console.error('❌ Cable Packages Endpoint Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to load cable packages.' });
+    }
 });
 
-// 4. Smartcard / IUC & Electricity Meter Verification via ClubKonnect
+// 4. On-Click Live ClubKonnect Price Handshake for Selected Cable Bouquet
+app.get('/api/v1/bills/cable-package-price', async (req, res) => {
+    try {
+        const provider = String(req.query.provider || 'dstv').trim().toLowerCase();
+        const packageCode = String(req.query.packageCode || '').trim();
+
+        if (!packageCode) {
+            return res.status(400).json({ status: 'error', message: 'packageCode is required.' });
+        }
+
+        if (!CLUBKONNECT_USER_ID) {
+            return res.status(503).json({
+                status: 'error',
+                message: 'ClubKonnect UserID is not configured on server.'
+            });
+        }
+
+        const url = `https://www.nellobytesystems.com/APICableTVPackagesV2.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}`;
+        const response = await axios.get(url, { timeout: 10000 });
+        const raw = response.data || {};
+        const tvGroup = raw.TV_ID || raw;
+
+        let matchedPackage = null;
+
+        if (tvGroup && typeof tvGroup === 'object') {
+            const candidateKeys = Object.keys(tvGroup).filter((k) =>
+                k.toLowerCase().includes(provider)
+            );
+            const groupsToSearch = candidateKeys.length > 0
+                ? candidateKeys.flatMap((k) => tvGroup[k] || [])
+                : Object.values(tvGroup).flat();
+
+            const products = groupsToSearch.flatMap((entry) =>
+                Array.isArray(entry?.PRODUCT) ? entry.PRODUCT : [entry]
+            );
+
+            matchedPackage = products.find((item) => {
+                const code = String(item?.PACKAGE_ID || item?.PRODUCT_CODE || item?.code || '').trim().toLowerCase();
+                return code === packageCode.toLowerCase();
+            });
+        }
+
+        if (!matchedPackage) {
+            return res.status(404).json({
+                status: 'error',
+                message: 'Package not found in live ClubKonnect catalog.'
+            });
+        }
+
+        const rawAmount = parseFloat(
+            matchedPackage.PACKAGE_AMOUNT ||
+            matchedPackage.PRODUCT_AMOUNT ||
+            matchedPackage.amount ||
+            0
+        );
+
+        if (isNaN(rawAmount) || rawAmount <= 0) {
+            return res.status(422).json({
+                status: 'error',
+                message: 'Live price unavailable for this bouquet.'
+            });
+        }
+
+        return res.status(200).json({
+            status: 'success',
+            provider,
+            packageCode: matchedPackage.PACKAGE_ID || packageCode,
+            packageName: stripPriceTagLabel(matchedPackage.PACKAGE_NAME || packageCode),
+            amount: rawAmount,
+            source: 'clubkonnect_live'
+        });
+    } catch (err) {
+        console.error('❌ Live Bouquet Price Handshake Error:', err.message);
+        return res.status(502).json({
+            status: 'error',
+            message: 'Unable to fetch live price from ClubKonnect right now.'
+        });
+    }
+});
+
+// 5. Smartcard / IUC & Electricity Meter Verification via ClubKonnect
 app.post('/api/v1/bills/verify', async (req, res) => {
     try {
         const category = String(req.body.category || 'CABLE').toUpperCase();
@@ -676,7 +804,7 @@ app.post('/api/v1/bills/verify', async (req, res) => {
     }
 });
 
-// 5. ClubKonnect Real-Time Auto-Dispatch Engine
+// 6. ClubKonnect Real-Time Auto-Dispatch Engine
 async function executeClubKonnectFulfillment(orderData) {
     try {
         const {
@@ -1815,7 +1943,7 @@ app.post('/api/v1/broadcasts', (req, res) => {
         createdAt: new Date().toISOString()
     };
     broadcastPosts.unshift(newPost);
-    saveBroadcasts(broadcastPosts);
+    saveBroadcasts(broadcasts);
     return res.status(201).json({ status: 'success', broadcast: newPost });
 });
 
