@@ -6,234 +6,165 @@
     <title>Merchant Onboarding | @BL SOVEREIGN GATEWAY</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
-        body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
-        .card { background: #1e293b; border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; padding: 30px; width: 100%; max-width: 520px; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.5); }
-        .header { text-align: center; margin-bottom: 20px; }
-        .header h2 { color: #38bdf8; font-size: 1.5rem; margin-bottom: 6px; }
-        .header p { color: #94a3b8; font-size: 0.85rem; }
+        body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 28px; width: 100%; max-width: 540px; box-shadow: 0 20px 25px rgba(0,0,0,0.5); }
+        .brand-header { text-align: center; margin-bottom: 20px; }
+        .brand-header h2 { font-size: 1.3rem; font-weight: 800; color: #38bdf8; }
+        .brand-header p { font-size: 0.75rem; color: #94a3b8; letter-spacing: 1px; margin-top: 4px; text-transform: uppercase; }
 
-        .cashback-banner { background: rgba(16, 185, 129, 0.15); border: 1px solid #10b981; border-radius: 8px; padding: 10px; text-align: center; color: #10b981; font-weight: 700; font-size: 0.85rem; margin-bottom: 20px; }
-
-        .form-group { margin-bottom: 16px; }
-        label { display: block; font-size: 0.85rem; color: #cbd5e1; margin-bottom: 6px; }
-        input, select { width: 100%; padding: 12px; border-radius: 8px; background: #0f172a; border: 1px solid #334155; color: #fff; font-size: 0.95rem; outline: none; }
+        .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+        .form-group { margin-bottom: 12px; }
+        .form-group.full { grid-column: 1 / -1; }
+        label { display: block; font-size: 0.8rem; color: #cbd5e1; margin-bottom: 5px; }
+        input, select { width: 100%; padding: 11px 12px; border-radius: 8px; background: #0f172a; border: 1px solid #334155; color: #fff; font-size: 0.88rem; outline: none; }
         input:focus, select:focus { border-color: #38bdf8; }
 
-        .password-wrapper { position: relative; width: 100%; }
-        .password-wrapper input { padding-right: 42px; }
-        .toggle-password-btn { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 1.1rem; line-height: 1; }
+        .password-wrap { position: relative; display: flex; align-items: center; }
+        .password-wrap input { padding-right: 42px; }
+        .toggle-pass { position: absolute; right: 10px; background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 0.9rem; }
 
-        .auth-links-row { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 0.82rem; }
-        .auth-links-row a { color: #38bdf8; text-decoration: none; font-weight: 600; }
-        .auth-links-row a:hover { text-decoration: underline; }
+        .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; margin-top: 8px; }
+        .btn-submit:hover { background: #059669; }
+        .status-msg { margin-top: 12px; font-size: 0.85rem; line-height: 1.45; }
+        .footer-link { text-align: center; margin-top: 14px; font-size: 0.82rem; color: #94a3b8; }
+        .footer-link a { color: #38bdf8; text-decoration: none; font-weight: 700; }
 
-        button.btn { width: 100%; padding: 14px; background: #0ea5e9; color: #fff; border: none; border-radius: 8px; font-weight: 700; font-size: 1rem; cursor: pointer; margin-top: 14px; }
-        button.btn:hover:not(:disabled) { background: #38bdf8; color: #0f172a; }
-        button.btn:disabled { opacity: 0.65; cursor: not-allowed; }
+        @media (max-width: 520px) {
+            .form-grid { grid-template-columns: 1fr; }
+        }
     </style>
 </head>
 <body>
 
 <div class="card">
-    <div class="header">
+    <div class="brand-header">
         <h2>🏛️ MERCHANT ONBOARDING</h2>
-        <p>Connect your settlement bank account to @BL Sovereign Gateway</p>
-    </div>
-
-    <div class="cashback-banner">
-        💸 EARN ₦2.00 INSTANT CASHBACK ON EVERY TRANSACTION PROCESSED!
+        <p>ALL TIME BUSINESS LTD (RC: 950444) | @BL SOVEREIGN GATEWAY</p>
     </div>
 
     <form id="registerForm">
-        <div class="form-group">
-            <label>Business / Merchant Name *</label>
-            <input type="text" id="merchantName" placeholder="e.g. Real Schools / All Time Business" required>
-        </div>
-
-        <div class="form-group">
-            <label>Customer Identifier * (Unique ID or Phone)</label>
-            <input type="text" id="customerIdentifier" placeholder="e.g. 08022552528" required>
-        </div>
-
-        <div class="form-group">
-            <label>Business Email Address *</label>
-            <input type="email" id="email" placeholder="leadstrategist@alltimebusiness.com.ng" required>
-        </div>
-
-        <div class="form-group">
-            <label>Phone Number *</label>
-            <input type="tel" id="phone" placeholder="08022552528" required>
-        </div>
-
-        <div class="form-group">
-            <label>Bank Verification Number (BVN - 11 Digits) *</label>
-            <input type="text" id="bvn" maxlength="11" placeholder="22222222222" required>
-        </div>
-
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-            <div class="form-group">
-                <label>Date of Birth *</label>
-                <input type="date" id="dob" required>
+        <div class="form-grid">
+            <div class="form-group full">
+                <label>Business / Merchant Name *</label>
+                <input type="text" id="merchantName" value="Tope Ogegbo" required>
             </div>
+
+            <div class="form-group">
+                <label>Customer Identifier * (Unique ID or Phone)</label>
+                <input type="text" id="customerIdentifier" value="08022552528" required>
+            </div>
+
+            <div class="form-group">
+                <label>Phone Number *</label>
+                <input type="tel" id="phone" value="08022552528" required>
+            </div>
+
+            <div class="form-group full">
+                <label>Business Email Address *</label>
+                <input type="email" id="email" value="mybusinesshours@yahoo.com" required>
+            </div>
+
+            <div class="form-group">
+                <label>Bank Verification Number (BVN - 11 Digits) *</label>
+                <input type="text" id="bvn" maxlength="11" pattern="\d{11}" value="22169799230" required>
+            </div>
+
+            <div class="form-group">
+                <label>Date of Birth (DD/MM/YYYY) *</label>
+                <input type="text" id="dob" value="10/10/1979" placeholder="DD/MM/YYYY" required>
+            </div>
+
             <div class="form-group">
                 <label>Gender *</label>
                 <select id="gender" required>
-                    <option value="" disabled selected>Select...</option>
-                    <option value="1">Male</option>
+                    <option value="1" selected>Male</option>
                     <option value="2">Female</option>
                 </select>
             </div>
-        </div>
 
-        <div class="form-group">
-            <label>Account Password *</label>
-            <div class="password-wrapper">
-                <input type="password" id="password" placeholder="••••••••" required>
-                <button type="button" class="toggle-password-btn" onclick="togglePasswordVisibility('password', this)">👁️</button>
+            <div class="form-group">
+                <label>Account Password *</label>
+                <div class="password-wrap">
+                    <input type="password" id="password" placeholder="Create password" required>
+                    <button type="button" class="toggle-pass" onclick="togglePassword()">👁️</button>
+                </div>
+            </div>
+
+            <div class="form-group full">
+                <label>Business / Residential Address *</label>
+                <input type="text" id="address" placeholder="Enter street, area, city & state" required>
+            </div>
+
+            <div class="form-group">
+                <label>Settlement Bank Name *</label>
+                <select id="bankName" required>
+                    <option value="">Loading Nigerian banks...</option>
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label>Settlement Account Number (NUBAN) *</label>
+                <input type="text" id="settlementAccount" maxlength="10" pattern="\d{10}" value="2417626017" required>
             </div>
         </div>
 
-        <div class="form-group">
-            <label>Settlement Bank Name *</label>
-            <select id="bankName" required>
-                <option value="" disabled selected>Select Settlement Bank...</option>
-            </select>
-        </div>
-
-        <div class="form-group">
-            <label>Settlement Account Number (NUBAN) *</label>
-            <input type="text" id="settlementAccount" placeholder="0037323182" maxlength="10" required>
-        </div>
-
-        <button type="submit" id="submitBtn" class="btn">Register Merchant Account & Generate NUBAN</button>
-
-        <div class="auth-links-row">
-            <a href="/login">Already registered? Sign In</a>
-            <a href="/login" onclick="alert('Contact support or use PIN reset on dashboard.')">Forgot Password?</a>
-        </div>
+        <button type="submit" class="btn-submit" id="submitBtn">Complete Merchant Onboarding</button>
+        <div class="status-msg" id="statusMsg"></div>
     </form>
+
+    <div class="footer-link">
+        Already registered? <a href="/login">Sign In to Gateway</a>
+    </div>
 </div>
 
 <script>
 const FALLBACK_BANKS = [
-    "Access Bank Plc",
-    "Alpha Morgan Bank",
-    "Citibank Nigeria Limited",
-    "Ecobank Nigeria Plc",
-    "Fidelity Bank Plc",
-    "First Bank Nigeria Limited",
-    "First City Monument Bank (FCMB)",
-    "Globus Bank Limited",
-    "Guaranty Trust Bank (GTBank / GTCO)",
-    "Keystone Bank Limited",
-    "Nova Commercial Bank Ltd",
-    "Optimus Bank",
-    "Parallex Bank Ltd",
-    "Polaris Bank Plc",
-    "Premium Trust Bank",
-    "Providus Bank Ltd",
-    "Signature Bank Ltd",
-    "Stanbic IBTC Bank Plc",
-    "Standard Chartered Bank Nigeria Ltd",
-    "Sterling Bank Plc",
-    "Summit Bank",
-    "SunTrust Bank Nigeria Ltd",
-    "Tatum Bank",
-    "Titan Trust Bank Ltd",
-    "Union Bank of Nigeria Plc",
-    "United Bank for Africa (UBA) Plc",
-    "Unity Bank Plc",
-    "Wema Bank Plc (ALAT)",
-    "Zenith Bank Plc",
-    "Jaiz Bank Plc",
-    "Lotus Bank Ltd",
-    "TAJBank Limited",
-    "The Alternative Bank Ltd",
-    "Coronation Merchant Bank",
-    "FBNQuest Merchant Bank",
-    "FSDH Merchant Bank",
-    "Greenwich Merchant Bank",
-    "Nova Merchant Bank",
-    "Rand Merchant Bank",
-    "9Payment Service Bank (9PSB)",
-    "Airtel SmartCash PSB",
-    "MTN MoMo PSB",
-    "Hope PSB",
-    "MoneyMaster PSB",
-    "OPay Digital Services",
-    "PalmPay Limited",
-    "Moniepoint Microfinance Bank",
-    "Kuda Microfinance Bank",
-    "FairMoney Microfinance Bank",
-    "Rubies Microfinance Bank",
-    "Sparkle Microfinance Bank",
-    "VFD Microfinance Bank",
-    "LAPO Microfinance Bank",
-    "AB Microfinance Bank",
-    "Accion Microfinance Bank",
-    "Seedvest Microfinance Bank",
-    "Mint Microfinance Bank",
-    "Advans La Fayette Microfinance Bank",
-    "Covenant Microfinance Bank",
-    "Infinity Microfinance Bank",
-    "Mainstreet Microfinance Bank",
-    "PecanTrust Microfinance Bank",
-    "Solid Allianze Microfinance Bank"
+    "Access Bank Plc", "Citibank Nigeria Limited", "Ecobank Nigeria Plc",
+    "Fidelity Bank Plc", "First Bank Nigeria Limited", "First City Monument Bank (FCMB)",
+    "Globus Bank Limited", "Guaranty Trust Bank (GTBank / GTCO)", "Keystone Bank Limited",
+    "Moniepoint Microfinance Bank", "OPay Digital Services", "PalmPay Limited",
+    "Polaris Bank Plc", "Stanbic IBTC Bank Plc", "Sterling Bank Plc",
+    "Union Bank of Nigeria Plc", "United Bank for Africa (UBA) Plc", "Wema Bank Plc (ALAT)",
+    "Zenith Bank Plc"
 ];
 
-function renderBankOptions(bankList) {
-    const select = document.getElementById('bankName');
-    if (!select) return;
-    const uniqueBanks = [...new Set(bankList)].sort((a, b) => a.localeCompare(b));
-    select.innerHTML = '<option value="" disabled selected>Select Settlement Bank...</option>' +
-        uniqueBanks.map(bank => `<option value="${bank}">${bank}</option>`).join('');
+function togglePassword() {
+    const input = document.getElementById('password');
+    input.type = input.type === 'password' ? 'text' : 'password';
 }
 
-async function loadAllNigerianBanks() {
-    renderBankOptions(FALLBACK_BANKS);
+async function populateBanksDropdown(preferredBank = 'Zenith Bank Plc') {
+    const select = document.getElementById('bankName');
+    let banks = FALLBACK_BANKS;
+
     try {
         const res = await fetch('/api/v1/banks');
         if (res.ok) {
             const data = await res.json();
-            if (data.status === 'success' && Array.isArray(data.banks) && data.banks.length > 0) {
-                renderBankOptions(data.banks);
+            if (Array.isArray(data.banks) && data.banks.length > 0) {
+                banks = data.banks;
             }
         }
     } catch (_) {
-        // Fallback banks already rendered
+        // Use fallback list if offline
     }
-}
 
-window.addEventListener('DOMContentLoaded', loadAllNigerianBanks);
-
-function togglePasswordVisibility(inputId, btn) {
-    const input = document.getElementById(inputId);
-    if (input.type === 'password') {
-        input.type = 'text';
-        btn.innerText = '🙈';
-    } else {
-        input.type = 'password';
-        btn.innerText = '👁️';
-    }
+    select.innerHTML = '<option value="">-- Select Settlement Bank --</option>';
+    banks.forEach((bank) => {
+        const opt = document.createElement('option');
+        opt.value = bank;
+        opt.textContent = bank;
+        if (bank.toLowerCase() === preferredBank.toLowerCase()) {
+            opt.selected = true;
+        }
+        select.appendChild(opt);
+    });
 }
 
 document.getElementById('registerForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const submitBtn = document.getElementById('submitBtn');
-    const originalText = submitBtn.textContent;
-    submitBtn.disabled = true;
-    submitBtn.textContent = 'Registering Merchant Account...';
-
-    const rawDob = document.getElementById('dob').value;
-
-    // Normalize date string to MM/DD/YYYY format for Squad API
-    let formattedDob = "01/01/1995";
-    if (rawDob) {
-        const parts = rawDob.split('-');
-        if (parts.length === 3) {
-            formattedDob = `${parts[1]}/${parts[2]}/${parts[0]}`;
-        }
-    }
+    const btn = document.getElementById('submitBtn');
+    const statusEl = document.getElementById('statusMsg');
 
     const payload = {
         merchantName: document.getElementById('merchantName').value.trim(),
@@ -241,43 +172,54 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
         email: document.getElementById('email').value.trim(),
         phone: document.getElementById('phone').value.trim(),
         bvn: document.getElementById('bvn').value.trim(),
-        dob: formattedDob,
+        dob: document.getElementById('dob').value.trim(),
         gender: document.getElementById('gender').value,
         password: document.getElementById('password').value,
+        address: document.getElementById('address').value.trim(),
         bankName: document.getElementById('bankName').value,
         settlementAccount: document.getElementById('settlementAccount').value.trim()
     };
 
+    btn.disabled = true;
+    btn.textContent = 'Provisioning Merchant Profile...';
+    statusEl.style.color = '#38bdf8';
+    statusEl.textContent = 'Submitting onboarding details to @BL Sovereign Gateway...';
+
     try {
-        const response = await fetch('/api/v1/auth/signup', {
+        const res = await fetch('/api/v1/auth/signup', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json'
-            },
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
         });
+        const data = await res.json();
 
-        const result = await response.json();
-
-        if (response.ok && result.status === 'success') {
-            alert('🎉 Account created successfully! Your unique GTBank Virtual Account is active.');
-            const serialized = JSON.stringify(result.merchant);
-            localStorage.setItem('activeMerchant', serialized);
-            localStorage.setItem('merchantSession', serialized);
-            window.location.href = '/dashboard';
+        if (res.ok && data.status === 'success') {
+            if (data.merchant) {
+                const serialized = JSON.stringify(data.merchant);
+                localStorage.setItem('activeMerchant', serialized);
+                localStorage.setItem('merchantSession', serialized);
+            }
+            statusEl.style.color = '#10b981';
+            statusEl.innerHTML = `✅ Merchant onboarded! Virtual NUBAN: <strong>${data.merchant?.virtualNuban || 'Assigned'}</strong> (${data.merchant?.customerIdentifier || ''}). Redirecting to dashboard...`;
+            setTimeout(() => {
+                window.location.href = '/dashboard';
+            }, 1200);
         } else {
-            alert(`Error: ${result.message || 'Registration failed'}`);
-            submitBtn.disabled = false;
-            submitBtn.textContent = originalText;
+            statusEl.style.color = '#ef4444';
+            statusEl.textContent = `❌ ${data.message || 'Onboarding failed.'}`;
         }
     } catch (err) {
-        console.error('Registration error:', err);
-        alert('Failed to connect to registration server.');
-        submitBtn.disabled = false;
-        submitBtn.textContent = originalText;
+        statusEl.style.color = '#ef4444';
+        statusEl.textContent = '❌ Network error while submitting onboarding form.';
     }
+
+    btn.disabled = false;
+    btn.textContent = 'Complete Merchant Onboarding';
 });
+
+window.onload = () => {
+    populateBanksDropdown('Zenith Bank Plc');
+};
 </script>
 
 </body>
