@@ -69,15 +69,15 @@
         <div class="form-group" id="bouquetGroup">
             <label>Select Examination Bouquet *</label>
             <select id="examSelect" onchange="updatePriceDisplay()" required>
-                <option value="waec_checker" data-price="3470">WAEC SSCE Result Checker e-PIN — ₦3,470</option>
-                <option value="waec_gce_reg" data-price="27625" data-fee="125">WAEC GCE Registration e-PIN (1st/2nd Series) — ₦27,625</option>
-                <option value="waec_gce_checker" data-price="3470">WAEC GCE Result Checker e-PIN — ₦3,470</option>
-                <option value="jamb_utme" data-price="7770">JAMB UTME e-PIN (with Mock Exam) — ₦7,770</option>
-                <option value="jamb_de" data-price="6270">JAMB Direct Entry (DE) e-PIN — ₦6,270</option>
+                <option value="waec_checker" data-exam="WAEC" data-fee="50">WAEC SSCE Result Checker e-PIN (Live Rate)</option>
+                <option value="waec_gce_reg" data-exam="WAEC" data-fee="125">WAEC GCE Registration e-PIN - 1st/2nd Series (Live Rate)</option>
+                <option value="waec_gce_checker" data-exam="WAEC" data-fee="50">WAEC GCE Result Checker e-PIN (Live Rate)</option>
+                <option value="jamb_utme" data-exam="JAMB" data-fee="50">JAMB UTME e-PIN - with Mock Exam (Live Rate)</option>
+                <option value="jamb_de" data-exam="JAMB" data-fee="50">JAMB Direct Entry (DE) e-PIN (Live Rate)</option>
             </select>
         </div>
 
-        <span class="price-tag" id="priceNotice" style="margin-bottom: 12px;">Official Price + Gateway Fee</span>
+        <span class="price-tag" id="priceNotice" style="margin-bottom: 12px;">Connecting to ClubKonnect for live price...</span>
 
         <div class="form-group">
             <label id="inputLabel">Beneficiary Phone Number / Profile Code *</label>
@@ -85,8 +85,8 @@
         </div>
 
         <div class="form-group">
-            <label>Checkout Amount (₦) [Includes Special Gateway Fee] *</label>
-            <input type="number" id="amount" value="3470" readonly required>
+            <label>Checkout Amount (₦) [Live Provider Rate + Gateway Fee] *</label>
+            <input type="number" id="amount" value="0" readonly required>
         </div>
 
         <label>Payment Method</label>
@@ -132,15 +132,30 @@ function refreshWalletIndicator() {
     displayEl.style.color = bal <= 0 ? '#ef4444' : '#10b981';
 }
 
-function updatePriceDisplay() {
-    if (activeAction === 'BUY') {
-        const select = document.getElementById('examSelect');
-        const selectedOption = select.options[select.selectedIndex];
-        const price = selectedOption.getAttribute('data-price');
-        const customFee = selectedOption.getAttribute('data-fee') || '50';
+async function updatePriceDisplay() {
+    if (activeAction !== 'BUY') return;
 
-        document.getElementById('amount').value = price;
-        document.getElementById('priceNotice').textContent = `Official e-PIN Price + ₦${customFee} Gateway Fee (Total: ₦${parseInt(price).toLocaleString('en-NG')})`;
+    const select = document.getElementById('examSelect');
+    const selectedOption = select.options[select.selectedIndex];
+    const examCode = selectedOption.getAttribute('data-exam') || 'WAEC';
+    const customFee = parseFloat(selectedOption.getAttribute('data-fee') || '50');
+    const amountInput = document.getElementById('amount');
+    const noticeEl = document.getElementById('priceNotice');
+
+    noticeEl.textContent = `Fetching live ${examCode} rate from ClubKonnect...`;
+
+    try {
+        const res = await fetch(`/api/v1/epin/price?examType=${encodeURIComponent(examCode)}`);
+        const data = await res.json();
+        const basePrice = parseFloat(data.livePrice || 0);
+        const totalPrice = basePrice > 0 ? Math.ceil(basePrice + customFee) : 0;
+
+        amountInput.value = totalPrice;
+        noticeEl.textContent = totalPrice > 0
+            ? `Live ${examCode} Rate: ₦${basePrice.toLocaleString('en-NG')} + ₦${customFee} Fee = ₦${totalPrice.toLocaleString('en-NG')}`
+            : `Live price unavailable — please retry selection.`;
+    } catch (err) {
+        noticeEl.textContent = `Unable to fetch live ${examCode} price right now.`;
     }
 }
 
@@ -214,10 +229,14 @@ document.getElementById('eduForm').addEventListener('submit', async (e) => {
     btn.disabled = true;
     btn.textContent = 'Processing...';
 
+    if (activeAction === 'BUY') {
+        await updatePriceDisplay();
+    }
+
     const examSelect = document.getElementById('examSelect');
     const selectedOption = examSelect.options[examSelect.selectedIndex];
     const serviceTitle = activeAction === 'BUY'
-        ? selectedOption.text.split(' — ')[0]
+        ? selectedOption.text.replace(/\s*\(Live Rate\)$/i, '')
         : 'Education Sponsorship Fund';
 
     const targetInput = document.getElementById('targetInput').value;
