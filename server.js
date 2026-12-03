@@ -3,7 +3,7 @@
  * ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY - MASTER SERVER ENGINE
  * Entity: ALL TIME BUSINESS LTD (RC: 950444) | www.alltimebusiness.com.ng
  * Features: Squad Co GTBank Virtual Account API (ATBL Prefix | Individual & Business KYC) |
- * Local/Sandbox VA Fallback Support + Live Key Guardrail |
+ * Sanitized SQUAD_BASE_URL + Local/Sandbox VA Fallback Support + Live Key Guardrail |
  * Full Nigerian Banks Directory API (/api/v1/banks) |
  * Live ClubKonnect E-PIN & Cable TV Package Lookup (/api/v1/epin/price, /api/v1/bills/cable-packages) |
  * On-Click Live ClubKonnect Bouquet Price Handshake (/api/v1/bills/cable-package-price) |
@@ -45,7 +45,13 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 const SQUAD_SECRET_KEY = (process.env.SQUAD_SECRET_KEY || 'sandbox_sk_bb1ac0d875d528a9c353252737d522d9df7f667740c49130').trim();
 const SQUAD_PUBLIC_KEY = (process.env.SQUAD_PUBLIC_KEY || 'pk_8000a1fe2299833deb748dd2a5ae124ccb8a2247').trim();
-const SQUAD_BASE_URL = (process.env.SQUAD_BASE_URL || 'https://sandbox-api-d.squadco.com').trim();
+
+const RAW_SQUAD_BASE_URL = (process.env.SQUAD_BASE_URL || 'https://sandbox-api-d.squadco.com')
+    .trim()
+    .replace(/^\[+|\]+$/g, '')
+    .replace(/\/+$/, '');
+
+const SQUAD_BASE_URL = RAW_SQUAD_BASE_URL;
 const SQUAD_VA_PREFIX = (process.env.SQUAD_VA_PREFIX || 'ATBL').trim().toUpperCase();
 const BL_SOVEREIGN_SUBACCOUNT_CODE = (process.env.BL_SOVEREIGN_SUBACCOUNT_CODE || 'sub_acct_sample_code').trim();
 
@@ -1352,8 +1358,8 @@ async function generateSquadVirtualAccount(merchantData) {
         }
     } catch (err) {
         const errorMsg = err.response?.data?.message || err.message;
+        console.error('❌ Squad VA Provisioning Error:', errorMsg, err.response?.data || '');
         if (shouldUseStrictLiveMode()) {
-            console.error('❌ Live Squad Virtual Account Provisioning Failed:', errorMsg);
             return {
                 success: false,
                 isLive: false,
@@ -1403,6 +1409,7 @@ async function generateSquadBusinessVirtualAccount(businessData) {
         throw new Error(response.data?.message || 'Business VA creation failed');
     } catch (err) {
         const errorMsg = err.response?.data?.message || err.message;
+        console.error('❌ Squad Business VA Error:', errorMsg, err.response?.data || '');
         if (shouldUseStrictLiveMode()) {
             return {
                 success: false,
