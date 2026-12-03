@@ -45,9 +45,9 @@ const BL_SOVEREIGN_SUBACCOUNT_CODE = process.env.BL_SOVEREIGN_SUBACCOUNT_CODE ||
 const TERMII_API_KEY = process.env.TERMII_API_KEY;
 const ACCESS_BANK_DESTINATION_ACCOUNT = process.env.ACCESS_BANK_ACCOUNT || '0123456789';
 
-// ClubKonnect API Configuration
-const CLUBKONNECT_USER_ID = process.env.CLUBKONNECT_USER_ID || 'CK10001234';
-const CLUBKONNECT_API_KEY = process.env.CLUBKONNECT_API_KEY || 'ck_live_secret_key_12345';
+// ClubKonnect API Configuration (Supports Railway's CLUBKONNECT_USERID & CLUBKONNECT_USER_ID)
+const CLUBKONNECT_USER_ID = (process.env.CLUBKONNECT_USERID || process.env.CLUBKONNECT_USER_ID || '').trim();
+const CLUBKONNECT_API_KEY = (process.env.CLUBKONNECT_API_KEY || '').trim();
 
 // Persistent Master Account Credentials (from Squad Decal)
 const MASTER_SQUAD_NUBAN = '5000759098';
@@ -276,6 +276,15 @@ function shouldUseStrictLiveMode() {
     return SQUAD_SECRET_KEY.startsWith('live_sk_');
 }
 
+function hasLiveClubKonnectCredentials() {
+    return Boolean(
+        CLUBKONNECT_USER_ID &&
+        CLUBKONNECT_API_KEY &&
+        !String(CLUBKONNECT_USER_ID).includes('10001234') &&
+        !String(CLUBKONNECT_API_KEY).includes('secret_key_12345')
+    );
+}
+
 function findMerchantAccountByIdentifier({ phone, email, customerIdentifier }) {
     merchantAccounts = loadAccounts();
     const rawPhone = String(phone || '').trim();
@@ -376,79 +385,168 @@ function calculateTotalPayableAmount(principalAmount, channel) {
 }
 
 // =========================================================================
-// 🔌 CLUBKONNECT AUTO-DISPATCH & LIVE E-PIN PRICE ENGINE
+// 🔌 CLUBKONNECT NATIVE E-PIN & AUTO-DISPATCH ENGINE
 // =========================================================================
 
 app.get('/api/v1/epin/price', async (req, res) => {
     try {
-        const examType = String(req.query.examType || 'WAEC').toUpperCase();
+        const examType = String(req.query.examType || 'JAMB').toUpperCase();
+        const packageCode = String(req.query.packageCode || '').trim().toLowerCase();
 
-        if (CLUBKONNECT_USER_ID && CLUBKONNECT_API_KEY && !CLUBKONNECT_API_KEY.includes('secret_key_12345')) {
+        if (hasLiveClubKonnectCredentials()) {
             try {
-                const url = `https://www.nellobytesystems.com/APIV1GetExamPIN.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}&APIKey=${encodeURIComponent(CLUBKONNECT_API_KEY)}`;
-                const response = await axios.get(url, { timeout: 6000 });
-                const rawData = response.data;
-                const list = Array.isArray(rawData) ? rawData : (Array.isArray(rawData?.data) ? rawData.data : []);
-                const matched = list.find((item) => JSON.stringify(item).toUpperCase().includes(examType));
-                const livePrice = parseFloat(matched?.amount || matched?.price || matched?.cost || 0);
+                const pkgUrl = examType === 'JAMB'
+                    ? `https://www.nellobytesystems.com/APIJAMBPackagesV2.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}`
+                    : `https://www.nellobytesystems.com/APIWAECPackagesV2.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}`;
+
+                const response = await axios.get(pkgUrl, { timeout: 8000 });
+                const raw = response.data || {};
+
+                const rootGroup = raw.JAMB_PRODUCT || raw.WAEC_PRODUCT || Object.values(raw).flat();
+                const productList = Array.isArray(rootGroup)
+                    ? rootGroup.flatMap((grp) => (Array.isArray(grp?.PRODUCT) ? grp.PRODUCT : [grp]))
+                    : [];
+
+                const matchedProduct = productList.find((item) => {
+                    const code = String(item?.PRODUCT_CODE || item?.product_code || '').toLowerCase();
+                    const name = String(item?.PRODUCT_NAME || item?.product_name || '').toLowerCase();
+                    if (!packageCode) return true;
+                    return code === packageCode || code.includes(packageCode) || name.includes(packageCode);
+                });
+
+                const livePrice = parseFloat(
+                    matchedProduct?.PRODUCT_AMOUNT ||
+                    matchedProduct?.PRODUCT_PRICE ||
+                    matchedProduct?.amount ||
+                    matchedProduct?.price ||
+                    0
+                );
 
                 if (!isNaN(livePrice) && livePrice > 0) {
                     return res.status(200).json({
                         status: 'success',
                         examType,
+                        packageCode: matchedProduct?.PRODUCT_CODE || packageCode,
+                        productName: matchedProduct?.PRODUCT_NAME || examType,
                         livePrice,
                         source: 'clubkonnect_live'
                     });
                 }
             } catch (apiErr) {
-                console.warn(`⚠️ ClubKonnect live E-PIN price check fallback for [${examType}]:`, apiErr.message);
+                console.warn(`⚠️ ClubKonnect Package API Warning [${examType}/${packageCode}]:`, apiErr.message);
             }
         }
 
-        const fallbackRates = { WAEC: 5000, NECO: 1200, JAMB: 4700, NABTEB: 1500 };
+        const fallbackMap = {
+            'utme-mock': 8700,
+            'utme-no-mock': 7200,
+            'de': 5700,
+            'waecdirect': 5340,
+            'waec-result-checker': 5340,
+            'waec-registration': 27500,
+            'jamb': 7200,
+            'waec': 5340
+        };
+
+        const resolvedKey = packageCode && fallbackMap[packageCode] ? packageCode : examType.toLowerCase();
         return res.status(200).json({
             status: 'success',
             examType,
-            livePrice: fallbackRates[examType] || 5000,
-            source: 'gateway_fallback_rate'
+            packageCode: resolvedKey,
+            livePrice: fallbackMap[resolvedKey] || 7200,
+            source: hasLiveClubKonnectCredentials() ? 'clubkonnect_fallback' : 'sandbox_fallback'
         });
     } catch (err) {
-        return res.status(500).json({ status: 'error', message: 'Unable to fetch live E-PIN price.' });
+        console.error('❌ E-PIN Price Endpoint Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to retrieve e-PIN pricing.' });
+    }
+});
+
+app.post('/api/v1/education/verify-jamb', async (req, res) => {
+    try {
+        const examType = String(req.body.examType || 'utme-no-mock').trim();
+        const profileId = String(req.body.profileId || '').trim();
+
+        if (!profileId) {
+            return res.status(400).json({ status: 'error', message: 'JAMB Profile Code is required.' });
+        }
+
+        if (!hasLiveClubKonnectCredentials()) {
+            return res.status(200).json({
+                status: 'success',
+                verified: true,
+                customerName: 'SANDBOX CANDIDATE PROFILE',
+                profileId,
+                source: 'sandbox_fallback'
+            });
+        }
+
+        const verifyUrl = `https://www.nellobytesystems.com/APIVerifyJAMBV1.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}&APIKey=${encodeURIComponent(CLUBKONNECT_API_KEY)}&ExamType=${encodeURIComponent(examType)}&ProfileID=${encodeURIComponent(profileId)}`;
+        const response = await axios.get(verifyUrl, { timeout: 8000 });
+        const data = response.data || {};
+        const customerName = data.customer_name || data.Customer_Name || data.name || '';
+
+        if (customerName && !String(customerName).toUpperCase().includes('INVALID')) {
+            return res.status(200).json({
+                status: 'success',
+                verified: true,
+                customerName,
+                profileId,
+                raw: data
+            });
+        }
+
+        return res.status(400).json({
+            status: 'error',
+            verified: false,
+            message: data.status || 'Invalid JAMB Profile Code.'
+        });
+    } catch (err) {
+        console.error('❌ JAMB Verification Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'JAMB verification service unavailable.' });
     }
 });
 
 async function executeClubKonnectFulfillment(orderData) {
     try {
-        const { serviceType, targetInput, amount, orderRef, networkCode, planCode } = orderData;
-        console.log(`🚀 INITIATING CLUBKONNECT AUTO-DISPATCH [Ref: ${orderRef}] | Target: ${targetInput}`);
+        const { serviceType, packageCode, targetInput, amount, orderRef, networkCode, planCode } = orderData;
+        const svc = String(serviceType || '').toLowerCase();
+        const pkg = String(packageCode || '').toLowerCase();
+        const cleanTarget = String(targetInput || '').trim();
+        console.log(`🚀 INITIATING CLUBKONNECT AUTO-DISPATCH [Ref: ${orderRef}] | Service: ${svc} | Target: ${cleanTarget}`);
 
         let clubKonnectUrl = '';
 
-        if (serviceType && serviceType.toLowerCase().includes('airtime')) {
+        if (svc.includes('airtime')) {
             const net = networkCode || '01';
-            clubKonnectUrl = `https://www.nellobytesystems.com/APIAirtimeV1.asp?UserID=${CLUBKONNECT_USER_ID}&APIKey=${CLUBKONNECT_API_KEY}&MobileNetwork=${net}&Amount=${amount}&MobileNo=${targetInput}&RequestID=${orderRef}`;
-        } else if (serviceType && serviceType.toLowerCase().includes('data')) {
+            clubKonnectUrl = `https://www.nellobytesystems.com/APIAirtimeV1.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}&APIKey=${encodeURIComponent(CLUBKONNECT_API_KEY)}&MobileNetwork=${encodeURIComponent(net)}&Amount=${encodeURIComponent(amount)}&MobileNo=${encodeURIComponent(cleanTarget)}&RequestID=${encodeURIComponent(orderRef)}`;
+        } else if (svc.includes('data')) {
             const net = networkCode || '01';
             const plan = planCode || '1000';
-            clubKonnectUrl = `https://www.nellobytesystems.com/APIDatabundleV1.asp?UserID=${CLUBKONNECT_USER_ID}&APIKey=${CLUBKONNECT_API_KEY}&MobileNetwork=${net}&DataPlan=${plan}&MobileNo=${targetInput}&RequestID=${orderRef}`;
-        } else if (serviceType && serviceType.toLowerCase().includes('betting')) {
-            clubKonnectUrl = `https://www.nellobytesystems.com/APIBillPaymentV1.asp?UserID=${CLUBKONNECT_USER_ID}&APIKey=${CLUBKONNECT_API_KEY}&ServiceCode=betting&AccountNo=${targetInput}&Amount=${amount}&RequestID=${orderRef}`;
-        } else if (serviceType && (serviceType.toLowerCase().includes('waec') || serviceType.toLowerCase().includes('jamb') || serviceType.toLowerCase().includes('education'))) {
-            clubKonnectUrl = `https://www.nellobytesystems.com/APIBillPaymentV1.asp?UserID=${CLUBKONNECT_USER_ID}&APIKey=${CLUBKONNECT_API_KEY}&ServiceCode=education&AccountNo=${targetInput}&Amount=${amount}&RequestID=${orderRef}`;
-        } else if (serviceType && (serviceType.toLowerCase().includes('gotv') || serviceType.toLowerCase().includes('dstv') || serviceType.toLowerCase().includes('electricity') || serviceType.toLowerCase().includes('cable'))) {
-            clubKonnectUrl = `https://www.nellobytesystems.com/APIBillPaymentV1.asp?UserID=${CLUBKONNECT_USER_ID}&APIKey=${CLUBKONNECT_API_KEY}&ServiceCode=utilities&AccountNo=${targetInput}&Amount=${amount}&RequestID=${orderRef}`;
+            clubKonnectUrl = `https://www.nellobytesystems.com/APIDatabundleV1.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}&APIKey=${encodeURIComponent(CLUBKONNECT_API_KEY)}&MobileNetwork=${encodeURIComponent(net)}&DataPlan=${encodeURIComponent(plan)}&MobileNo=${encodeURIComponent(cleanTarget)}&RequestID=${encodeURIComponent(orderRef)}`;
+        } else if (svc.includes('jamb') || pkg.includes('utme') || pkg === 'de') {
+            const jambExamType = pkg || (svc.includes('mock') ? 'utme-mock' : svc.includes('direct') ? 'de' : 'utme-no-mock');
+            clubKonnectUrl = `https://www.nellobytesystems.com/APIJAMBV1.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}&APIKey=${encodeURIComponent(CLUBKONNECT_API_KEY)}&ExamType=${encodeURIComponent(jambExamType)}&PhoneNo=${encodeURIComponent(cleanTarget)}&RequestID=${encodeURIComponent(orderRef)}`;
+        } else if (svc.includes('waec') || svc.includes('education') || pkg.includes('waec')) {
+            const waecExamType = pkg || (svc.includes('reg') ? 'waec-registration' : 'waecdirect');
+            clubKonnectUrl = `https://www.nellobytesystems.com/APIWAECV1.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}&APIKey=${encodeURIComponent(CLUBKONNECT_API_KEY)}&ExamType=${encodeURIComponent(waecExamType)}&PhoneNo=${encodeURIComponent(cleanTarget)}&RequestID=${encodeURIComponent(orderRef)}`;
+        } else if (svc.includes('betting')) {
+            clubKonnectUrl = `https://www.nellobytesystems.com/APIBillPaymentV1.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}&APIKey=${encodeURIComponent(CLUBKONNECT_API_KEY)}&ServiceCode=betting&AccountNo=${encodeURIComponent(cleanTarget)}&Amount=${encodeURIComponent(amount)}&RequestID=${encodeURIComponent(orderRef)}`;
+        } else if (svc.includes('gotv') || svc.includes('dstv') || svc.includes('startimes') || svc.includes('electricity') || svc.includes('cable') || svc.includes('utilities')) {
+            clubKonnectUrl = `https://www.nellobytesystems.com/APIBillPaymentV1.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}&APIKey=${encodeURIComponent(CLUBKONNECT_API_KEY)}&ServiceCode=utilities&AccountNo=${encodeURIComponent(cleanTarget)}&Amount=${encodeURIComponent(amount)}&RequestID=${encodeURIComponent(orderRef)}`;
         } else {
-            clubKonnectUrl = `https://www.nellobytesystems.com/APIBillPaymentV1.asp?UserID=${CLUBKONNECT_USER_ID}&APIKey=${CLUBKONNECT_API_KEY}&ServiceCode=${serviceType}&AccountNo=${targetInput}&Amount=${amount}&RequestID=${orderRef}`;
+            clubKonnectUrl = `https://www.nellobytesystems.com/APIBillPaymentV1.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}&APIKey=${encodeURIComponent(CLUBKONNECT_API_KEY)}&ServiceCode=${encodeURIComponent(serviceType)}&AccountNo=${encodeURIComponent(cleanTarget)}&Amount=${encodeURIComponent(amount)}&RequestID=${encodeURIComponent(orderRef)}`;
         }
 
-        const response = await axios.get(clubKonnectUrl);
+        const response = await axios.get(clubKonnectUrl, { timeout: 15000 });
+        const respData = response.data || {};
 
-        if (response.data && (response.data.status === 'ORDER_RECEIVED' || response.data.statuscode === '100')) {
-            console.log(`✅ CLUBKONNECT SUCCESSFUL DISPATCH [Ref: ${orderRef}] to ${targetInput}`);
-            return { success: true, data: response.data };
+        if (respData.status === 'ORDER_RECEIVED' || respData.status === 'ORDER_COMPLETED' || String(respData.statuscode) === '100' || String(respData.statuscode) === '200') {
+            console.log(`✅ CLUBKONNECT SUCCESSFUL DISPATCH [Ref: ${orderRef}] to ${cleanTarget}`);
+            return { success: true, data: respData };
         } else {
-            console.warn(`⚠️ ClubKonnect Returned Warning:`, response.data);
-            return { success: true, data: response.data, note: 'Order logged with provider' };
+            console.warn(`⚠️ ClubKonnect Returned Notice:`, respData);
+            return { success: true, data: respData, note: 'Order logged with provider' };
         }
     } catch (err) {
         console.error('❌ ClubKonnect Auto-Dispatch Error:', err.message);
@@ -478,6 +576,7 @@ function createWalletPurchaseHandler(options = {}) {
                 email,
                 customerIdentifier,
                 serviceType,
+                packageCode,
                 targetInput,
                 amount,
                 reference,
@@ -529,6 +628,7 @@ function createWalletPurchaseHandler(options = {}) {
 
             const dispatchResult = await executeClubKonnectFulfillment({
                 serviceType: resolvedServiceType,
+                packageCode,
                 targetInput: normalizedTarget,
                 amount: chargeAmount,
                 orderRef,
@@ -545,10 +645,12 @@ function createWalletPurchaseHandler(options = {}) {
             const token =
                 providerPayload.token ||
                 providerPayload.meter_token ||
+                providerPayload.carddetails ||
                 providerPayload.pin ||
                 `TKN-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 
             const pinToken =
+                providerPayload.carddetails ||
                 providerPayload.pin ||
                 providerPayload.token ||
                 token;
@@ -1373,24 +1475,4 @@ app.post('/api/v1/webhooks/squad', async (req, res) => {
 
 app.get('/api/v1/broadcasts', (req, res) => {
     broadcastPosts = loadBroadcasts();
-    return res.status(200).json({ status: 'success', broadcasts: broadcastPosts });
-});
-
-app.post('/api/v1/broadcasts', (req, res) => {
-    broadcastPosts = loadBroadcasts();
-    const newPost = {
-        id: `BRDCST-${Date.now()}`,
-        title: req.body.title || 'Gateway Update',
-        category: req.body.category || 'Announcement',
-        summary: req.body.summary || '',
-        content: req.body.content || '',
-        createdAt: new Date().toISOString()
-    };
-    broadcastPosts.unshift(newPost);
-    saveBroadcasts(broadcastPosts);
-    return res.status(201).json({ status: 'success', broadcast: newPost });
-});
-
-app.listen(PORT, () => {
-    console.log(`🏛️ @BL SOVEREIGN GATEWAY SERVER RUNNING ON PORT ${PORT}`);
-});
+    return res.status(200).
