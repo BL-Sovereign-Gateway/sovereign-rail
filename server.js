@@ -457,6 +457,190 @@ async function executeClubKonnectFulfillment(orderData) {
 }
 
 // =========================================================================
+// 🧩 UNIFIED ONE-FIT-FOR-ALL WALLET FULFILLMENT ENGINE (BILLS, EPIN, VTU, BET)
+// =========================================================================
+
+function createWalletPurchaseHandler(options = {}) {
+    const {
+        defaultServiceType = 'utilities',
+        defaultCategoryLabel = 'Service Purchase',
+        refPrefix = 'BLSG-TXN',
+        missingTargetMessage = 'Beneficiary/Account ID and a valid amount are required.',
+        errorLogLabel = 'Wallet Purchase Error',
+        errorMessage = 'Failed to process wallet transaction.'
+    } = options;
+
+    return async (req, res) => {
+        try {
+            merchantAccounts = loadAccounts();
+            const {
+                merchantPhone,
+                email,
+                customerIdentifier,
+                serviceType,
+                targetInput,
+                amount,
+                reference,
+                networkCode,
+                planCode
+            } = req.body;
+
+            const chargeAmount = parseFloat(amount);
+            const normalizedTarget = String(targetInput || '').trim();
+
+            if (!normalizedTarget || isNaN(chargeAmount) || chargeAmount <= 0) {
+                return res.status(400).json({
+                    status: 'error',
+                    message: missingTargetMessage
+                });
+            }
+
+            const { key, account } = findMerchantAccountByIdentifier({
+                phone: merchantPhone,
+                email,
+                customerIdentifier
+            });
+
+            if (!account || !key) {
+                return res.status(404).json({
+                    status: 'error',
+                    message: 'Merchant account not found.'
+                });
+            }
+
+            if (account.isLocked) {
+                return res.status(403).json({
+                    status: 'error',
+                    message: 'Merchant account is currently locked.'
+                });
+            }
+
+            const currentBalance = parseFloat(account.balance || 0);
+            if (currentBalance < chargeAmount) {
+                return res.status(400).json({
+                    status: 'error',
+                    message: `Insufficient gateway wallet balance (₦${currentBalance.toLocaleString('en-NG', { minimumFractionDigits: 2 })}).`,
+                    currentBalance
+                });
+            }
+
+            const resolvedServiceType = String(serviceType || defaultServiceType).trim();
+            const orderRef = String(reference || `${refPrefix}-${Date.now()}`).trim();
+
+            const dispatchResult = await executeClubKonnectFulfillment({
+                serviceType: resolvedServiceType,
+                targetInput: normalizedTarget,
+                amount: chargeAmount,
+                orderRef,
+                networkCode,
+                planCode
+            });
+
+            const newBalance = parseFloat((currentBalance - chargeAmount).toFixed(2));
+            account.balance = newBalance;
+            merchantAccounts[key] = account;
+            saveAccounts(merchantAccounts);
+
+            const providerPayload = dispatchResult?.data || {};
+            const token =
+                providerPayload.token ||
+                providerPayload.meter_token ||
+                providerPayload.pin ||
+                `TKN-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+            const pinToken =
+                providerPayload.pin ||
+                providerPayload.token ||
+                token;
+
+            const pinSerial =
+                providerPayload.serial ||
+                providerPayload.serial_no ||
+                `SER-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+            recordAuditTransaction(orderRef, {
+                channel: 'wallet',
+                serviceType: resolvedServiceType,
+                recipient: normalizedTarget,
+                principalAmount: chargeAmount,
+                settledAmount: chargeAmount,
+                status: 'SETTLED'
+            });
+
+            dispatchImmediateTransactionSMS(
+                account.phone,
+                resolvedServiceType || defaultCategoryLabel,
+                normalizedTarget,
+                chargeAmount,
+                newBalance,
+                orderRef
+            );
+
+            if (account.email) {
+                dispatchEmail(
+                    account.email,
+                    `@BL Sovereign Gateway Receipt — ${orderRef}`,
+                    `<p>Hello <b>${account.merchantName || 'Merchant'}</b>,</p><p>Your wallet transaction (<b>${resolvedServiceType}</b>) for <b>₦${chargeAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</b> to <b>${normalizedTarget}</b> succeeded.</p><p><b>Reference:</b> ${orderRef}<br><b>Token/PIN:</b> ${pinToken}<br><b>New Balance:</b> ₦${newBalance.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>`
+                ).catch(() => {});
+            }
+
+            return res.status(200).json({
+                status: 'success',
+                success: true,
+                orderRef,
+                token,
+                pinToken,
+                pinSerial,
+                newBalance,
+                dispatch: dispatchResult
+            });
+        } catch (err) {
+            console.error(`❌ ${errorLogLabel}:`, err.message);
+            return res.status(500).json({
+                status: 'error',
+                message: errorMessage
+            });
+        }
+    };
+}
+
+app.post('/api/v1/bills/purchase', createWalletPurchaseHandler({
+    defaultServiceType: 'utilities',
+    defaultCategoryLabel: 'Bill Payment',
+    refPrefix: 'BLSG-BILL',
+    missingTargetMessage: 'Meter/Smartcard ID and a valid amount are required.',
+    errorLogLabel: 'Bill Purchase Error',
+    errorMessage: 'Failed to process bill payment.'
+}));
+
+app.post('/api/v1/education/purchase', createWalletPurchaseHandler({
+    defaultServiceType: 'education',
+    defaultCategoryLabel: 'Education e-PIN',
+    refPrefix: 'BLSG-EDU',
+    missingTargetMessage: 'Beneficiary details and a valid amount are required.',
+    errorLogLabel: 'Education Purchase Error',
+    errorMessage: 'Failed to process education e-PIN purchase.'
+}));
+
+app.post('/api/v1/vtu/purchase', createWalletPurchaseHandler({
+    defaultServiceType: 'airtime',
+    defaultCategoryLabel: 'VTU Top-Up',
+    refPrefix: 'BLSG-VTU',
+    missingTargetMessage: 'Recipient phone number and a valid amount are required.',
+    errorLogLabel: 'VTU Purchase Error',
+    errorMessage: 'Failed to process VTU purchase.'
+}));
+
+app.post('/api/v1/betting/purchase', createWalletPurchaseHandler({
+    defaultServiceType: 'betting',
+    defaultCategoryLabel: 'Betting Top-Up',
+    refPrefix: 'BLSG-BET',
+    missingTargetMessage: 'Betting user/account ID and a valid amount are required.',
+    errorLogLabel: 'Betting Purchase Error',
+    errorMessage: 'Failed to process betting top-up.'
+}));
+
+// =========================================================================
 // 🌐 PUBLIC & PORTAL NAVIGATION ROUTES
 // =========================================================================
 
@@ -1077,7 +1261,6 @@ app.post('/api/v1/ajo/subscribe', async (req, res) => {
             customerIdentifier
         });
 
-        // In local/sandbox test mode, ensure a merchant record exists so Ajo testing works seamlessly
         if (!account && !shouldUseStrictLiveMode()) {
             const fallbackPhone = cleanPhone && cleanPhone.length >= 10 ? cleanPhone : '08000000000';
             merchantAccounts[fallbackPhone] = {
