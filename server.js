@@ -286,7 +286,9 @@ function serveModuleFile(fileName, fallbackName = 'dashboard.html') {
             path.join(__dirname, 'public', fileName),
             path.join(__dirname, fileName),
             path.join(__dirname, 'public', fallbackName),
-            path.join(__dirname, fallbackName)
+            path.join(__dirname, fallbackName),
+            path.join(__dirname, 'public', 'dashboard.html'),
+            path.join(__dirname, 'dashboard.html')
         ];
         const found = candidates.find((p) => fs.existsSync(p));
         if (found) return res.sendFile(found);
@@ -646,6 +648,7 @@ app.get('/vtu-support', serveModuleFile('vtu-support.html', 'vtu-support.html'))
 app.get('/bill-payments', serveModuleFile('bill-payments.html', 'bill-payments.html'));
 app.get('/education-support', serveModuleFile('education-support.html', 'education-support.html'));
 app.get('/credit-support', serveModuleFile('credit-support.html', 'dashboard.html'));
+app.get('/betting-topup', serveModuleFile('betting-topup.html', 'bill-payments.html'));
 
 app.get('/:page', (req, res, next) => {
     const slug = String(req.params.page || '').replace(/[^a-zA-Z0-9_-]/g, '');
