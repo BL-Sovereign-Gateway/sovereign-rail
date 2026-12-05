@@ -151,6 +151,12 @@ function getActiveMerchant() {
     try { return JSON.parse(raw); } catch (_) { return {}; }
 }
 
+function saveMerchantSession(merchant) {
+    const serialized = JSON.stringify(merchant);
+    localStorage.setItem('activeMerchant', serialized);
+    localStorage.setItem('merchantSession', serialized);
+}
+
 function refreshWalletIndicator() {
     const merchant = getActiveMerchant();
     const el = document.getElementById('walletBalanceDisplay');
@@ -162,6 +168,23 @@ function refreshWalletIndicator() {
     const bal = parseFloat(merchant.balance || 0);
     el.textContent = `₦${bal.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
     el.style.color = bal <= 0 ? '#ef4444' : '#10b981';
+}
+
+async function syncWalletFromServer() {
+    const merchant = getActiveMerchant();
+    if (merchant.phone) {
+        try {
+            const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(merchant.phone)}`);
+            if (res.ok) {
+                const data = await res.json();
+                if (data.status === 'success' && typeof data.balance !== 'undefined') {
+                    merchant.balance = Number(data.balance);
+                    saveMerchantSession(merchant);
+                }
+            }
+        } catch (_) {}
+    }
+    refreshWalletIndicator();
 }
 
 async function fetchLiveEpinPrice() {
@@ -370,13 +393,11 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
             if (res.ok && (data.status === 'success' || data.success)) {
                 if (data.newBalance !== undefined) {
                     merchant.balance = data.newBalance;
-                    const serialized = JSON.stringify(merchant);
-                    localStorage.setItem('activeMerchant', serialized);
-                    localStorage.setItem('merchantSession', serialized);
+                    saveMerchantSession(merchant);
                     refreshWalletIndicator();
                 }
 
-                const issuedPin = data.epin || data.pin || data.token || 'DISPATCHED_VIA_SMS';
+                const issuedPin = String(data.epin || data.pin || data.token || 'DISPATCHED_VIA_SMS');
                 lastSlipData = {
                     examLabel,
                     profileCode: board === 'JAMB' ? profileCode : '',
@@ -445,7 +466,7 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
                             <p style="font-size:1rem; color:#10b981; font-weight:700;">₦${Number(chk.expectedAmount).toLocaleString('en-NG')}</p>
                         </div>
                         <p style="font-size:0.75rem; color:#38bdf8;">Order Ref: <strong>${data.orderRef}</strong></p>
-                        <small style="color:#f97316; display:block; margin-top:6px;">⏳ ClubKonnect auto-vends the ${board} e-PIN to ${phone} immediately on payment.</small>
+                        <small style="color:#f97316; display:block; margin-top:6px;">⏳ If Squad VA auto-credit is still pending activation, confirm payment with admin to credit wallet & vend e-PIN.</small>
                     </div>
                 `;
                 document.getElementById('modalActions').innerHTML = `
@@ -464,8 +485,8 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
     btn.textContent = originalText;
 });
 
-window.onload = () => {
-    refreshWalletIndicator();
+window.onload = async () => {
+    await syncWalletFromServer();
     handleExamTypeChange();
 };
 </script>
