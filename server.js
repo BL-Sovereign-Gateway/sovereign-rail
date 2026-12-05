@@ -647,7 +647,6 @@ app.get('/bill-payments', serveModuleFile('bill-payments.html', 'bill-payments.h
 app.get('/education-support', serveModuleFile('education-support.html', 'education-support.html'));
 app.get('/credit-support', serveModuleFile('credit-support.html', 'dashboard.html'));
 
-// Auto-resolve any other clean page URL (e.g. /ajo-express, /support, /about) to <page>.html
 app.get('/:page', (req, res, next) => {
     const slug = String(req.params.page || '').replace(/[^a-zA-Z0-9_-]/g, '');
     if (!slug || slug === 'api') return next();
@@ -849,7 +848,7 @@ app.post('/api/v1/wallet/credit', (req, res) => {
 });
 
 // =========================================================================
-// ⏱️ DYNAMIC 15-MIN NUBAN CHECKOUT & SQUAD WEBHOOKS
+// ⏱️ DYNAMIC 15-MIN NUBAN CHECKOUT, SQUAD WEBHOOKS & RECONCILIATION
 // =========================================================================
 
 app.post('/api/v1/checkout/dynamic-account', async (req, res) => {
@@ -959,8 +958,6 @@ async function handleSquadWebhook(req, res) {
         ''
     ).trim();
 
-    // Squad virtual account credit webhooks send settled_amount / principal_amount in NGN (e.g. "99.75", "100.00"),
-    // while some legacy Squad events send integer kobo (e.g. 10000).
     const rawSettled = parseFloat(data.settled_amount ?? '');
     const rawPrincipal = parseFloat(data.principal_amount ?? data.amount ?? data.Amount ?? 0);
     const chosenRawStr = String(
@@ -1063,6 +1060,98 @@ async function handleSquadWebhook(req, res) {
 
 app.post('/api/v1/webhook/squad', handleSquadWebhook);
 app.post('/api/v1/webhooks/squad', handleSquadWebhook);
+
+app.post('/api/v1/ledger/reconcile-squad', (req, res) => {
+    try {
+        const body = req.body || {};
+        const entries = Array.isArray(body.transactions) ? body.transactions : [body];
+        const targetPhone = normalizePhoneNumber(body.phone || body.merchantPhone || '');
+        const found = resolveMerchantForDebit(targetPhone);
+
+        if (!found.account || !found.key) {
+            return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
+        }
+
+        processedTxns = loadProcessedTxns();
+        merchantAccounts = loadAccounts();
+        let creditedTotal = 0;
+        let creditedCount = 0;
+
+        for (const item of entries) {
+            const ref = String(item?.transaction_reference || item?.reference || '').trim();
+            const settled = parseFloat(String(item?.settled_amount ?? item?.settledAmount ?? item?.amount ?? '').replace(/[^\d.]/g, ''));
+            const principal = parseFloat(String(item?.principal_amount ?? item?.principalAmount ?? settled ?? '').replace(/[^\d.]/g, ''));
+            const fee = parseFloat(String(item?.fee_charged ?? item?.feeCharged ?? 0).replace(/[^\d.]/g, '')) || 0;
+
+            if (!ref || isNaN(settled) || settled <= 0) continue;
+            if (processedTxns[ref]?.credited) continue;
+
+            found.account.balance = Math.round((Number(found.account.balance || 0) + settled) * 100) / 100;
+            appendMerchantTransaction(found.account, {
+                type: 'CREDIT',
+                service: 'SQUAD_SETTLEMENT_SYNC',
+                amount: settled,
+                principalAmount: !isNaN(principal) && principal > 0 ? principal : settled,
+                feeCharged: fee,
+                senderName: item?.sender_name || 'Tope Anthony Ogegbo',
+                virtualNuban: item?.virtual_account_number || found.account.virtualNuban || MASTER_SQUAD_NUBAN,
+                newBalance: found.account.balance,
+                reference: ref,
+                status: 'SUCCESS'
+            });
+
+            recordAuditTransaction(ref, {
+                event: 'virtual_account.credit',
+                amount: settled,
+                principalAmount: !isNaN(principal) && principal > 0 ? principal : settled,
+                feeCharged: fee,
+                virtualNuban: item?.virtual_account_number || found.account.virtualNuban || MASTER_SQUAD_NUBAN,
+                senderName: item?.sender_name || 'Tope Anthony Ogegbo',
+                credited: true,
+                creditedMerchant: found.account.phone || found.key,
+                status: 'PAID'
+            });
+
+            creditedTotal = Math.round((creditedTotal + settled) * 100) / 100;
+            creditedCount += 1;
+        }
+
+        merchantAccounts[found.key] = found.account;
+        saveAccounts(merchantAccounts);
+
+        return res.status(200).json({
+            status: 'success',
+            creditedCount,
+            creditedTotal,
+            balance: found.account.balance
+        });
+    } catch (err) {
+        console.error('❌ Squad Ledger Reconcile Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to reconcile Squad settlements.' });
+    }
+});
+
+app.get('/api/v1/reconciliation/daily', (req, res) => {
+    processedTxns = loadProcessedTxns();
+    const list = Object.values(processedTxns).sort((a, b) =>
+        String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+    );
+    const totalSettled = list.reduce((sum, item) => sum + (Number(item.amount || item.settledAmount || 0) || 0), 0);
+
+    res.status(200).json({
+        status: 'success',
+        count: list.length,
+        totalSettled: Math.round(totalSettled * 100) / 100,
+        transactions: list
+    });
+});
+
+app.get('/api/v1/ajo/current-month', (req, res) => {
+    res.status(200).json({
+        status: 'success',
+        ...getCurrentCalendarMonthDetails()
+    });
+});
 
 // =========================================================================
 // 🎓 CLUBKONNECT EDUCATION (JAMB / WAEC / NECO) ROUTES
@@ -1669,7 +1758,7 @@ app.post('/api/v1/broadcasts', (req, res) => {
         createdAt: new Date().toISOString()
     };
     broadcastPosts.unshift(post);
-    saveBroadcasts(broadcasts);
+    saveBroadcasts(broadcastPosts);
     return res.status(201).json({ status: 'success', broadcast: post });
 });
 
