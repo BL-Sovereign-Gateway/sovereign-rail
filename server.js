@@ -293,7 +293,7 @@ function getCurrentCalendarMonthDetails() {
     return { monthName, year, daysInMonth };
 }
 
-function serveModuleFile(fileName, fallbackName = 'dashboard.html') {
+function serveModuleFile(fileName, fallbackName = null) {
     return (req, res) => {
         const candidates = [
             path.join(__dirname, 'public', fileName),
@@ -301,9 +301,7 @@ function serveModuleFile(fileName, fallbackName = 'dashboard.html') {
             ...(fallbackName ? [
                 path.join(__dirname, 'public', fallbackName),
                 path.join(__dirname, fallbackName)
-            ] : []),
-            path.join(__dirname, 'public', 'dashboard.html'),
-            path.join(__dirname, 'dashboard.html')
+            ] : [])
         ];
         const found = candidates.find((p) => fs.existsSync(p));
         if (found) return res.sendFile(found);
@@ -663,7 +661,16 @@ app.get('/vtu-support', serveModuleFile('vtu-support.html', 'vtu-support.html'))
 app.get('/bill-payments', serveModuleFile('bill-payments.html', 'bill-payments.html'));
 app.get('/education-support', serveModuleFile('education-support.html', 'education-support.html'));
 app.get('/credit-support', serveModuleFile('credit-support.html', 'dashboard.html'));
-app.get('/betting-topup', serveModuleFile('betting-topup.html', 'betting-topup.html'));
+
+app.get('/betting-topup', (req, res) => {
+    const candidates = [
+        path.join(__dirname, 'public', 'betting-topup.html'),
+        path.join(__dirname, 'betting-topup.html')
+    ];
+    const found = candidates.find((p) => fs.existsSync(p));
+    if (found) return res.sendFile(found);
+    return res.status(404).send('betting-topup.html not found in public/ or project root.');
+});
 
 app.get('/:page', (req, res, next) => {
     const slug = String(req.params.page || '').replace(/[^a-zA-Z0-9_-]/g, '');
