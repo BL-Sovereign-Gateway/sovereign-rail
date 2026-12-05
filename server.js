@@ -272,6 +272,37 @@ function normalizeBettingCompanyCode(rawCode) {
     return map[cleaned] || String(rawCode || '').trim().toLowerCase();
 }
 
+function normalizeEpinPackageCode(rawPkg, board = 'JAMB') {
+    const cleaned = String(rawPkg || '').trim().toLowerCase();
+    const map = {
+        'jamb': 'utme-no-mock',
+        'utme': 'utme-no-mock',
+        'utme_no_mock': 'utme-no-mock',
+        'utme-no-mock': 'utme-no-mock',
+        'jamb_utme_no_mock': 'utme-no-mock',
+        'utme_mock': 'utme-mock',
+        'utme-mock': 'utme-mock',
+        'jamb_utme_mock': 'utme-mock',
+        'de': 'de',
+        'direct-entry': 'de',
+        'direct_entry': 'de',
+        'jamb_de': 'de',
+        'waec': 'waecdirect',
+        'waecdirect': 'waecdirect',
+        'waec-result-checker': 'waecdirect',
+        'waec_result_checker': 'waecdirect',
+        'waec-registration': 'waec-registration',
+        'waec_registration': 'waec-registration',
+        'neco': 'neco',
+        'neco-result-checker': 'neco',
+        'neco_result_checker': 'neco'
+    };
+    if (map[cleaned]) return map[cleaned];
+    if (String(board).toUpperCase() === 'WAEC') return 'waecdirect';
+    if (String(board).toUpperCase() === 'NECO') return 'neco';
+    return 'utme-no-mock';
+}
+
 function isClubKonnectFailureResponse(ckResp) {
     if (!ckResp) return false;
     const text = typeof ckResp === 'string'
@@ -1183,82 +1214,131 @@ app.get('/api/v1/ajo/current-month', (req, res) => {
 });
 
 // =========================================================================
-// 🎓 CLUBKONNECT EDUCATION (JAMB / WAEC / NECO) ROUTES
+// 🎓 CLUBKONNECT EDUCATION (JAMB / WAEC / NECO) ROUTES — ONE-FIT-FOR-ALL
 // =========================================================================
 
 app.get('/api/v1/epin/price', async (req, res) => {
     try {
-        const examType = String(req.query.examType || req.query.board || 'JAMB').toUpperCase();
-        const packageCode = String(req.query.packageCode || req.query.package || '').trim().toLowerCase();
+        const rawBoard = String(req.query.examType || req.query.board || req.query.service || 'JAMB')
+            .trim()
+            .toUpperCase();
+        const rawPkg = String(req.query.packageCode || req.query.package || req.query.code || '')
+            .trim()
+            .toLowerCase();
 
-        if (hasLiveClubKonnectCredentials()) {
+        const boardAliases = {
+            'JAMB_UTME_NO_MOCK': { board: 'JAMB', pkg: 'utme-no-mock' },
+            'JAMB_UTME_MOCK': { board: 'JAMB', pkg: 'utme-mock' },
+            'JAMB_DE': { board: 'JAMB', pkg: 'de' },
+            'WAECDIRECT': { board: 'WAEC', pkg: 'waecdirect' },
+            'WAEC-REGISTRATION': { board: 'WAEC', pkg: 'waec-registration' },
+            'NECO': { board: 'NECO', pkg: 'neco' }
+        };
+
+        const boardOverride = boardAliases[rawBoard];
+        const examType = boardOverride
+            ? boardOverride.board
+            : (rawBoard.startsWith('JAMB') ? 'JAMB' : rawBoard.startsWith('WAEC') ? 'WAEC' : rawBoard.startsWith('NECO') ? 'NECO' : rawBoard);
+
+        const normalizedCode = normalizeEpinPackageCode(
+            rawPkg || (boardOverride ? boardOverride.pkg : rawBoard.toLowerCase()),
+            examType
+        );
+
+        const gatewayMarkup = Math.max(0, Number(process.env.EPIN_MARKUP || 0) || 0);
+
+        const fallbackMap = {
+            'utme-no-mock': 7200,
+            'utme-mock': 8700,
+            'de': 5700,
+            'waecdirect': 5340,
+            'waec-registration': 27500,
+            'neco': 1350,
+            'jamb': 7200,
+            'waec': 5340
+        };
+
+        const extractProducts = (payload) => {
+            if (!payload) return [];
+            if (Array.isArray(payload)) {
+                return payload.flatMap((entry) =>
+                    Array.isArray(entry?.PRODUCT) ? entry.PRODUCT : (Array.isArray(entry) ? extractProducts(entry) : [entry])
+                );
+            }
+            if (typeof payload === 'object') {
+                const prioritized = [
+                    ...(Array.isArray(payload.JAMB_PRODUCT) ? payload.JAMB_PRODUCT : []),
+                    ...(Array.isArray(payload.WAEC_PRODUCT) ? payload.WAEC_PRODUCT : []),
+                    ...(Array.isArray(payload.NECO_PRODUCT) ? payload.NECO_PRODUCT : [])
+                ];
+                const sourceList = prioritized.length > 0 ? prioritized : Object.values(payload).flat();
+                return extractProducts(sourceList);
+            }
+            return [];
+        };
+
+        if (CLUBKONNECT_USER_ID && (examType === 'JAMB' || examType === 'WAEC' || examType === 'NECO')) {
             try {
-                const pkgUrl = examType === 'JAMB'
-                    ? `https://www.nellobytesystems.com/APIJAMBPackagesV2.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}`
-                    : `https://www.nellobytesystems.com/APIWAECPackagesV2.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}`;
+                const pkgEndpoint = examType === 'JAMB'
+                    ? 'APIJAMBPackagesV2.asp'
+                    : (examType === 'WAEC' ? 'APIWAECPackagesV2.asp' : 'APINECOPackagesV2.asp');
+                const pkgUrl = `https://www.nellobytesystems.com/${pkgEndpoint}?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}`;
 
                 const response = await axios.get(pkgUrl, { timeout: 8000 });
-                const raw = response.data || {};
-                const rootGroup = raw.JAMB_PRODUCT || raw.WAEC_PRODUCT || Object.values(raw).flat();
-                const productList = Array.isArray(rootGroup)
-                    ? rootGroup.flatMap((grp) => (Array.isArray(grp?.PRODUCT) ? grp.PRODUCT : [grp]))
-                    : [];
+                const productList = extractProducts(response.data);
 
-                const matchedProduct = productList.find((item) => {
-                    const code = String(item?.PRODUCT_CODE || item?.product_code || '').toLowerCase();
-                    const name = String(item?.PRODUCT_NAME || item?.product_name || '').toLowerCase();
-                    if (!packageCode) return true;
-                    return code === packageCode || code.includes(packageCode) || name.includes(packageCode);
-                });
+                const matchedProduct =
+                    productList.find((item) => {
+                        const code = String(item?.PRODUCT_CODE || item?.PACKAGE_ID || item?.product_code || '').trim().toLowerCase();
+                        return code === normalizedCode;
+                    }) ||
+                    productList.find((item) => {
+                        const code = String(item?.PRODUCT_CODE || item?.PACKAGE_ID || item?.product_code || '').trim().toLowerCase();
+                        const name = String(item?.PRODUCT_NAME || item?.PACKAGE_NAME || item?.product_name || '').trim().toLowerCase();
+                        return normalizedCode && (code.includes(normalizedCode) || name.includes(normalizedCode));
+                    });
 
-                const livePrice = parseFloat(
-                    matchedProduct?.PRODUCT_AMOUNT ||
-                    matchedProduct?.PRODUCT_PRICE ||
-                    matchedProduct?.amount ||
-                    matchedProduct?.price ||
+                const providerCost = parseFloat(
+                    matchedProduct?.PRODUCT_AMOUNT ??
+                    matchedProduct?.PACKAGE_AMOUNT ??
+                    matchedProduct?.PRODUCT_PRICE ??
+                    matchedProduct?.amount ??
+                    matchedProduct?.price ??
                     0
                 );
 
-                if (!isNaN(livePrice) && livePrice > 0) {
+                if (!isNaN(providerCost) && providerCost > 0) {
+                    const sellingPrice = Math.ceil(providerCost + gatewayMarkup);
                     return res.status(200).json({
                         status: 'success',
                         examType,
-                        packageCode: matchedProduct?.PRODUCT_CODE || packageCode,
-                        productName: matchedProduct?.PRODUCT_NAME || examType,
-                        livePrice,
-                        price: livePrice,
+                        packageCode: String(matchedProduct?.PRODUCT_CODE || matchedProduct?.PACKAGE_ID || normalizedCode).trim(),
+                        productName: String(matchedProduct?.PRODUCT_NAME || matchedProduct?.PACKAGE_NAME || examType).trim(),
+                        providerCost,
+                        markup: gatewayMarkup,
+                        livePrice: sellingPrice,
+                        price: sellingPrice,
                         source: 'clubkonnect_live'
                     });
                 }
             } catch (apiErr) {
-                console.warn(`⚠️ ClubKonnect Package API Warning [${examType}/${packageCode}]:`, apiErr.message);
+                console.warn(`⚠️ ClubKonnect Package API Warning [${examType}/${normalizedCode}]:`, apiErr.message);
             }
         }
 
-        const fallbackMap = {
-            'utme-mock': 8700,
-            'utme_mock': 8700,
-            'utme-no-mock': 7200,
-            'utme': 7200,
-            'de': 5700,
-            'waecdirect': 5340,
-            'waec-result-checker': 5340,
-            'waec': 5340,
-            'waec-registration': 27500,
-            'neco': 1350,
-            'jamb': 7200
-        };
-
-        const resolvedKey = packageCode && fallbackMap[packageCode] ? packageCode : examType.toLowerCase();
-        const fallbackPrice = fallbackMap[resolvedKey] || 7200;
+        const resolvedKey = fallbackMap[normalizedCode] ? normalizedCode : examType.toLowerCase();
+        const basePrice = fallbackMap[resolvedKey] || 7200;
+        const sellingPrice = Math.ceil(basePrice + gatewayMarkup);
 
         return res.status(200).json({
             status: 'success',
             examType,
             packageCode: resolvedKey,
-            livePrice: fallbackPrice,
-            price: fallbackPrice,
-            source: hasLiveClubKonnectCredentials() ? 'clubkonnect_fallback' : 'sandbox_fallback'
+            providerCost: basePrice,
+            markup: gatewayMarkup,
+            livePrice: sellingPrice,
+            price: sellingPrice,
+            source: 'fallback_schedule'
         });
     } catch (err) {
         console.error('❌ E-PIN Price Endpoint Error:', err.message);
@@ -1269,7 +1349,8 @@ app.get('/api/v1/epin/price', async (req, res) => {
 async function handleJambVerification(req, res) {
     try {
         const body = req.body || {};
-        const examType = String(body.examType || body.package || 'utme-no-mock').trim();
+        const rawPkg = String(body.examType || body.package || body.packageCode || 'utme-no-mock').trim();
+        const examType = normalizeEpinPackageCode(rawPkg, 'JAMB');
         const profileId = String(body.profileId || body.profileCode || '').trim();
 
         if (!profileId) {
@@ -1325,7 +1406,7 @@ app.post('/api/v1/education/purchase', async (req, res) => {
         const chargeAmount = parseFloat(String(body.amount || '').replace(/[^\d.]/g, ''));
         const txRef = body.reference || `BLSG-EDU-${Date.now()}`;
         const upperBoard = String(body.board || body.examType || 'JAMB').toUpperCase();
-        const pkg = String(body.package || body.packageCode || 'utme').trim();
+        const pkg = normalizeEpinPackageCode(body.package || body.packageCode || 'utme-no-mock', upperBoard);
         const profileCode = String(body.profileCode || body.profileId || '').trim();
         const email = String(body.email || '').trim();
 
@@ -1354,7 +1435,7 @@ app.post('/api/v1/education/purchase', async (req, res) => {
                 APIKey: CLUBKONNECT_API_KEY,
                 ...(upperBoard === 'JAMB'
                     ? { ExamType: pkg, ProfileID: profileCode, PhoneNo: cleanRecipientPhone, RequestID: txRef }
-                    : { ExamType: upperBoard, PhoneNo: cleanRecipientPhone, RequestID: txRef })
+                    : { ExamType: pkg, PhoneNo: cleanRecipientPhone, RequestID: txRef })
             });
             const ckResp = await axios.get(`https://www.nellobytesystems.com/${endpoint}?${params.toString()}`, { timeout: 20000 });
             if (isClubKonnectFailureResponse(ckResp.data)) {
