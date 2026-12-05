@@ -3,21 +3,21 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Education Support & e-PIN Portal | @BL SOVEREIGN GATEWAY</title>
+    <title>JAMB, WAEC & NECO e-PIN Vending | @BL SOVEREIGN GATEWAY</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
         body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
-        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 30px; width: 100%; max-width: 500px; box-shadow: 0 20px 25px rgba(0,0,0,0.5); }
-        .brand-header { text-align: center; margin-bottom: 20px; }
-        .brand-header h2 { font-size: 1.3rem; font-weight: 800; color: #38bdf8; margin: 0; }
-        .brand-header p { font-size: 0.75rem; color: #94a3b8; letter-spacing: 1px; margin-top: 2px; text-transform: uppercase; }
+        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 28px; width: 100%; max-width: 520px; box-shadow: 0 20px 25px rgba(0,0,0,0.5); }
+        .brand-header { text-align: center; margin-bottom: 18px; }
+        .brand-header h2 { font-size: 1.3rem; font-weight: 800; color: #38bdf8; }
+        .brand-header p { font-size: 0.75rem; color: #94a3b8; letter-spacing: 1px; margin-top: 3px; text-transform: uppercase; }
 
         .wallet-badge {
             background: #0f172a;
             border: 1px solid #334155;
             border-radius: 8px;
-            padding: 8px 12px;
-            font-size: 0.8rem;
+            padding: 9px 12px;
+            font-size: 0.82rem;
             color: #cbd5e1;
             margin-bottom: 16px;
             display: flex;
@@ -25,33 +25,59 @@
             align-items: center;
         }
 
-        .tab-group { display: flex; gap: 10px; margin-bottom: 20px; }
-        .tab-btn { flex: 1; padding: 12px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; text-align: center; cursor: pointer; font-size: 0.85rem; font-weight: 700; color: #cbd5e1; }
-        .tab-btn.active { border-color: #38bdf8; color: #38bdf8; background: rgba(56, 189, 248, 0.1); }
-
         .form-group { margin-bottom: 14px; }
-        label { display: block; font-size: 0.85rem; color: #cbd5e1; margin-bottom: 6px; }
+        label { display: block; font-size: 0.84rem; color: #cbd5e1; margin-bottom: 6px; }
         input, select { width: 100%; padding: 12px; border-radius: 8px; background: #0f172a; border: 1px solid #334155; color: #fff; font-size: 0.9rem; outline: none; }
         input:focus, select:focus { border-color: #38bdf8; }
 
-        .price-tag { font-size: 0.8rem; color: #10b981; font-weight: 700; margin-top: 4px; display: block; }
+        .verify-row { display: flex; gap: 8px; }
+        .verify-row input { flex: 1; }
+        .btn-verify { padding: 0 14px; background: #0284c7; color: #fff; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 0.82rem; white-space: nowrap; }
+        .btn-verify:hover { background: #0369a1; }
 
-        .payment-options { display: flex; gap: 10px; margin: 15px 0; }
+        .verify-banner { display: none; margin-top: 8px; padding: 10px 12px; border-radius: 8px; font-size: 0.82rem; line-height: 1.4; }
+        .verify-banner.ok { display: block; background: rgba(16, 185, 129, 0.12); border: 1px solid #10b981; color: #6ee7b7; }
+        .verify-banner.err { display: block; background: rgba(239, 68, 68, 0.12); border: 1px solid #ef4444; color: #fca5a5; }
+
+        .price-box {
+            background: #0f172a;
+            border: 1px dashed #38bdf8;
+            border-radius: 8px;
+            padding: 10px 12px;
+            margin-bottom: 14px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 0.85rem;
+        }
+
+        .payment-options { display: flex; gap: 10px; margin: 12px 0 16px; }
         .pay-option { flex: 1; padding: 10px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; text-align: center; cursor: pointer; font-size: 0.8rem; font-weight: 600; color: #cbd5e1; }
         .pay-option.active { border-color: #38bdf8; color: #38bdf8; background: rgba(56, 189, 248, 0.1); }
 
-        .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; margin-top: 10px; }
+        .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; }
         .btn-submit:hover { background: #059669; }
 
-        .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); align-items: center; justify-content: center; z-index: 1000; }
-        .modal-box { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 24px; width: 90%; max-width: 440px; text-align: center; }
+        .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); align-items: center; justify-content: center; z-index: 1000; padding: 16px; }
+        .modal-box { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 24px; width: 100%; max-width: 460px; }
+        .epin-highlight {
+            background: #020617;
+            border: 1px dashed #f59e0b;
+            border-radius: 10px;
+            padding: 12px;
+            margin: 12px 0;
+            text-align: center;
+        }
+        .epin-code { font-size: 1.35rem; font-weight: 800; color: #f59e0b; letter-spacing: 1.5px; word-break: break-all; }
+        .modal-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+        .btn-action { flex: 1; padding: 10px 12px; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 0.82rem; }
     </style>
 </head>
 <body>
 
 <div class="card">
     <div class="brand-header">
-        <h2>🎓 EDUCATION SUPPORT & e-PIN PORTAL</h2>
+        <h2>🎓 JAMB, WAEC & NECO e-PIN PORTAL</h2>
         <p>ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY</p>
     </div>
 
@@ -60,34 +86,40 @@
         <strong id="walletBalanceDisplay" style="color:#10b981;">₦0.00</strong>
     </div>
 
-    <div class="tab-group">
-        <div class="tab-btn active" onclick="switchAction('BUY', this)">🎟 Buy e-PINs</div>
-        <div class="tab-btn" onclick="switchAction('DONATE', this)">🎁 Support a Student</div>
-    </div>
-
-    <form id="eduForm">
-        <div class="form-group" id="bouquetGroup">
-            <label>Select Examination Bouquet *</label>
-            <select id="examSelect" onchange="updatePriceDisplay()" required>
-                <option value="waec_checker" data-exam="WAEC" data-package="waec-result-checker" data-fee="50">WAEC SSCE Result Checker e-PIN</option>
-                <option value="waec_gce_reg" data-exam="WAEC" data-package="waec-registration" data-fee="125">WAEC GCE Registration e-PIN (1st/2nd Series)</option>
-                <option value="waec_gce_checker" data-exam="WAEC" data-package="waec-result-checker" data-fee="50">WAEC GCE Result Checker e-PIN</option>
-                <option value="jamb_utme_mock" data-exam="JAMB" data-package="utme-mock" data-fee="50">JAMB UTME e-PIN (With Mock Exam)</option>
-                <option value="jamb_utme_nomock" data-exam="JAMB" data-package="utme-no-mock" data-fee="50">JAMB UTME e-PIN (Without Mock Exam)</option>
-                <option value="jamb_de" data-exam="JAMB" data-package="de" data-fee="50">JAMB Direct Entry (DE) e-PIN</option>
+    <form id="educationForm">
+        <div class="form-group">
+            <label>Select Exam Body / e-PIN Type *</label>
+            <select id="examType" onchange="handleExamTypeChange()" required>
+                <option value="jamb_utme_no_mock" data-board="JAMB" data-pkg="utme">JAMB UTME (Without Mock)</option>
+                <option value="jamb_utme_mock" data-board="JAMB" data-pkg="utme_mock">JAMB UTME (With Mock)</option>
+                <option value="jamb_de" data-board="JAMB" data-pkg="de">JAMB Direct Entry (DE)</option>
+                <option value="waec" data-board="WAEC" data-pkg="waec">WAEC Result Checker e-PIN</option>
+                <option value="neco" data-board="NECO" data-pkg="neco">NECO Result Token e-PIN</option>
             </select>
         </div>
 
-        <span class="price-tag" id="priceNotice" style="margin-bottom: 12px;">Connecting to ClubKonnect API...</span>
-
-        <div class="form-group">
-            <label id="inputLabel">Beneficiary Phone Number / JAMB Profile Code *</label>
-            <input type="text" id="targetInput" placeholder="e.g. 08012345678 or 10-digit Profile Code" required>
+        <div class="form-group" id="jambProfileGroup">
+            <label>10-Digit JAMB Profile Code * (SMS "NIN &lt;11-digit NIN&gt;" to 55019 / 66019)</label>
+            <div class="verify-row">
+                <input type="text" id="profileCode" maxlength="10" placeholder="Enter 10-digit Profile Code">
+                <button type="button" class="btn-verify" id="verifyBtn" onclick="verifyJambProfile()">Verify Code</button>
+            </div>
+            <div id="verifyBanner" class="verify-banner"></div>
         </div>
 
         <div class="form-group">
-            <label>Checkout Amount (₦) [ClubKonnect Rate + Gateway Fee] *</label>
-            <input type="number" id="amount" value="0" readonly required>
+            <label>Candidate / Recipient Phone Number * (SMS e-PIN Delivery)</label>
+            <input type="tel" id="candidatePhone" placeholder="08012345678" required>
+        </div>
+
+        <div class="form-group">
+            <label>Candidate / Agent Email (Backup Slip Delivery)</label>
+            <input type="email" id="candidateEmail" placeholder="candidate@example.com">
+        </div>
+
+        <div class="price-box">
+            <span style="color:#94a3b8;">Live Vending Rate:</span>
+            <strong id="livePriceDisplay" style="color:#10b981; font-size:1rem;">Fetching live rate...</strong>
         </div>
 
         <label>Payment Method</label>
@@ -96,180 +128,243 @@
             <div class="pay-option" onclick="setPayMethod('TRANSFER', this)">🏦 Dynamic 15-Min NUBAN</div>
         </div>
 
-        <button type="submit" class="btn-submit" id="submitBtn">Proceed to Buy e-PIN</button>
+        <button type="submit" class="btn-submit" id="submitBtn">Vend e-PIN Instantly</button>
     </form>
 </div>
 
-<div class="modal-overlay" id="customModal">
+<div class="modal-overlay" id="receiptModal">
     <div class="modal-box">
-        <h3 style="color:#38bdf8; margin-bottom:12px;">@BL SOVEREIGN GATEWAY</h3>
-        <div id="modalBody" style="font-size:0.9rem; color:#cbd5e1; line-height:1.5; margin-bottom:15px; text-align:left;"></div>
-        <button onclick="document.getElementById('customModal').style.display='none'" style="margin-top:12px; padding:8px 20px; background:#0ea5e9; color:#fff; border:none; border-radius:6px; cursor:pointer; font-weight:700;">Close</button>
+        <h3 style="color:#38bdf8; text-align:center; margin-bottom:10px;">@BL SOVEREIGN GATEWAY RECEIPT</h3>
+        <div id="modalBody" style="font-size:0.86rem; color:#cbd5e1; line-height:1.5;"></div>
+        <div class="modal-actions" id="modalActions"></div>
     </div>
 </div>
 
 <script>
-let activeAction = 'BUY';
 let selectedPayMethod = 'WALLET';
+let currentLiveAmount = 0;
+let verifiedCandidateName = '';
+let lastSlipData = null;
 
 function getActiveMerchant() {
-    const rawSession = localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession') || '{}';
-    try { return JSON.parse(rawSession); } catch(err) { return {}; }
+    const raw = localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession') || '{}';
+    try { return JSON.parse(raw); } catch (_) { return {}; }
 }
 
 function refreshWalletIndicator() {
     const merchant = getActiveMerchant();
-    const displayEl = document.getElementById('walletBalanceDisplay');
-
+    const el = document.getElementById('walletBalanceDisplay');
     if (!merchant.phone) {
-        displayEl.textContent = 'Not Signed In';
-        displayEl.style.color = '#f59e0b';
+        el.textContent = 'Not Signed In (Use Dynamic NUBAN)';
+        el.style.color = '#f59e0b';
+        return;
+    }
+    const bal = parseFloat(merchant.balance || 0);
+    el.textContent = `₦${bal.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
+    el.style.color = bal <= 0 ? '#ef4444' : '#10b981';
+}
+
+async function fetchLiveEpinPrice() {
+    const select = document.getElementById('examType');
+    const opt = select.options[select.selectedIndex];
+    const board = opt.getAttribute('data-board');
+    const pkg = opt.getAttribute('data-pkg');
+    const priceEl = document.getElementById('livePriceDisplay');
+
+    priceEl.textContent = 'Checking ClubKonnect rate...';
+    priceEl.style.color = '#38bdf8';
+
+    try {
+        const res = await fetch(`/api/v1/epin/price?board=${encodeURIComponent(board)}&package=${encodeURIComponent(pkg)}`);
+        const data = await res.json();
+        const price = parseFloat(data.price || data.amount || 0);
+
+        if (res.ok && price > 0) {
+            currentLiveAmount = price;
+            priceEl.textContent = `₦${price.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
+            priceEl.style.color = '#10b981';
+        } else {
+            currentLiveAmount = 0;
+            priceEl.textContent = data.message || 'Rate unavailable — retry';
+            priceEl.style.color = '#f59e0b';
+        }
+    } catch (_) {
+        currentLiveAmount = 0;
+        priceEl.textContent = 'Network error fetching rate';
+        priceEl.style.color = '#ef4444';
+    }
+}
+
+function handleExamTypeChange() {
+    const select = document.getElementById('examType');
+    const board = select.options[select.selectedIndex].getAttribute('data-board');
+    const jambGroup = document.getElementById('jambProfileGroup');
+    const profileInput = document.getElementById('profileCode');
+
+    verifiedCandidateName = '';
+    document.getElementById('verifyBanner').className = 'verify-banner';
+
+    if (board === 'JAMB') {
+        jambGroup.style.display = 'block';
+        profileInput.required = true;
+    } else {
+        jambGroup.style.display = 'none';
+        profileInput.required = false;
+    }
+
+    fetchLiveEpinPrice();
+}
+
+async function verifyJambProfile() {
+    const profileCode = document.getElementById('profileCode').value.trim();
+    const banner = document.getElementById('verifyBanner');
+    const btn = document.getElementById('verifyBtn');
+
+    if (!/^\d{10}$/.test(profileCode)) {
+        banner.className = 'verify-banner err';
+        banner.textContent = '❌ Enter a valid 10-digit JAMB Profile Code first.';
         return;
     }
 
-    const bal = parseFloat(merchant.balance || 0);
-    const formatted = `₦${bal.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
-    displayEl.textContent = bal <= 0 ? `${formatted} (Empty)` : formatted;
-    displayEl.style.color = bal <= 0 ? '#ef4444' : '#10b981';
-}
-
-async function updatePriceDisplay() {
-    if (activeAction !== 'BUY') return;
-
-    const select = document.getElementById('examSelect');
-    const selectedOption = select.options[select.selectedIndex];
-    const examCode = selectedOption.getAttribute('data-exam') || 'WAEC';
-    const packageCode = selectedOption.getAttribute('data-package') || '';
-    const customFee = parseFloat(selectedOption.getAttribute('data-fee') || '50');
-    const amountInput = document.getElementById('amount');
-    const noticeEl = document.getElementById('priceNotice');
-
-    noticeEl.textContent = `Fetching live ${examCode} (${packageCode}) rate from ClubKonnect...`;
+    btn.disabled = true;
+    btn.textContent = 'Verifying...';
+    banner.className = 'verify-banner';
 
     try {
-        const res = await fetch(`/api/v1/epin/price?examType=${encodeURIComponent(examCode)}&packageCode=${encodeURIComponent(packageCode)}`);
+        const select = document.getElementById('examType');
+        const pkg = select.options[select.selectedIndex].getAttribute('data-pkg');
+        const res = await fetch('/api/v1/epin/verify-jamb', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ profileCode, package: pkg })
+        });
         const data = await res.json();
-        const basePrice = parseFloat(data.livePrice || 0);
-        const totalPrice = basePrice > 0 ? Math.ceil(basePrice + customFee) : 0;
-        const rateLabel = data.source === 'clubkonnect_live' ? `Live ${examCode} Rate` : `Current ${examCode} Rate`;
 
-        amountInput.value = totalPrice;
-        noticeEl.textContent = totalPrice > 0
-            ? `${rateLabel}: ₦${basePrice.toLocaleString('en-NG')} + ₦${customFee} Fee = ₦${totalPrice.toLocaleString('en-NG')}`
-            : `Price unavailable — please retry selection.`;
-    } catch (err) {
-        noticeEl.textContent = `Unable to reach ClubKonnect price endpoint right now.`;
+        if (res.ok && (data.success || data.status === 'success')) {
+            verifiedCandidateName = data.candidateName || data.customerName || 'Verified JAMB Candidate';
+            banner.className = 'verify-banner ok';
+            banner.innerHTML = `✅ <strong>Verified Candidate:</strong> ${verifiedCandidateName} (${profileCode})`;
+        } else {
+            verifiedCandidateName = '';
+            banner.className = 'verify-banner err';
+            banner.textContent = `❌ ${data.message || 'Could not verify JAMB Profile Code.'}`;
+        }
+    } catch (_) {
+        banner.className = 'verify-banner err';
+        banner.textContent = '❌ Network error verifying JAMB Profile Code.';
     }
-}
 
-function switchAction(action, el) {
-    activeAction = action;
-    document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
-    el.classList.add('active');
-
-    const submitBtn = document.getElementById('submitBtn');
-    const inputLabel = document.getElementById('inputLabel');
-    const targetInput = document.getElementById('targetInput');
-    const amountInput = document.getElementById('amount');
-    const bouquetGroup = document.getElementById('bouquetGroup');
-
-    if (action === 'BUY') {
-        bouquetGroup.style.display = 'block';
-        submitBtn.textContent = 'Proceed to Buy e-PIN';
-        inputLabel.textContent = 'Beneficiary Phone Number / JAMB Profile Code *';
-        targetInput.placeholder = 'e.g. 08012345678 or 10-digit Profile Code';
-        amountInput.readOnly = true;
-        updatePriceDisplay();
-    } else {
-        bouquetGroup.style.display = 'none';
-        submitBtn.textContent = 'Donate to Education Support Fund';
-        inputLabel.textContent = 'Donor Name / Sponsoring Organization *';
-        targetInput.placeholder = 'e.g. Sovereign Gateway Foundation';
-        amountInput.readOnly = false;
-        amountInput.value = "5000";
-        document.getElementById('priceNotice').textContent = 'Sponsorship Contribution Amount (Standard Platform Fees Apply).';
-    }
+    btn.disabled = false;
+    btn.textContent = 'Verify Code';
 }
 
 function setPayMethod(method, el) {
     selectedPayMethod = method;
-    document.querySelectorAll('.pay-option').forEach(opt => opt.classList.remove('active'));
+    document.querySelectorAll('.pay-option').forEach((node) => node.classList.remove('active'));
     el.classList.add('active');
 }
 
-function showWalletErrorModal(message) {
-    document.getElementById('modalBody').innerHTML = `
-        <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid #ef4444; text-align:center;">
-            <p style="color:#ef4444; font-weight:800; font-size:1rem; margin-bottom:8px;">❌ WALLET PAYMENT DECLINED</p>
-            <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:10px;">${message}</p>
-            <a href="/dashboard" style="color:#38bdf8; font-size:0.8rem; text-decoration:underline;">Fund your wallet via GTBank Virtual Account</a>
-        </div>
-    `;
-    document.getElementById('customModal').style.display = 'flex';
+function copyEpin(pin) {
+    navigator.clipboard.writeText(pin).then(() => {
+        const btn = document.getElementById('copyPinBtn');
+        if (btn) {
+            btn.textContent = '✅ Copied!';
+            setTimeout(() => { btn.textContent = '📋 Copy e-PIN'; }, 2000);
+        }
+    });
 }
 
-function renderReceipt(data) {
-    const modalBody = document.getElementById('modalBody');
-    const isSuccess = data.status === 'success';
-    modalBody.innerHTML = `
-        <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid ${isSuccess ? '#10b981' : '#ef4444'};">
-            <p style="color:${isSuccess ? '#10b981' : '#ef4444'}; font-weight:800; font-size:1rem; margin-bottom:8px;">${isSuccess ? '✅ TRANSACTION SUCCESSFUL' : '❌ TRANSACTION DECLINED'}</p>
-            <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Transaction Ref:</strong> <span style="color:#38bdf8;">${data.orderRef}</span></p>
-            <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Service:</strong> ${data.serviceTitle}</p>
-            <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Beneficiary:</strong> ${data.beneficiary}</p>
-            <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Total Charged:</strong> ₦${parseFloat(data.totalCharged).toLocaleString('en-NG', {minimumFractionDigits:2})}</p>
-            ${data.tokenOrPin && data.tokenOrPin !== 'N/A' ? `<p style="font-size:0.95rem; color:#38bdf8; font-weight:800; margin-top:10px; padding:8px; background:#1e293b; border-radius:6px; border:1px dashed #38bdf8;">🎟️ PIN/Details: ${data.tokenOrPin}</p>` : ''}
-            ${data.serialNo && data.serialNo !== 'N/A' ? `<p style="font-size:0.85rem; color:#f59e0b; margin-top:4px;"><strong>Serial No:</strong> ${data.serialNo}</p>` : ''}
-            <p style="font-size:0.7rem; color:#94a3b8; margin-top:10px; border-top:1px dashed #334155; padding-top:6px;">ClubKonnect & Squad Gateway Verified</p>
-        </div>
-    `;
-    document.getElementById('customModal').style.display = 'flex';
+function printCandidateSlip() {
+    if (!lastSlipData) return;
+    const s = lastSlipData;
+    const printWin = window.open('', '_blank', 'width=480,height=640');
+    printWin.document.write(`
+        <html>
+        <head><title>e-PIN Slip - ${s.reference}</title>
+        <style>
+            body { font-family: Arial, sans-serif; padding: 24px; color: #111; }
+            .box { border: 2px solid #0f172a; border-radius: 10px; padding: 20px; max-width: 400px; margin: auto; }
+            h2 { margin: 0 0 4px; font-size: 18px; text-align: center; }
+            .sub { text-align: center; font-size: 12px; color: #475569; margin-bottom: 16px; }
+            .pin { background: #f1f5f9; border: 1px dashed #0f172a; padding: 12px; text-align: center; font-size: 20px; font-weight: bold; letter-spacing: 2px; margin: 14px 0; }
+            p { margin: 6px 0; font-size: 13px; }
+        </style></head>
+        <body>
+            <div class="box">
+                <h2>ALL TIME BUSINESS LTD</h2>
+                <div class="sub">@BL SOVEREIGN GATEWAY — OFFICIAL e-PIN SLIP</div>
+                <p><strong>Exam / Service:</strong> ${s.examLabel}</p>
+                ${s.profileCode ? `<p><strong>JAMB Profile Code:</strong> ${s.profileCode}</p>` : ''}
+                ${s.candidateName ? `<p><strong>Candidate Name:</strong> ${s.candidateName}</p>` : ''}
+                <p><strong>Phone Number:</strong> ${s.phone}</p>
+                <div class="pin">${s.epin}</div>
+                <p><strong>Amount Paid:</strong> ₦${Number(s.amount).toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
+                <p><strong>Reference:</strong> ${s.reference}</p>
+                <p><strong>Date:</strong> ${new Date().toLocaleString('en-NG')}</p>
+            </div>
+            <script>window.onload = () => { window.print(); };<\/script>
+        </body>
+        </html>
+    `);
+    printWin.document.close();
 }
 
-document.getElementById('eduForm').addEventListener('submit', async (e) => {
+function closeModal() {
+    document.getElementById('receiptModal').style.display = 'none';
+}
+
+document.getElementById('educationForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const btn = document.getElementById('submitBtn');
-    btn.disabled = true;
-    btn.textContent = 'Connecting to ClubKonnect...';
+    const select = document.getElementById('examType');
+    const opt = select.options[select.selectedIndex];
+    const board = opt.getAttribute('data-board');
+    const pkg = opt.getAttribute('data-pkg');
+    const examLabel = opt.textContent;
 
-    if (activeAction === 'BUY') {
-        await updatePriceDisplay();
+    const profileCode = document.getElementById('profileCode').value.trim();
+    const phone = document.getElementById('candidatePhone').value.trim();
+    const email = document.getElementById('candidateEmail').value.trim();
+    const merchant = getActiveMerchant();
+
+    if (board === 'JAMB' && !/^\d{10}$/.test(profileCode)) {
+        alert('Please enter a valid 10-digit JAMB Profile Code.');
+        return;
+    }
+    if (currentLiveAmount <= 0) {
+        alert('Live e-PIN rate has not loaded yet. Please wait a moment and try again.');
+        return;
     }
 
-    const examSelect = document.getElementById('examSelect');
-    const selectedOption = examSelect.options[examSelect.selectedIndex];
-    const packageCode = activeAction === 'BUY' ? (selectedOption.getAttribute('data-package') || '') : '';
-    const serviceTitle = activeAction === 'BUY'
-        ? selectedOption.text.trim()
-        : 'Education Sponsorship Fund';
+    const btn = document.getElementById('submitBtn');
+    const originalText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Vending e-PIN via ClubKonnect...';
 
-    const targetInput = document.getElementById('targetInput').value;
-    const amount = parseFloat(document.getElementById('amount').value);
     const txRef = `BLSG-EDU-${Date.now()}`;
-    const merchant = getActiveMerchant();
 
     try {
         if (selectedPayMethod === 'WALLET') {
             if (!merchant.phone) {
-                showWalletErrorModal('You are not signed in. Please sign in to pay from your wallet or select Dynamic 15-Min NUBAN.');
+                alert('Sign in to pay from your Gateway Wallet, or switch to Dynamic 15-Min NUBAN.');
                 btn.disabled = false;
-                btn.textContent = activeAction === 'BUY' ? 'Proceed to Buy e-PIN' : 'Donate to Education Support Fund';
+                btn.textContent = originalText;
                 return;
             }
 
             const res = await fetch('/api/v1/education/purchase', {
                 method: 'POST',
-                headers: {'Content-Type': 'application/json'},
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     merchantPhone: merchant.phone,
-                    serviceType: serviceTitle,
-                    packageCode: packageCode,
-                    targetInput: targetInput,
-                    amount: amount,
+                    board,
+                    package: pkg,
+                    profileCode,
+                    phone,
+                    email: email || merchant.email,
+                    amount: currentLiveAmount,
                     reference: txRef
                 })
             });
-
             const data = await res.json();
 
             if (res.ok && (data.status === 'success' || data.success)) {
@@ -281,35 +376,58 @@ document.getElementById('eduForm').addEventListener('submit', async (e) => {
                     refreshWalletIndicator();
                 }
 
-                renderReceipt({
-                    status: 'success',
-                    orderRef: data.orderRef || txRef,
-                    serviceTitle: serviceTitle,
-                    beneficiary: targetInput,
-                    totalCharged: amount,
-                    tokenOrPin: data.dispatch?.data?.carddetails || data.pinToken || 'N/A',
-                    serialNo: data.pinSerial || 'N/A'
-                });
+                const issuedPin = data.epin || data.pin || data.token || 'DISPATCHED_VIA_SMS';
+                lastSlipData = {
+                    examLabel,
+                    profileCode: board === 'JAMB' ? profileCode : '',
+                    candidateName: verifiedCandidateName || data.candidateName || '',
+                    phone,
+                    epin: issuedPin,
+                    amount: currentLiveAmount,
+                    reference: data.orderRef || txRef
+                };
+
+                document.getElementById('modalBody').innerHTML = `
+                    <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #10b981;">
+                        <p style="color:#10b981; font-weight:800; margin-bottom:6px;">✅ e-PIN VENDED SUCCESSFULLY</p>
+                        <p><strong>Exam:</strong> ${examLabel}</p>
+                        ${board === 'JAMB' ? `<p><strong>Profile Code:</strong> ${profileCode}</p>` : ''}
+                        ${lastSlipData.candidateName ? `<p><strong>Candidate:</strong> ${lastSlipData.candidateName}</p>` : ''}
+                        <p><strong>Recipient Phone:</strong> ${phone}</p>
+                        <div class="epin-highlight">
+                            <div style="font-size:0.72rem; color:#94a3b8; margin-bottom:4px;">ISSUED e-PIN / TOKEN</div>
+                            <div class="epin-code">${issuedPin}</div>
+                        </div>
+                        <p style="font-size:0.78rem; color:#94a3b8;">Ref: ${lastSlipData.reference}</p>
+                    </div>
+                `;
+                document.getElementById('modalActions').innerHTML = `
+                    <button type="button" id="copyPinBtn" class="btn-action" style="background:#f59e0b; color:#0f172a;" onclick="copyEpin('${issuedPin.replace(/'/g, "\\'")}')">📋 Copy e-PIN</button>
+                    <button type="button" class="btn-action" style="background:#10b981; color:#fff;" onclick="printCandidateSlip()">🖨️ Print Slip</button>
+                    <button type="button" class="btn-action" style="background:#0ea5e9; color:#fff;" onclick="closeModal()">Done</button>
+                `;
+                document.getElementById('receiptModal').style.display = 'flex';
             } else {
-                if (data.currentBalance !== undefined) {
-                    merchant.balance = data.currentBalance;
-                    const serialized = JSON.stringify(merchant);
-                    localStorage.setItem('activeMerchant', serialized);
-                    localStorage.setItem('merchantSession', serialized);
-                    refreshWalletIndicator();
-                }
-                showWalletErrorModal(data.message || 'Wallet balance is empty or insufficient.');
+                document.getElementById('modalBody').innerHTML = `
+                    <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #ef4444; text-align:center;">
+                        <p style="color:#ef4444; font-weight:800; margin-bottom:6px;">❌ e-PIN VENDING DECLINED</p>
+                        <p>${data.message || 'Unable to complete e-PIN vending.'}</p>
+                    </div>
+                `;
+                document.getElementById('modalActions').innerHTML = `
+                    <button type="button" class="btn-action" style="background:#0ea5e9; color:#fff;" onclick="closeModal()">Close</button>
+                `;
+                document.getElementById('receiptModal').style.display = 'flex';
             }
         } else {
             const res = await fetch('/api/v1/checkout/dynamic-account', {
                 method: 'POST',
-                headers: {'Content-Type': 'application/json'},
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    serviceType: serviceTitle,
-                    packageCode: packageCode,
-                    targetInput: targetInput,
-                    amount: amount,
-                    email: merchant.email || 'checkout@alltimebusiness.com.ng',
+                    serviceType: `epin_${board.toLowerCase()}_${pkg}`,
+                    targetInput: board === 'JAMB' ? `${profileCode}|${phone}` : phone,
+                    amount: currentLiveAmount,
+                    email: email || merchant.email || 'checkout@alltimebusiness.com.ng',
                     channel: 'va'
                 })
             });
@@ -319,33 +437,36 @@ document.getElementById('eduForm').addEventListener('submit', async (e) => {
                 const chk = data.checkout;
                 document.getElementById('modalBody').innerHTML = `
                     <div style="text-align:center;">
-                        <h3 style="color:#38bdf8; margin-bottom:6px;">⏱️ 15-Min Dynamic Checkout NUBAN</h3>
-                        <p style="font-size:0.8rem; color:#cbd5e1; margin-bottom:8px;">Transfer exact total (Principal + Gateway/Squad Fees & VAT):</p>
+                        <p style="color:#38bdf8; font-weight:800; margin-bottom:6px;">⏱️ 15-Min Dynamic Checkout NUBAN</p>
+                        <p style="font-size:0.8rem; color:#cbd5e1;">Transfer exact total (e-PIN + Gateway/Squad Fees & VAT):</p>
                         <div style="background:#0f172a; padding:12px; border-radius:8px; margin:10px 0; border:1px dashed #38bdf8;">
                             <p style="font-size:0.75rem; color:#94a3b8;">${chk.virtualBank} (${chk.accountName})</p>
                             <p style="font-size:1.4rem; font-weight:800; color:#f59e0b; margin:6px 0;">${chk.virtualNuban}</p>
-                            <p style="font-size:1rem; color:#10b981; font-weight:700;">₦${chk.expectedAmount.toLocaleString('en-NG')}</p>
+                            <p style="font-size:1rem; color:#10b981; font-weight:700;">₦${Number(chk.expectedAmount).toLocaleString('en-NG')}</p>
                         </div>
-                        <p style="font-size:0.7rem; color:#38bdf8;">Ref: <strong>${data.orderRef}</strong></p>
-                        <small style="color:#f97316; display:block; margin-top:6px;">⏳ Account expires in 15 minutes. e-PIN dispatches automatically via ClubKonnect upon payment.</small>
+                        <p style="font-size:0.75rem; color:#38bdf8;">Order Ref: <strong>${data.orderRef}</strong></p>
+                        <small style="color:#f97316; display:block; margin-top:6px;">⏳ ClubKonnect auto-vends the ${board} e-PIN to ${phone} immediately on payment.</small>
                     </div>
                 `;
-                document.getElementById('customModal').style.display = 'flex';
+                document.getElementById('modalActions').innerHTML = `
+                    <button type="button" class="btn-action" style="background:#0ea5e9; color:#fff;" onclick="closeModal()">Close</button>
+                `;
+                document.getElementById('receiptModal').style.display = 'flex';
             } else {
-                showWalletErrorModal(data.message || 'Failed to generate dynamic account.');
+                alert(data.message || 'Could not generate dynamic checkout NUBAN.');
             }
         }
-    } catch (err) {
-        showWalletErrorModal('Server communication error. Please try again.');
+    } catch (_) {
+        alert('Server communication error. Please try again.');
     }
 
     btn.disabled = false;
-    btn.textContent = activeAction === 'BUY' ? 'Proceed to Buy e-PIN' : 'Donate to Education Support Fund';
+    btn.textContent = originalText;
 });
 
 window.onload = () => {
-    updatePriceDisplay();
     refreshWalletIndicator();
+    handleExamTypeChange();
 };
 </script>
 
