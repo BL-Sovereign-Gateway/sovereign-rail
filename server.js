@@ -897,55 +897,62 @@ async function handleSquadWebhook(req, res) {
     const payload = req.body || {};
     console.log('📩 Squad Raw Webhook Payload:', JSON.stringify(payload));
 
+    const data = (payload.data && typeof payload.data === 'object')
+        ? { ...payload, ...payload.data }
+        : payload;
+
     const event = String(
-        payload.Event || payload.event || payload.type || payload.topic || ''
+        data.Event || data.event || data.type || data.topic ||
+        (data.transaction_indicator === 'C' ? 'virtual_account.credit' : '')
     ).toLowerCase();
-    const data = payload.data || payload.body || {};
 
     const ref = String(
+        data.transaction_reference ||
         data.transaction_ref ||
         data.TransactionRef ||
-        payload.transaction_ref ||
-        payload.TransactionRef ||
         data.customer_identifier ||
-        payload.customer_identifier ||
         ''
     ).trim();
 
-    const rawAmount = parseFloat(
-        data.amount ??
-        data.Amount ??
-        data.principal_amount ??
-        payload.amount ??
-        payload.Amount ??
-        0
-    );
-    const paidAmount = !isNaN(rawAmount) && rawAmount > 0
-        ? (Number.isInteger(rawAmount) && rawAmount >= 100 ? rawAmount / 100 : rawAmount)
-        : 0;
+    // Squad virtual account credit webhooks send settled_amount / principal_amount in NGN (e.g. "99.75", "100.00"),
+    // while some legacy Squad events send integer kobo (e.g. 10000).
+    const rawSettled = parseFloat(data.settled_amount ?? '');
+    const rawPrincipal = parseFloat(data.principal_amount ?? data.amount ?? data.Amount ?? 0);
+    const chosenRawStr = String(
+        (!isNaN(rawSettled) && rawSettled > 0)
+            ? data.settled_amount
+            : (data.principal_amount ?? data.amount ?? data.Amount ?? '0')
+    ).trim();
 
-    console.log(`📩 Squad Webhook [${event}] Ref: ${ref || '(none)'} | Paid: ₦${paidAmount}`);
+    let paidAmount = parseFloat(chosenRawStr);
+    if (isNaN(paidAmount) || paidAmount <= 0) {
+        paidAmount = !isNaN(rawPrincipal) && rawPrincipal > 0 ? rawPrincipal : 0;
+    } else if (!chosenRawStr.includes('.') && Number.isInteger(paidAmount) && paidAmount >= 10000) {
+        // Legacy integer kobo payload (e.g. 10000 kobo -> 100 NGN)
+        paidAmount = paidAmount / 100;
+    }
+
+    const indicator = String(data.transaction_indicator || '').toUpperCase();
+    const isDebit = indicator === 'D' || event.includes('debit') || event.includes('failed');
+
+    console.log(`📩 Squad Webhook [${event || indicator}] Ref: ${ref || '(none)'} | Paid: ₦${paidAmount}`);
 
     pendingOrders = loadPendingOrders();
     processedTxns = loadProcessedTxns();
 
-    if (ref && pendingOrders[ref] && pendingOrders[ref].status === 'PENDING') {
+    if (ref && pendingOrders[ref] && pendingOrders[ref].status === 'PENDING' && !isDebit) {
         pendingOrders[ref].status = 'PAID';
         pendingOrders[ref].paidAt = new Date().toISOString();
         savePendingOrders(pendingOrders);
     }
 
     const txnKey = ref || `SQD-${Date.now()}`;
-    if (paidAmount > 0 && !processedTxns[txnKey]?.credited) {
+    if (paidAmount > 0 && !isDebit && !processedTxns[txnKey]?.credited) {
         const found = findMerchantAccountByIdentifier({
-            phone: data.customer_phone || data.mobile_num || payload.phone,
-            email: data.email || data.customer_email || payload.email,
-            customerIdentifier: data.customer_identifier || payload.customer_identifier,
-            virtualNuban:
-                data.virtual_account_number ||
-                data.account_number ||
-                payload.virtual_account_number ||
-                payload.account_number
+            phone: data.customer_phone || data.mobile_num || data.phone,
+            email: data.email || data.customer_email,
+            customerIdentifier: data.customer_identifier,
+            virtualNuban: data.virtual_account_number || data.account_number
         });
 
         let targetKey = found.key;
@@ -966,6 +973,10 @@ async function handleSquadWebhook(req, res) {
                 type: 'CREDIT',
                 service: 'SQUAD_WEBHOOK_DEPOSIT',
                 amount: paidAmount,
+                principalAmount: !isNaN(rawPrincipal) && rawPrincipal > 0 ? rawPrincipal : paidAmount,
+                feeCharged: parseFloat(data.fee_charged || 0) || 0,
+                senderName: data.sender_name || null,
+                virtualNuban: data.virtual_account_number || null,
                 newBalance: targetAccount.balance,
                 reference: txnKey,
                 status: 'SUCCESS'
@@ -977,6 +988,9 @@ async function handleSquadWebhook(req, res) {
         recordAuditTransaction(txnKey, {
             event,
             amount: paidAmount,
+            principalAmount: !isNaN(rawPrincipal) && rawPrincipal > 0 ? rawPrincipal : paidAmount,
+            virtualNuban: data.virtual_account_number || null,
+            senderName: data.sender_name || null,
             credited: Boolean(targetAccount),
             creditedMerchant: targetAccount?.phone || null,
             status: 'PAID'
