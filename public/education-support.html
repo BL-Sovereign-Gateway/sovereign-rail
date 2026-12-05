@@ -90,10 +90,10 @@
         <div class="form-group">
             <label>Select Exam Body / e-PIN Type *</label>
             <select id="examType" onchange="handleExamTypeChange()" required>
-                <option value="jamb_utme_no_mock" data-board="JAMB" data-pkg="utme">JAMB UTME (Without Mock)</option>
-                <option value="jamb_utme_mock" data-board="JAMB" data-pkg="utme_mock">JAMB UTME (With Mock)</option>
+                <option value="jamb_utme_no_mock" data-board="JAMB" data-pkg="utme-no-mock">JAMB UTME (Without Mock)</option>
+                <option value="jamb_utme_mock" data-board="JAMB" data-pkg="utme-mock">JAMB UTME (With Mock)</option>
                 <option value="jamb_de" data-board="JAMB" data-pkg="de">JAMB Direct Entry (DE)</option>
-                <option value="waec" data-board="WAEC" data-pkg="waec">WAEC Result Checker e-PIN</option>
+                <option value="waec" data-board="WAEC" data-pkg="waecdirect">WAEC Result Checker e-PIN</option>
                 <option value="neco" data-board="NECO" data-pkg="neco">NECO Result Token e-PIN</option>
             </select>
         </div>
@@ -198,9 +198,10 @@ async function fetchLiveEpinPrice() {
     priceEl.style.color = '#38bdf8';
 
     try {
-        const res = await fetch(`/api/v1/epin/price?board=${encodeURIComponent(board)}&package=${encodeURIComponent(pkg)}`);
+        const query = `board=${encodeURIComponent(board)}&examType=${encodeURIComponent(board)}&package=${encodeURIComponent(pkg)}&packageCode=${encodeURIComponent(pkg)}`;
+        const res = await fetch(`/api/v1/epin/price?${query}`);
         const data = await res.json();
-        const price = parseFloat(data.price || data.amount || 0);
+        const price = parseFloat(data.price || data.livePrice || data.amount || 0);
 
         if (res.ok && price > 0) {
             currentLiveAmount = price;
@@ -259,7 +260,7 @@ async function verifyJambProfile() {
         const res = await fetch('/api/v1/epin/verify-jamb', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ profileCode, package: pkg })
+            body: JSON.stringify({ profileCode, profileId: profileCode, package: pkg, examType: pkg })
         });
         const data = await res.json();
 
@@ -380,8 +381,11 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
                 body: JSON.stringify({
                     merchantPhone: merchant.phone,
                     board,
+                    examType: board,
                     package: pkg,
+                    packageCode: pkg,
                     profileCode,
+                    profileId: profileCode,
                     phone,
                     email: email || merchant.email,
                     amount: currentLiveAmount,
@@ -391,10 +395,12 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
             const data = await res.json();
 
             if (res.ok && (data.status === 'success' || data.success)) {
-                if (data.newBalance !== undefined) {
+                if (typeof data.newBalance !== 'undefined') {
                     merchant.balance = data.newBalance;
                     saveMerchantSession(merchant);
                     refreshWalletIndicator();
+                } else {
+                    await syncWalletFromServer();
                 }
 
                 const issuedPin = String(data.epin || data.pin || data.token || 'DISPATCHED_VIA_SMS');
@@ -429,6 +435,7 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
                 `;
                 document.getElementById('receiptModal').style.display = 'flex';
             } else {
+                await syncWalletFromServer();
                 document.getElementById('modalBody').innerHTML = `
                     <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #ef4444; text-align:center;">
                         <p style="color:#ef4444; font-weight:800; margin-bottom:6px;">❌ e-PIN VENDING DECLINED</p>
