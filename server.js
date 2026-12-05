@@ -1,28 +1,16 @@
 /**
  * ============================================================================
- * ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY - MASTER SERVER ENGINE
+ * ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY - ONE-FIT-FOR-ALL SERVER
  * Entity: ALL TIME BUSINESS LTD (RC: 950444) | www.alltimebusiness.com.ng
- * Features: Squad Co GTBank Virtual Account API (ATBL Prefix | Individual & Business KYC) |
- * Sanitized SQUAD_BASE_URL + Local/Sandbox/424 VA Fallback Support + Live Key Guardrail |
- * Full Nigerian Banks Directory API (/api/v1/banks) |
- * Live ClubKonnect E-PIN & Cable TV Package Lookup (/api/v1/epin/price, /api/v1/bills/cable-packages) |
- * On-Click Live ClubKonnect Bouquet Price Handshake (/api/v1/bills/cable-package-price) |
- * JAMB Profile, Smartcard/IUC & Electricity Meter Verification (/api/v1/education/verify-jamb, /api/v1/bills/verify) |
- * Full Squad Static VA UAT Compliance (Scenarios 1-7) |
- * Merchant Agreement Reconciliation, Settlement & Audit Trail Engine |
- * Live Merchant Balance & VA Status API (/api/v1/merchant/balance/:phone) |
- * Squad Webhook Listener & Signature Verification (/api/v1/webhook/squad & /api/v1/webhooks/squad) |
- * Squad Decal Master NUBAN (5000759098) | Squad USSD Code (411727) |
- * Intact Merchant Principal Crediting | Dynamic Tiered Markup Engine |
- * Access Bank Auto-Sweep | ClubKonnect Real-Time Auto-Dispatch Engine |
- * Flat ₦6.00 Termii SMS Engine | Resend Email Engine | Merchant Security PIN Layer |
- * Newsletter & Mass Media Broadcast Engine | Ajo Express Savings Engine |
- * Automated Real-Time Month & Calendar Engine | Dynamic 15-Min Expiring NUBANs |
- * Unified Wallet Checkout, Betting, VTU, Education & Utility Bill Payment Engine
  * ============================================================================
  */
 
-require('dotenv').config();
+try {
+    require('dotenv').config();
+} catch (_) {
+    // Railway and production runtimes inject environment variables directly
+}
+
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
@@ -36,8 +24,6 @@ const PORT = process.env.PORT || 3000;
 
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
-
-// Serve static assets from 'public' AND project root so all HTML pages resolve cleanly
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.static(__dirname));
 
@@ -61,18 +47,15 @@ const TERMII_API_KEY = (process.env.TERMII_API_KEY || '').trim();
 const TERMII_SENDER_ID = (process.env.TERMII_SENDER_ID || 'OE Alert').trim();
 const ACCESS_BANK_DESTINATION_ACCOUNT = (process.env.ACCESS_BANK_ACCOUNT || '0123456789').trim();
 
-// ClubKonnect API Configuration (Supports Railway's CLUBKONNECT_USERID & CLUBKONNECT_USER_ID)
 const CLUBKONNECT_USER_ID = (process.env.CLUBKONNECT_USERID || process.env.CLUBKONNECT_USER_ID || '').trim();
 const CLUBKONNECT_API_KEY = (process.env.CLUBKONNECT_API_KEY || '').trim();
 
-// Persistent Master Account Credentials (from Squad Decal)
 const MASTER_SQUAD_NUBAN = (process.env.MASTER_SQUAD_NUBAN || '5000759098').trim();
 const MASTER_SQUAD_BANK = (process.env.MASTER_SQUAD_BANK || 'GTCO (Guaranty Trust Bank)').trim();
 const MASTER_SQUAD_ACCOUNT_NAME = (process.env.MASTER_SQUAD_ACCOUNT_NAME || 'ALL TIME BUSINESS LTD').trim();
 const MASTER_SQUAD_USSD_MERCHANT_CODE = (process.env.MASTER_SQUAD_USSD_MERCHANT_CODE || '411727').trim();
-const VAT_RATE = 0.075; // Statutory VAT rate (7.5%)
+const VAT_RATE = 0.075;
 
-// Full Nigerian Banks Directory (Commercial, Non-Interest, Merchant, PSB & MFBs)
 const NIGERIAN_BANKS = [
     "Access Bank Plc",
     "Alpha Morgan Bank",
@@ -148,81 +131,33 @@ const BROADCASTS_FILE = path.join(__dirname, 'broadcasts.json');
 const PROCESSED_TXNS_FILE = path.join(__dirname, 'processed_txns.json');
 const PENDING_ORDERS_FILE = path.join(__dirname, 'pending_orders.json');
 
-function loadAccounts() {
+function readJsonSafe(filePath, fallback) {
     try {
-        if (fs.existsSync(DB_FILE)) {
-            return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+        if (fs.existsSync(filePath)) {
+            return JSON.parse(fs.readFileSync(filePath, 'utf8'));
         }
     } catch (e) {
-        console.error('⚠️ DB Read Error:', e.message);
+        console.error(`⚠️ Read error [${path.basename(filePath)}]:`, e.message);
     }
-    return {};
+    return fallback;
 }
 
-function saveAccounts(accounts) {
+function writeJsonSafe(filePath, data) {
     try {
-        fs.writeFileSync(DB_FILE, JSON.stringify(accounts, null, 2), 'utf8');
+        fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
     } catch (e) {
-        console.error('❌ DB Save Error:', e.message);
-    }
-}
-
-function loadBroadcasts() {
-    try {
-        if (fs.existsSync(BROADCASTS_FILE)) {
-            return JSON.parse(fs.readFileSync(BROADCASTS_FILE, 'utf8'));
-        }
-    } catch (e) {
-        console.error('⚠️ Broadcasts Read Error:', e.message);
-    }
-    return [];
-}
-
-function saveBroadcasts(broadcasts) {
-    try {
-        fs.writeFileSync(BROADCASTS_FILE, JSON.stringify(broadcasts, null, 2), 'utf8');
-    } catch (e) {
-        console.error('❌ Broadcasts Save Error:', e.message);
+        console.error(`❌ Write error [${path.basename(filePath)}]:`, e.message);
     }
 }
 
-function loadProcessedTxns() {
-    try {
-        if (fs.existsSync(PROCESSED_TXNS_FILE)) {
-            return JSON.parse(fs.readFileSync(PROCESSED_TXNS_FILE, 'utf8'));
-        }
-    } catch (e) {
-        console.error('⚠️ Processed Txns Read Error:', e.message);
-    }
-    return {};
-}
-
-function saveProcessedTxns(txns) {
-    try {
-        fs.writeFileSync(PROCESSED_TXNS_FILE, JSON.stringify(txns, null, 2), 'utf8');
-    } catch (e) {
-        console.error('❌ Processed Txns Save Error:', e.message);
-    }
-}
-
-function loadPendingOrders() {
-    try {
-        if (fs.existsSync(PENDING_ORDERS_FILE)) {
-            return JSON.parse(fs.readFileSync(PENDING_ORDERS_FILE, 'utf8'));
-        }
-    } catch (e) {
-        console.error('⚠️ Pending Orders Read Error:', e.message);
-    }
-    return {};
-}
-
-function savePendingOrders(orders) {
-    try {
-        fs.writeFileSync(PENDING_ORDERS_FILE, JSON.stringify(orders, null, 2), 'utf8');
-    } catch (e) {
-        console.error('❌ Pending Orders Save Error:', e.message);
-    }
-}
+function loadAccounts() { return readJsonSafe(DB_FILE, {}); }
+function saveAccounts(accounts) { writeJsonSafe(DB_FILE, accounts); }
+function loadBroadcasts() { return readJsonSafe(BROADCASTS_FILE, []); }
+function saveBroadcasts(broadcasts) { writeJsonSafe(BROADCASTS_FILE, broadcasts); }
+function loadProcessedTxns() { return readJsonSafe(PROCESSED_TXNS_FILE, {}); }
+function saveProcessedTxns(txns) { writeJsonSafe(PROCESSED_TXNS_FILE, txns); }
+function loadPendingOrders() { return readJsonSafe(PENDING_ORDERS_FILE, {}); }
+function savePendingOrders(orders) { writeJsonSafe(PENDING_ORDERS_FILE, orders); }
 
 let merchantAccounts = loadAccounts();
 let broadcastPosts = loadBroadcasts();
@@ -230,11 +165,10 @@ let processedTxns = loadProcessedTxns();
 let pendingOrders = loadPendingOrders();
 
 // =========================================================================
-// 📧 RESEND EMAIL & TERMII SMS DISPATCHERS (SAFEGUARDED)
+// 📧 RESEND EMAIL & TERMII SMS DISPATCHERS
 // =========================================================================
 
-const resendApiKey = process.env.RESEND_API_KEY;
-const resend = resendApiKey ? new Resend(resendApiKey) : null;
+const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY.trim()) : null;
 
 async function dispatchEmail(targetEmail, subject, htmlContent) {
     if (!resend) {
@@ -249,7 +183,7 @@ async function dispatchEmail(targetEmail, subject, htmlContent) {
         const response = await resend.emails.send({
             from: fromAddress,
             to: [recipient],
-            subject: subject,
+            subject,
             html: htmlContent
         });
         console.log(`✅ Email sent to [${recipient}] | ID: ${response?.id || response?.data?.id || 'SUCCESS'}`);
@@ -291,7 +225,7 @@ async function dispatchTermiiSms(targetPhone, message) {
 }
 
 // =========================================================================
-// 🛠️ CORE NORMALIZERS & GUARDRAIL HELPERS
+// 🛠️ NORMALIZERS, HELPERS & RECONCILIATION
 // =========================================================================
 
 function normalizePhoneNumber(phone) {
@@ -299,14 +233,18 @@ function normalizePhoneNumber(phone) {
     let cleaned = String(phone).trim().replace(/\s+/g, '').replace(/-/g, '');
     if (cleaned.startsWith('+234')) {
         return '0' + cleaned.slice(4);
-    } else if (cleaned.startsWith('234')) {
+    }
+    if (cleaned.startsWith('234')) {
         return '0' + cleaned.slice(3);
     }
     return cleaned;
 }
 
 function getCurrentCalendarMonthDetails() {
-    const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const months = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"
+    ];
     const now = new Date();
     const monthName = months[now.getMonth()];
     const year = now.getFullYear();
@@ -316,23 +254,16 @@ function getCurrentCalendarMonthDetails() {
 
 function serveModuleFile(fileName, fallbackName = 'dashboard.html') {
     return (req, res) => {
-        const publicPath = path.join(__dirname, 'public', fileName);
-        const rootPath = path.join(__dirname, fileName);
-        const publicFallback = path.join(__dirname, 'public', fallbackName);
-        const rootFallback = path.join(__dirname, fallbackName);
-
-        if (fs.existsSync(publicPath)) return res.sendFile(publicPath);
-        if (fs.existsSync(rootPath)) return res.sendFile(rootPath);
-        if (fs.existsSync(publicFallback)) return res.sendFile(publicFallback);
-        if (fs.existsSync(rootFallback)) return res.sendFile(rootFallback);
+        const candidates = [
+            path.join(__dirname, 'public', fileName),
+            path.join(__dirname, fileName),
+            path.join(__dirname, 'public', fallbackName),
+            path.join(__dirname, fallbackName)
+        ];
+        const found = candidates.find((p) => fs.existsSync(p));
+        if (found) return res.sendFile(found);
         return res.status(404).send(`${fileName} not found.`);
     };
-}
-
-function shouldUseStrictLiveMode() {
-    if (process.env.ALLOW_SANDBOX_VA_FALLBACK === 'true') return false;
-    if (process.env.STRICT_SQUAD_LIVE_MODE === 'true') return true;
-    return SQUAD_SECRET_KEY.startsWith('live_sk_') || SQUAD_SECRET_KEY.startsWith('sk_');
 }
 
 function hasLiveClubKonnectCredentials() {
@@ -353,7 +284,6 @@ function normalizeSquadCustomerIdentifier(rawId, fallbackPhone = '') {
     const cleanPhone = normalizePhoneNumber(fallbackPhone);
     const candidate = String(rawId || cleanPhone || `CUST_${Date.now()}`).trim();
     const upperCandidate = candidate.toUpperCase();
-
     if (upperCandidate.startsWith(`${SQUAD_VA_PREFIX}_`) || upperCandidate.startsWith(`${SQUAD_VA_PREFIX}-`)) {
         return candidate;
     }
@@ -407,17 +337,9 @@ function appendMerchantTransaction(account, txItem) {
     });
 }
 
-// =========================================================================
-// 📜 MERCHANT AGREEMENT COMPLIANCE, SETTLEMENT & RECONCILIATION ENGINE
-// =========================================================================
-
-function isNigerianNonSettlementDay(dateObj = new Date()) {
-    const day = dateObj.getDay(); // 0 = Sunday, 6 = Saturday
-    return day === 0 || day === 6;
-}
-
 function getExpectedSettlementWindow(dateObj = new Date()) {
-    return isNigerianNonSettlementDay(dateObj)
+    const day = dateObj.getDay();
+    return (day === 0 || day === 6)
         ? 'Next Business Day (Non-settlement weekend/holiday rule)'
         : 'Within 24 hours (T+1) subject to processor clearing';
 }
@@ -460,11 +382,11 @@ function getSquadRailFee(amount, channel) {
     const amt = parseFloat(amount);
     if (ch === 'va' || ch === 'virtual_account') {
         return Math.min(amt * 0.01, 1000.00);
-    } else if (ch === 'ussd') {
-        return Math.max(amt * 0.012, 20.00);
-    } else {
-        return Math.min(amt * 0.012, 1500.00);
     }
+    if (ch === 'ussd') {
+        return Math.max(amt * 0.012, 20.00);
+    }
+    return Math.min(amt * 0.012, 1500.00);
 }
 
 function calculateTotalPayableAmount(principalAmount, channel) {
@@ -474,12 +396,11 @@ function calculateTotalPayableAmount(principalAmount, channel) {
     const blFee = getBLSovereignFee(amount);
     const squadBase = getSquadRailFee(amount, channel);
     const squadVat = squadBase * VAT_RATE;
-
     return Math.ceil(amount + blFee + squadBase + squadVat);
 }
 
 // =========================================================================
-// 💳 SQUAD VIRTUAL ACCOUNT GENERATOR (WITH GTBANK GUARD & SAFE FALLBACK)
+// 💳 SQUAD VIRTUAL ACCOUNT GENERATOR
 // =========================================================================
 
 async function generateSquadVirtualAccount(merchantData) {
@@ -563,7 +484,7 @@ async function generateSquadVirtualAccount(merchantData) {
 }
 
 // =========================================================================
-// 🔌 CLUBKONNECT NATIVE ENGINE (PRICING, VERIFICATION & AUTO-DISPATCH)
+// 🔌 CLUBKONNECT CATALOG & TOKEN HELPERS
 // =========================================================================
 
 const FALLBACK_CABLE_BOUQUETS = {
@@ -685,10 +606,7 @@ app.get('/education-support', serveModuleFile('education-support.html', 'educati
 // =========================================================================
 
 app.get('/api/v1/banks', (req, res) => {
-    res.status(200).json({
-        status: 'success',
-        banks: NIGERIAN_BANKS
-    });
+    res.status(200).json({ status: 'success', banks: NIGERIAN_BANKS });
 });
 
 app.post('/api/v1/auth/signup', async (req, res) => {
@@ -820,10 +738,7 @@ app.post('/api/v1/auth/login', (req, res) => {
         }
     }
 
-    return res.status(200).json({
-        status: 'success',
-        merchant: found.account
-    });
+    return res.status(200).json({ status: 'success', merchant: found.account });
 });
 
 app.get('/api/v1/merchant/balance/:phone', (req, res) => {
@@ -982,11 +897,7 @@ async function handleSquadWebhook(req, res) {
     }
 
     if (ref) {
-        recordAuditTransaction(ref, {
-            event,
-            amount: paidAmount,
-            status: 'PAID'
-        });
+        recordAuditTransaction(ref, { event, amount: paidAmount, status: 'PAID' });
     }
 
     return res.status(200).json({ status: 'received' });
@@ -1012,7 +923,6 @@ app.get('/api/v1/epin/price', async (req, res) => {
 
                 const response = await axios.get(pkgUrl, { timeout: 8000 });
                 const raw = response.data || {};
-
                 const rootGroup = raw.JAMB_PRODUCT || raw.WAEC_PRODUCT || Object.values(raw).flat();
                 const productList = Array.isArray(rootGroup)
                     ? rootGroup.flatMap((grp) => (Array.isArray(grp?.PRODUCT) ? grp.PRODUCT : [grp]))
@@ -1319,17 +1229,8 @@ app.get('/api/v1/bills/cable-packages', async (req, res) => {
             });
         }
 
-        const labelOnlyPackages = catalog.packages.map((p) => ({
-            code: p.code,
-            name: p.name
-        }));
-
-        return res.status(200).json({
-            status: 'success',
-            provider,
-            packages: labelOnlyPackages,
-            source: catalog.source
-        });
+        const labelOnlyPackages = catalog.packages.map((p) => ({ code: p.code, name: p.name }));
+        return res.status(200).json({ status: 'success', provider, packages: labelOnlyPackages, source: catalog.source });
     } catch (err) {
         console.error('❌ Cable Packages Endpoint Error:', err.message);
         return res.status(500).json({ status: 'error', message: 'Unable to load cable packages.' });
@@ -1344,32 +1245,22 @@ app.get('/api/v1/bills/cable-package-price', async (req, res) => {
         if (!packageCode) {
             return res.status(400).json({ status: 'error', message: 'packageCode is required.' });
         }
-
         if (!CLUBKONNECT_USER_ID) {
-            return res.status(503).json({
-                status: 'error',
-                message: 'ClubKonnect UserID is not configured on server.'
-            });
+            return res.status(503).json({ status: 'error', message: 'ClubKonnect UserID is not configured on server.' });
         }
 
         const url = `https://www.nellobytesystems.com/APICableTVPackagesV2.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}`;
         const response = await axios.get(url, { timeout: 10000 });
         const raw = response.data || {};
         const tvGroup = raw.TV_ID || raw;
-
         let matchedPackage = null;
 
         if (tvGroup && typeof tvGroup === 'object') {
-            const candidateKeys = Object.keys(tvGroup).filter((k) =>
-                k.toLowerCase().includes(provider)
-            );
+            const candidateKeys = Object.keys(tvGroup).filter((k) => k.toLowerCase().includes(provider));
             const groupsToSearch = candidateKeys.length > 0
                 ? candidateKeys.flatMap((k) => tvGroup[k] || [])
                 : Object.values(tvGroup).flat();
-
-            const products = groupsToSearch.flatMap((entry) =>
-                Array.isArray(entry?.PRODUCT) ? entry.PRODUCT : [entry]
-            );
+            const products = groupsToSearch.flatMap((entry) => (Array.isArray(entry?.PRODUCT) ? entry.PRODUCT : [entry]));
 
             matchedPackage = products.find((item) => {
                 const code = String(item?.PACKAGE_ID || item?.PRODUCT_CODE || item?.code || '').trim().toLowerCase();
@@ -1378,24 +1269,14 @@ app.get('/api/v1/bills/cable-package-price', async (req, res) => {
         }
 
         if (!matchedPackage) {
-            return res.status(404).json({
-                status: 'error',
-                message: 'Package not found in live ClubKonnect catalog.'
-            });
+            return res.status(404).json({ status: 'error', message: 'Package not found in live ClubKonnect catalog.' });
         }
 
         const rawAmount = parseFloat(
-            matchedPackage.PACKAGE_AMOUNT ||
-            matchedPackage.PRODUCT_AMOUNT ||
-            matchedPackage.amount ||
-            0
+            matchedPackage.PACKAGE_AMOUNT || matchedPackage.PRODUCT_AMOUNT || matchedPackage.amount || 0
         );
-
         if (isNaN(rawAmount) || rawAmount <= 0) {
-            return res.status(422).json({
-                status: 'error',
-                message: 'Live price unavailable for this bouquet.'
-            });
+            return res.status(422).json({ status: 'error', message: 'Live price unavailable for this bouquet.' });
         }
 
         return res.status(200).json({
@@ -1408,10 +1289,7 @@ app.get('/api/v1/bills/cable-package-price', async (req, res) => {
         });
     } catch (err) {
         console.error('❌ Live Bouquet Price Handshake Error:', err.message);
-        return res.status(502).json({
-            status: 'error',
-            message: 'Unable to fetch live price from ClubKonnect right now.'
-        });
+        return res.status(502).json({ status: 'error', message: 'Unable to fetch live price from ClubKonnect right now.' });
     }
 });
 
@@ -1424,10 +1302,7 @@ app.post('/api/v1/bills/verify', async (req, res) => {
         const meterType = String(body.meterType || '01').trim();
 
         if (!providerCode || !targetInput) {
-            return res.status(400).json({
-                status: 'error',
-                message: 'Provider code and Customer/Smartcard/Meter number are required.'
-            });
+            return res.status(400).json({ status: 'error', message: 'Provider code and Customer/Smartcard/Meter number are required.' });
         }
 
         if (!hasLiveClubKonnectCredentials()) {
@@ -1454,20 +1329,10 @@ app.post('/api/v1/bills/verify', async (req, res) => {
         const customerName = String(data.customer_name || data.Customer_Name || data.name || '').trim();
 
         if (customerName && !customerName.toUpperCase().includes('INVALID')) {
-            return res.status(200).json({
-                status: 'success',
-                verified: true,
-                customerName,
-                targetInput,
-                raw: data
-            });
+            return res.status(200).json({ status: 'success', verified: true, customerName, targetInput, raw: data });
         }
 
-        return res.status(400).json({
-            status: 'error',
-            verified: false,
-            message: customerName || 'Invalid Customer/Smartcard/Meter Number.'
-        });
+        return res.status(400).json({ status: 'error', verified: false, message: customerName || 'Invalid Customer/Smartcard/Meter Number.' });
     } catch (err) {
         console.error('❌ Bill Verification Error:', err.message);
         return res.status(500).json({ status: 'error', message: 'Customer verification service unavailable.' });
