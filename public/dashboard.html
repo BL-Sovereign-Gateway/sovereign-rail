@@ -530,9 +530,7 @@ async function syncLiveBalanceFromServer() {
             };
             saveMerchantSession(merchant);
             document.getElementById('virtualNubanDisplay').textContent = `GTBank Virtual Account: ${merchant.virtualNuban}`;
-            if (isLedgerVisible) {
-                refreshLedgerDisplay();
-            }
+            refreshLedgerDisplay();
         }
     } catch (e) {
         console.warn('Live balance sync skipped:', e.message);
@@ -558,6 +556,7 @@ async function initSession() {
 
     document.getElementById('merchantGreeting').textContent = `Hi, ${merchant.merchantName || 'Tope Ogegbo'}`;
     document.getElementById('virtualNubanDisplay').textContent = `GTBank Virtual Account: ${merchant.virtualNuban || '5000759098'}`;
+    refreshLedgerDisplay();
 
     await syncLiveBalanceFromServer();
 
@@ -595,7 +594,7 @@ function resetIdleTimer() {
 function autoLockSession() {
     isLedgerVisible = false;
     isCreditVisible = false;
-    document.getElementById('ledgerBalance').textContent = '₦••••••••';
+    refreshLedgerDisplay();
     document.getElementById('creditBalance').textContent = '₦••••••••';
 }
 
@@ -624,8 +623,13 @@ async function toggleBalance(type) {
 }
 
 function refreshLedgerDisplay() {
-    const val = parseFloat(merchant.balance || 0).toLocaleString('en-NG', { minimumFractionDigits: 2 });
-    document.getElementById('ledgerBalance').textContent = isLedgerVisible ? `₦${val}` : '₦••••••••';
+    const num = parseFloat(merchant.balance || 0);
+    const safeNum = Number.isNaN(num) ? 0 : num;
+    const val = safeNum.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const el = document.getElementById('ledgerBalance');
+    if (el) {
+        el.textContent = isLedgerVisible ? `₦${val}` : '₦••••••••';
+    }
 }
 
 async function openFundModal() {
