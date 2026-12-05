@@ -590,7 +590,7 @@ function extractEpinToken(ckResp) {
 }
 
 // =========================================================================
-// 🌐 PAGE ROUTES
+// 🌐 PAGE ROUTES (EXPLICIT + AUTOMATIC MODULE RESOLUTION)
 // =========================================================================
 
 app.get('/', serveModuleFile('index.html', 'index.html'));
@@ -600,6 +600,20 @@ app.get('/dashboard', serveModuleFile('dashboard.html', 'dashboard.html'));
 app.get('/vtu-support', serveModuleFile('vtu-support.html', 'vtu-support.html'));
 app.get('/bill-payments', serveModuleFile('bill-payments.html', 'bill-payments.html'));
 app.get('/education-support', serveModuleFile('education-support.html', 'education-support.html'));
+app.get('/credit-support', serveModuleFile('credit-support.html', 'dashboard.html'));
+
+// Auto-resolve any other clean page URL (e.g. /ajo-express, /support, /about) to <page>.html
+app.get('/:page', (req, res, next) => {
+    const slug = String(req.params.page || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!slug || slug === 'api') return next();
+    const candidates = [
+        path.join(__dirname, 'public', `${slug}.html`),
+        path.join(__dirname, `${slug}.html`)
+    ];
+    const found = candidates.find((p) => fs.existsSync(p));
+    if (found) return res.sendFile(found);
+    return next();
+});
 
 // =========================================================================
 // 🏦 BANKS DIRECTORY, ONBOARDING, AUTH & WALLET ROUTES
@@ -907,7 +921,7 @@ async function handleSquadWebhook(req, res) {
         0
     );
     const paidAmount = !isNaN(rawAmount) && rawAmount > 0
-        ? (rawAmount >= 1000 ? rawAmount / 100 : rawAmount)
+        ? (Number.isInteger(rawAmount) && rawAmount >= 100 ? rawAmount / 100 : rawAmount)
         : 0;
 
     console.log(`📩 Squad Webhook [${event}] Ref: ${ref || '(none)'} | Paid: ₦${paidAmount}`);
@@ -1532,7 +1546,7 @@ app.post('/api/v1/broadcasts', (req, res) => {
         createdAt: new Date().toISOString()
     };
     broadcastPosts.unshift(post);
-    saveBroadcasts(broadcastPosts);
+    saveBroadcasts(broadcasts);
     return res.status(201).json({ status: 'success', broadcast: post });
 });
 
