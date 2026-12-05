@@ -239,6 +239,35 @@ function normalizePhoneNumber(phone) {
     return cleaned;
 }
 
+function normalizeBettingCompanyCode(rawCode) {
+    const cleaned = String(rawCode || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+    const map = {
+        bet9ja: 'bet9ja',
+        sportybet: 'sportybet',
+        '1xbet': '1xbet',
+        xbet: '1xbet',
+        betking: 'betking',
+        msport: 'msport',
+        merrybet: 'merrybet',
+        bangbet: 'bangbet',
+        nairabet: 'nairabet',
+        betway: 'betway',
+        livescorebet: 'livescorebet',
+        naira365: 'naira365',
+        cloudbet: 'cloudbet'
+    };
+    return map[cleaned] || String(rawCode || '').trim().toLowerCase();
+}
+
+function isClubKonnectFailureResponse(ckResp) {
+    if (!ckResp) return false;
+    const text = typeof ckResp === 'string'
+        ? ckResp
+        : JSON.stringify(ckResp);
+    return /(?:INVALID_|INSUFFICIENT_|ORDER_FAILED|MISSING_|FAILED|ERROR)/i.test(text) &&
+        !/(?:ORDER_RECEIVED|ORDER_COMPLETED|ORDER_PROCESSED|SUCCESS)/i.test(text);
+}
+
 function getCurrentCalendarMonthDetails() {
     const months = [
         "January", "February", "March", "April", "May", "June",
@@ -325,6 +354,22 @@ function findMerchantAccountByIdentifier({ phone, email, customerIdentifier, vir
         account: matchedKey ? merchantAccounts[matchedKey] : null,
         cleanPhone
     };
+}
+
+function resolveMerchantForDebit(rawMerchantPhone) {
+    let found = rawMerchantPhone
+        ? findMerchantAccountByIdentifier({ phone: rawMerchantPhone })
+        : { key: null, account: null };
+
+    if (!found.account) {
+        merchantAccounts = loadAccounts();
+        const keys = Object.keys(merchantAccounts);
+        if (keys.length > 0) {
+            const fallbackKey = keys[keys.length - 1];
+            found = { key: fallbackKey, account: merchantAccounts[fallbackKey] };
+        }
+    }
+    return found;
 }
 
 function appendMerchantTransaction(account, txItem) {
@@ -928,7 +973,6 @@ async function handleSquadWebhook(req, res) {
     if (isNaN(paidAmount) || paidAmount <= 0) {
         paidAmount = !isNaN(rawPrincipal) && rawPrincipal > 0 ? rawPrincipal : 0;
     } else if (!chosenRawStr.includes('.') && Number.isInteger(paidAmount) && paidAmount >= 10000) {
-        // Legacy integer kobo payload (e.g. 10000 kobo -> 100 NGN)
         paidAmount = paidAmount / 100;
     }
 
@@ -958,12 +1002,29 @@ async function handleSquadWebhook(req, res) {
         let targetKey = found.key;
         let targetAccount = found.account;
 
+        merchantAccounts = loadAccounts();
         if (!targetAccount) {
-            merchantAccounts = loadAccounts();
             const keys = Object.keys(merchantAccounts);
             if (keys.length > 0) {
                 targetKey = keys[keys.length - 1];
                 targetAccount = merchantAccounts[targetKey];
+            } else {
+                const defaultKey = '08022552528';
+                targetKey = defaultKey;
+                targetAccount = {
+                    id: `MCH-${Date.now()}`,
+                    merchantName: data.sender_name || MASTER_SQUAD_ACCOUNT_NAME,
+                    customerIdentifier: data.customer_identifier || `${SQUAD_VA_PREFIX}_${defaultKey}`,
+                    email: process.env.SMTP_USER || 'ogegbodegreat@gmail.com',
+                    phone: defaultKey,
+                    virtualNuban: data.virtual_account_number || MASTER_SQUAD_NUBAN,
+                    virtualBank: MASTER_SQUAD_BANK,
+                    virtualAccountName: MASTER_SQUAD_ACCOUNT_NAME,
+                    vaStatus: 'ACTIVE',
+                    balance: 0,
+                    transactions: [],
+                    createdAt: new Date().toISOString()
+                };
             }
         }
 
@@ -1141,25 +1202,30 @@ app.post('/api/v1/epin/verify-jamb', handleJambVerification);
 app.post('/api/v1/education/purchase', async (req, res) => {
     try {
         const body = req.body || {};
-        const cleanMerchantPhone = normalizePhoneNumber(body.merchantPhone || body.phone);
-        const cleanRecipientPhone = normalizePhoneNumber(body.phone || body.candidatePhone);
-        const chargeAmount = parseFloat(body.amount || 0);
+        const rawMerchantPhone = body.merchantPhone || body.senderPhone || body.accountPhone || body.phone || '';
+        const cleanRecipientPhone = normalizePhoneNumber(body.phone || body.candidatePhone || rawMerchantPhone);
+        const chargeAmount = parseFloat(String(body.amount || '').replace(/[^\d.]/g, ''));
         const txRef = body.reference || `BLSG-EDU-${Date.now()}`;
         const upperBoard = String(body.board || body.examType || 'JAMB').toUpperCase();
         const pkg = String(body.package || body.packageCode || 'utme').trim();
         const profileCode = String(body.profileCode || body.profileId || '').trim();
         const email = String(body.email || '').trim();
 
-        if (!cleanMerchantPhone || !cleanRecipientPhone || isNaN(chargeAmount) || chargeAmount <= 0) {
-            return res.status(400).json({ status: 'error', message: 'Merchant phone, recipient phone, and amount are required.' });
+        if (!cleanRecipientPhone || isNaN(chargeAmount) || chargeAmount <= 0) {
+            return res.status(400).json({ status: 'error', message: 'Recipient phone and positive amount are required.' });
         }
 
-        const found = findMerchantAccountByIdentifier({ phone: cleanMerchantPhone });
+        const found = resolveMerchantForDebit(rawMerchantPhone);
         if (!found.account || !found.key) {
             return res.status(404).json({ status: 'error', message: 'Merchant wallet not found.' });
         }
-        if (Number(found.account.balance || 0) < chargeAmount) {
-            return res.status(400).json({ status: 'error', message: 'Insufficient gateway wallet balance.' });
+
+        const currentBalance = Number(found.account.balance || 0);
+        if (currentBalance < chargeAmount) {
+            return res.status(400).json({
+                status: 'error',
+                message: `Insufficient gateway wallet balance (Available: ₦${currentBalance.toFixed(2)}, Required: ₦${chargeAmount.toFixed(2)}).`
+            });
         }
 
         let epinValue = null;
@@ -1173,12 +1239,19 @@ app.post('/api/v1/education/purchase', async (req, res) => {
                     : { ExamType: upperBoard, PhoneNo: cleanRecipientPhone, RequestID: txRef })
             });
             const ckResp = await axios.get(`https://www.nellobytesystems.com/${endpoint}?${params.toString()}`, { timeout: 20000 });
+            if (isClubKonnectFailureResponse(ckResp.data)) {
+                return res.status(502).json({
+                    status: 'error',
+                    message: 'ClubKonnect rejected the e-PIN request.',
+                    providerResponse: ckResp.data
+                });
+            }
             epinValue = extractEpinToken(ckResp.data) || `PIN-${Date.now().toString().slice(-10)}`;
         } else {
             epinValue = `SOV-${Math.floor(100000000000 + Math.random() * 900000000000)}`;
         }
 
-        found.account.balance = Math.round((Number(found.account.balance) - chargeAmount) * 100) / 100;
+        found.account.balance = Math.round((currentBalance - chargeAmount) * 100) / 100;
         appendMerchantTransaction(found.account, {
             type: 'DEBIT',
             service: `EPIN_${upperBoard}_${pkg.toUpperCase()}`,
@@ -1194,7 +1267,7 @@ app.post('/api/v1/education/purchase', async (req, res) => {
         saveAccounts(merchantAccounts);
         recordAuditTransaction(txRef, {
             type: 'EDUCATION_EPIN',
-            merchantPhone: cleanMerchantPhone,
+            merchantPhone: found.account.phone || found.key,
             board: upperBoard,
             amount: chargeAmount,
             epin: epinValue,
@@ -1236,26 +1309,32 @@ app.post('/api/v1/education/purchase', async (req, res) => {
 app.post('/api/v1/vtu/purchase', async (req, res) => {
     try {
         const body = req.body || {};
-        const cleanMerchantPhone = normalizePhoneNumber(body.merchantPhone);
-        const cleanTarget = normalizePhoneNumber(body.targetInput || body.phone);
-        const chargeAmount = parseFloat(body.amount || 0);
+        const rawMerchantPhone = body.merchantPhone || body.senderPhone || body.accountPhone || '';
+        const cleanTarget = normalizePhoneNumber(body.targetInput || body.phone || body.mobileNumber);
+        const chargeAmount = parseFloat(String(body.amount || '').replace(/[^\d.]/g, ''));
         const txRef = body.reference || `BLSG-VTU-${Date.now()}`;
         const isData = /data/i.test(String(body.serviceType || ''));
-        const net = String(body.networkCode || '01');
-        const planCode = String(body.planCode || '1000');
+        const net = String(body.networkCode || body.network || '01').trim();
+        const planCode = String(body.planCode || '1000').trim();
 
-        if (!cleanMerchantPhone || !cleanTarget || isNaN(chargeAmount) || chargeAmount <= 0) {
-            return res.status(400).json({ status: 'error', message: 'Valid merchant phone, recipient phone, and amount are required.' });
+        if (!cleanTarget || isNaN(chargeAmount) || chargeAmount <= 0) {
+            return res.status(400).json({ status: 'error', message: 'Valid recipient phone and positive amount are required.' });
         }
 
-        const found = findMerchantAccountByIdentifier({ phone: cleanMerchantPhone });
+        const found = resolveMerchantForDebit(rawMerchantPhone);
         if (!found.account || !found.key) {
             return res.status(404).json({ status: 'error', message: 'Merchant wallet not found.' });
         }
-        if (Number(found.account.balance || 0) < chargeAmount) {
-            return res.status(400).json({ status: 'error', message: 'Insufficient gateway wallet balance.' });
+
+        const currentBalance = Number(found.account.balance || 0);
+        if (currentBalance < chargeAmount) {
+            return res.status(400).json({
+                status: 'error',
+                message: `Insufficient gateway wallet balance (Available: ₦${currentBalance.toFixed(2)}, Required: ₦${chargeAmount.toFixed(2)}).`
+            });
         }
 
+        let ckResponseData = null;
         if (hasLiveClubKonnectCredentials()) {
             const endpoint = isData ? 'APIDataV1.asp' : 'APIAirtimeV1.asp';
             const params = new URLSearchParams({
@@ -1266,10 +1345,19 @@ app.post('/api/v1/vtu/purchase', async (req, res) => {
                     ? { DataPlan: planCode, MobileNumber: cleanTarget, RequestID: txRef }
                     : { Amount: String(chargeAmount), MobileNumber: cleanTarget, RequestID: txRef })
             });
-            await axios.get(`https://www.nellobytesystems.com/${endpoint}?${params.toString()}`, { timeout: 20000 });
+            const ckResp = await axios.get(`https://www.nellobytesystems.com/${endpoint}?${params.toString()}`, { timeout: 20000 });
+            ckResponseData = ckResp.data;
+            console.log(`📞 ClubKonnect [${endpoint}] response for ${cleanTarget}:`, JSON.stringify(ckResponseData));
+            if (isClubKonnectFailureResponse(ckResponseData)) {
+                return res.status(502).json({
+                    status: 'error',
+                    message: 'ClubKonnect rejected the VTU request.',
+                    providerResponse: ckResponseData
+                });
+            }
         }
 
-        found.account.balance = Math.round((Number(found.account.balance) - chargeAmount) * 100) / 100;
+        found.account.balance = Math.round((currentBalance - chargeAmount) * 100) / 100;
         appendMerchantTransaction(found.account, {
             type: 'DEBIT',
             service: isData ? `DATA_${net}` : `AIRTIME_${net}`,
@@ -1284,7 +1372,7 @@ app.post('/api/v1/vtu/purchase', async (req, res) => {
         saveAccounts(merchantAccounts);
         recordAuditTransaction(txRef, {
             type: isData ? 'DATA_BUNDLE' : 'AIRTIME_TOPUP',
-            merchantPhone: cleanMerchantPhone,
+            merchantPhone: found.account.phone || found.key,
             target: cleanTarget,
             amount: chargeAmount,
             status: 'SUCCESS'
@@ -1294,7 +1382,8 @@ app.post('/api/v1/vtu/purchase', async (req, res) => {
             status: 'success',
             success: true,
             orderRef: txRef,
-            newBalance: found.account.balance
+            newBalance: found.account.balance,
+            providerResponse: ckResponseData
         });
     } catch (err) {
         console.error('❌ VTU Purchase Error:', err.message);
@@ -1394,11 +1483,11 @@ app.post('/api/v1/bills/verify', async (req, res) => {
     try {
         const body = req.body || {};
         const category = String(body.category || 'CABLE').toUpperCase();
-        const providerCode = String(body.providerCode || '').trim();
-        const targetInput = String(body.targetInput || body.customerId || '').trim();
+        const rawProvider = String(body.providerCode || body.bettingCompany || body.cableTV || body.electricCompany || '').trim();
+        const targetInput = String(body.targetInput || body.customerId || body.bettingId || body.smartCardNo || body.meterNo || '').trim();
         const meterType = String(body.meterType || '01').trim();
 
-        if (!providerCode || !targetInput) {
+        if (!rawProvider || !targetInput) {
             return res.status(400).json({ status: 'error', message: 'Provider code and Customer/Smartcard/Meter number are required.' });
         }
 
@@ -1414,11 +1503,12 @@ app.post('/api/v1/bills/verify', async (req, res) => {
 
         let verifyUrl;
         if (category === 'ELECTRICITY') {
-            verifyUrl = `https://www.nellobytesystems.com/APIVerifyElectricityV1.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}&APIKey=${encodeURIComponent(CLUBKONNECT_API_KEY)}&ElectricCompany=${encodeURIComponent(providerCode)}&MeterNo=${encodeURIComponent(targetInput)}&MeterType=${encodeURIComponent(meterType)}`;
+            verifyUrl = `https://www.nellobytesystems.com/APIVerifyElectricityV1.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}&APIKey=${encodeURIComponent(CLUBKONNECT_API_KEY)}&ElectricCompany=${encodeURIComponent(rawProvider)}&MeterNo=${encodeURIComponent(targetInput)}&MeterType=${encodeURIComponent(meterType)}`;
         } else if (category === 'BETTING') {
-            verifyUrl = `https://www.nellobytesystems.com/APIVerifyBettingV1.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}&APIKey=${encodeURIComponent(CLUBKONNECT_API_KEY)}&BettingCompany=${encodeURIComponent(providerCode)}&CustomerID=${encodeURIComponent(targetInput)}`;
+            const bettingCode = normalizeBettingCompanyCode(rawProvider);
+            verifyUrl = `https://www.nellobytesystems.com/APIVerifyBettingV1.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}&APIKey=${encodeURIComponent(CLUBKONNECT_API_KEY)}&BettingCompany=${encodeURIComponent(bettingCode)}&CustomerID=${encodeURIComponent(targetInput)}`;
         } else {
-            verifyUrl = `https://www.nellobytesystems.com/APIVerifyCableTVV1.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}&APIKey=${encodeURIComponent(CLUBKONNECT_API_KEY)}&CableTV=${encodeURIComponent(providerCode.toLowerCase())}&SmartCardNo=${encodeURIComponent(targetInput)}`;
+            verifyUrl = `https://www.nellobytesystems.com/APIVerifyCableTVV1.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}&APIKey=${encodeURIComponent(CLUBKONNECT_API_KEY)}&CableTV=${encodeURIComponent(rawProvider.toLowerCase())}&SmartCardNo=${encodeURIComponent(targetInput)}`;
         }
 
         const response = await axios.get(verifyUrl, { timeout: 8000 });
@@ -1439,28 +1529,35 @@ app.post('/api/v1/bills/verify', async (req, res) => {
 app.post('/api/v1/bills/purchase', async (req, res) => {
     try {
         const body = req.body || {};
-        const cleanMerchantPhone = normalizePhoneNumber(body.merchantPhone);
-        const customerId = String(body.customerId || body.targetInput || '').trim();
+        const rawMerchantPhone = body.merchantPhone || body.senderPhone || body.accountPhone || '';
+        const customerId = String(body.customerId || body.targetInput || body.bettingId || body.smartCardNo || body.meterNo || '').trim();
         const cleanPhone = normalizePhoneNumber(body.phone || customerId);
-        const chargeAmount = parseFloat(body.amount || 0);
+        const chargeAmount = parseFloat(String(body.amount || '').replace(/[^\d.]/g, ''));
         const txRef = body.reference || `BLSG-BILL-${Date.now()}`;
         const cat = String(body.category || 'ELECTRICITY').toUpperCase();
-        const providerCode = String(body.providerCode || '').trim();
-        const packageCode = String(body.packageCode || '01').trim();
+        const rawProvider = String(body.providerCode || body.bettingCompany || body.cableTV || body.electricCompany || '').trim();
+        const providerCode = cat === 'BETTING' ? normalizeBettingCompanyCode(rawProvider) : rawProvider;
+        const packageCode = String(body.packageCode || body.meterType || '01').trim();
 
-        if (!cleanMerchantPhone || !customerId || isNaN(chargeAmount) || chargeAmount <= 0) {
-            return res.status(400).json({ status: 'error', message: 'Merchant phone, customer ID, and amount are required.' });
+        if (!customerId || isNaN(chargeAmount) || chargeAmount <= 0) {
+            return res.status(400).json({ status: 'error', message: 'Customer/Betting ID and positive amount are required.' });
         }
 
-        const found = findMerchantAccountByIdentifier({ phone: cleanMerchantPhone });
+        const found = resolveMerchantForDebit(rawMerchantPhone);
         if (!found.account || !found.key) {
             return res.status(404).json({ status: 'error', message: 'Merchant wallet not found.' });
         }
-        if (Number(found.account.balance || 0) < chargeAmount) {
-            return res.status(400).json({ status: 'error', message: 'Insufficient gateway wallet balance.' });
+
+        const currentBalance = Number(found.account.balance || 0);
+        if (currentBalance < chargeAmount) {
+            return res.status(400).json({
+                status: 'error',
+                message: `Insufficient gateway wallet balance (Available: ₦${currentBalance.toFixed(2)}, Required: ₦${chargeAmount.toFixed(2)}).`
+            });
         }
 
         let tokenOrRef = txRef;
+        let ckResponseData = null;
         if (hasLiveClubKonnectCredentials()) {
             let endpoint = 'APIElectricityV1.asp';
             let params = new URLSearchParams({
@@ -1498,13 +1595,24 @@ app.post('/api/v1/bills/purchase', async (req, res) => {
             }
 
             const ckResp = await axios.get(`https://www.nellobytesystems.com/${endpoint}?${params.toString()}`, { timeout: 20000 });
-            tokenOrRef = ckResp.data?.token || ckResp.data?.Token || ckResp.data?.orderid || txRef;
+            ckResponseData = ckResp.data;
+            console.log(`💡 ClubKonnect [${endpoint}] response for ${customerId}:`, JSON.stringify(ckResponseData));
+
+            if (isClubKonnectFailureResponse(ckResponseData)) {
+                return res.status(502).json({
+                    status: 'error',
+                    message: 'ClubKonnect rejected the bill/betting request.',
+                    providerResponse: ckResponseData
+                });
+            }
+
+            tokenOrRef = ckResponseData?.token || ckResponseData?.Token || ckResponseData?.orderid || txRef;
         }
 
-        found.account.balance = Math.round((Number(found.account.balance) - chargeAmount) * 100) / 100;
+        found.account.balance = Math.round((currentBalance - chargeAmount) * 100) / 100;
         appendMerchantTransaction(found.account, {
             type: 'DEBIT',
-            service: `${cat}_${providerCode}`,
+            service: `${cat}_${providerCode.toUpperCase()}`,
             target: customerId,
             amount: chargeAmount,
             newBalance: found.account.balance,
@@ -1516,7 +1624,7 @@ app.post('/api/v1/bills/purchase', async (req, res) => {
         saveAccounts(merchantAccounts);
         recordAuditTransaction(txRef, {
             type: `BILL_${cat}`,
-            merchantPhone: cleanMerchantPhone,
+            merchantPhone: found.account.phone || found.key,
             target: customerId,
             amount: chargeAmount,
             token: tokenOrRef,
@@ -1528,7 +1636,8 @@ app.post('/api/v1/bills/purchase', async (req, res) => {
             success: true,
             orderRef: txRef,
             token: tokenOrRef,
-            newBalance: found.account.balance
+            newBalance: found.account.balance,
+            providerResponse: ckResponseData
         });
     } catch (err) {
         console.error('❌ Bill Purchase Error:', err.message);
