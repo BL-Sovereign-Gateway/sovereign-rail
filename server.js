@@ -121,6 +121,19 @@ const NIGERIAN_BANKS = [
     "Solid Allianze Microfinance Bank"
 ];
 
+const BETTING_BOOKMAKERS = [
+    { id: 'sportybet', name: 'SportyBet' },
+    { id: 'bet9ja', name: 'Bet9ja' },
+    { id: '1xbet', name: '1xBet' },
+    { id: 'betking', name: 'BetKing' },
+    { id: 'msport', name: 'MSport' },
+    { id: 'betway', name: 'Betway' },
+    { id: 'bangbet', name: 'BangBet' },
+    { id: 'merrybet', name: 'Merrybet' },
+    { id: 'nairabet', name: 'NairaBet' },
+    { id: 'livescorebet', name: 'LiveScoreBet' }
+];
+
 // =========================================================================
 // 💾 PERSISTENT STORAGE & JSON LEDGER HANDLERS
 // =========================================================================
@@ -285,8 +298,10 @@ function serveModuleFile(fileName, fallbackName = 'dashboard.html') {
         const candidates = [
             path.join(__dirname, 'public', fileName),
             path.join(__dirname, fileName),
-            path.join(__dirname, 'public', fallbackName),
-            path.join(__dirname, fallbackName),
+            ...(fallbackName ? [
+                path.join(__dirname, 'public', fallbackName),
+                path.join(__dirname, fallbackName)
+            ] : []),
             path.join(__dirname, 'public', 'dashboard.html'),
             path.join(__dirname, 'dashboard.html')
         ];
@@ -637,7 +652,7 @@ function extractEpinToken(ckResp) {
 }
 
 // =========================================================================
-// 🌐 PAGE ROUTES (EXPLICIT + AUTOMATIC MODULE RESOLUTION)
+// 🌐 PAGE ROUTES (DEDICATED MODULE RESOLUTION — NO UTILITY FALLBACK FOR BETTING)
 // =========================================================================
 
 app.get('/', serveModuleFile('index.html', 'index.html'));
@@ -648,7 +663,7 @@ app.get('/vtu-support', serveModuleFile('vtu-support.html', 'vtu-support.html'))
 app.get('/bill-payments', serveModuleFile('bill-payments.html', 'bill-payments.html'));
 app.get('/education-support', serveModuleFile('education-support.html', 'education-support.html'));
 app.get('/credit-support', serveModuleFile('credit-support.html', 'dashboard.html'));
-app.get('/betting-topup', serveModuleFile('betting-topup.html', 'bill-payments.html'));
+app.get('/betting-topup', serveModuleFile('betting-topup.html', 'betting-topup.html'));
 
 app.get('/:page', (req, res, next) => {
     const slug = String(req.params.page || '').replace(/[^a-zA-Z0-9_-]/g, '');
@@ -663,11 +678,15 @@ app.get('/:page', (req, res, next) => {
 });
 
 // =========================================================================
-// 🏦 BANKS DIRECTORY, ONBOARDING, AUTH & WALLET ROUTES
+// 🏦 BANKS, BETTING PROVIDERS, ONBOARDING, AUTH & WALLET ROUTES
 // =========================================================================
 
 app.get('/api/v1/banks', (req, res) => {
     res.status(200).json({ status: 'success', banks: NIGERIAN_BANKS });
+});
+
+app.get('/api/v1/betting/providers', (req, res) => {
+    res.status(200).json({ status: 'success', data: BETTING_BOOKMAKERS, providers: BETTING_BOOKMAKERS });
 });
 
 app.post('/api/v1/auth/signup', async (req, res) => {
