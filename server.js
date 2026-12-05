@@ -1537,7 +1537,7 @@ app.post('/api/v1/bills/purchase', async (req, res) => {
 });
 
 // =========================================================================
-// 📡 BROADCAST & AUDIT HELPER ROUTES
+// 📡 BROADCAST, AUDIT & DEBUG LEDGER HELPER ROUTES
 // =========================================================================
 
 app.get('/api/v1/broadcasts', (req, res) => {
@@ -1577,6 +1577,25 @@ app.get('/api/v1/audit/transactions', (req, res) => {
             subaccountCode: BL_SOVEREIGN_SUBACCOUNT_CODE
         },
         transactions: processedTxns
+    });
+});
+
+app.get('/api/v1/debug/ledger', (req, res) => {
+    const accounts = loadAccounts();
+    const txns = loadProcessedTxns();
+    const summary = Object.entries(accounts).map(([key, acc]) => ({
+        key,
+        phone: acc.phone,
+        email: acc.email,
+        customerIdentifier: acc.customerIdentifier,
+        virtualNuban: acc.virtualNuban,
+        balance: acc.balance
+    }));
+    res.status(200).json({
+        status: 'success',
+        accountCount: summary.length,
+        accounts: summary,
+        recentTransactions: Object.values(txns).slice(-10)
     });
 });
 
