@@ -29,11 +29,11 @@
         label { display: block; font-size: 0.85rem; color: #cbd5e1; margin-bottom: 6px; }
         input, select { width: 100%; padding: 12px; border-radius: 8px; background: #0f172a; border: 1px solid #334155; color: #fff; font-size: 0.9rem; outline: none; }
         input:focus, select:focus { border-color: #38bdf8; }
-        
+
         .payment-options { display: flex; gap: 10px; margin: 15px 0; }
         .pay-option { flex: 1; padding: 10px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; text-align: center; cursor: pointer; font-size: 0.8rem; font-weight: 600; color: #cbd5e1; }
         .pay-option.active { border-color: #38bdf8; color: #38bdf8; background: rgba(56, 189, 248, 0.1); }
-        
+
         .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; margin-top: 10px; }
         .btn-submit:hover { background: #059669; }
 
@@ -97,7 +97,32 @@ let selectedPayMethod = 'WALLET';
 
 function getActiveMerchant() {
     const rawSession = localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession') || '{}';
-    try { return JSON.parse(rawSession); } catch(err) { return {}; }
+    try { return JSON.parse(rawSession); } catch (err) { return {}; }
+}
+
+function saveMerchantSession(merchant) {
+    const serialized = JSON.stringify(merchant);
+    localStorage.setItem('activeMerchant', serialized);
+    localStorage.setItem('merchantSession', serialized);
+}
+
+async function syncMerchantBalance() {
+    const merchant = getActiveMerchant();
+    if (!merchant.phone) {
+        refreshWalletIndicator();
+        return;
+    }
+    try {
+        const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(merchant.phone)}`);
+        if (res.ok) {
+            const data = await res.json();
+            if (data.status === 'success' && typeof data.balance !== 'undefined') {
+                merchant.balance = Number(data.balance);
+                saveMerchantSession(merchant);
+            }
+        }
+    } catch (_) {}
+    refreshWalletIndicator();
 }
 
 function refreshWalletIndicator() {
@@ -117,30 +142,16 @@ function refreshWalletIndicator() {
 }
 
 const FALLBACK_BOOKMAKERS = [
-    { id: 'SportyBet', name: 'SportyBet' },
-    { id: 'Bet9ja', name: 'Bet9ja' },
-    { id: '1xBet', name: '1xBet' },
-    { id: 'BetKing', name: 'BetKing' },
-    { id: 'MSport', name: 'MSport' },
-    { id: 'Betway', name: 'Betway' },
-    { id: 'Betano', name: 'Betano' },
-    { id: '1Win', name: '1Win' },
-    { id: '22Bet', name: '22Bet' },
-    { id: 'Melbet', name: 'Melbet' },
-    { id: 'BetWinner', name: 'BetWinner' },
-    { id: 'MozzartBet', name: 'MozzartBet' },
-    { id: 'BetPawa', name: 'BetPawa' },
-    { id: 'BangBet', name: 'BangBet' },
-    { id: 'Merrybet', name: 'Merrybet' },
-    { id: 'NairaBet', name: 'NairaBet' },
-    { id: 'AccessBet', name: 'AccessBet' },
-    { id: 'LiveScoreBet', name: 'LiveScoreBet' },
-    { id: 'iLotBet', name: 'iLotBet' },
-    { id: 'PariPesa', name: 'PariPesa' },
-    { id: 'ZEbet', name: 'ZEbet' },
-    { id: 'SureBet247', name: 'SureBet247' },
-    { id: 'Green Lotto', name: 'Green Lotto' },
-    { id: 'Winners Golden Bet', name: 'Winners Golden Bet' }
+    { id: 'sportybet', name: 'SportyBet' },
+    { id: 'bet9ja', name: 'Bet9ja' },
+    { id: '1xbet', name: '1xBet' },
+    { id: 'betking', name: 'BetKing' },
+    { id: 'msport', name: 'MSport' },
+    { id: 'betway', name: 'Betway' },
+    { id: 'bangbet', name: 'BangBet' },
+    { id: 'merrybet', name: 'Merrybet' },
+    { id: 'nairabet', name: 'NairaBet' },
+    { id: 'livescorebet', name: 'LiveScoreBet' }
 ];
 
 function setPayMethod(method, el) {
@@ -186,14 +197,13 @@ async function loadBookmakers() {
         const res = await fetch('/api/v1/betting/providers');
         if (res.ok) {
             const data = await res.json();
-            if (data.status === 'success' && data.data && data.data.length > 0) {
-                populateSelect(data.data);
+            const list = Array.isArray(data.data) ? data.data : (Array.isArray(data.providers) ? data.providers : []);
+            if (data.status === 'success' && list.length > 0) {
+                populateSelect(list);
                 return;
             }
         }
-    } catch (err) {
-        console.warn('API fetch warning, loading default bookmakers list...');
-    }
+    } catch (_) {}
     populateSelect(FALLBACK_BOOKMAKERS);
 }
 
@@ -202,7 +212,7 @@ function populateSelect(list) {
     select.innerHTML = '<option value="" disabled selected>Select Bookmaker / Platform...</option>';
     list.forEach(item => {
         const opt = document.createElement('option');
-        opt.value = item.id || item.name;
+        opt.value = item.id || item.code || item.name;
         opt.textContent = item.name;
         select.appendChild(opt);
     });
@@ -214,14 +224,14 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
     btn.disabled = true;
     btn.textContent = 'Processing...';
 
-    const providerId = document.getElementById('bookmakerSelect').value;
-    const userId = document.getElementById('userId').value;
+    const providerSelect = document.getElementById('bookmakerSelect');
+    const providerId = providerSelect.value;
+    const providerLabel = providerSelect.options[providerSelect.selectedIndex]?.textContent || providerId;
+    const userId = document.getElementById('userId').value.trim();
     const amount = parseFloat(document.getElementById('amount').value);
     const txRef = `BLSG-BET-${Date.now()}`;
-
     const merchant = getActiveMerchant();
 
-    // Pay via Wallet Balance
     if (selectedPayMethod === 'WALLET') {
         if (!merchant.phone) {
             showWalletErrorModal('You are not signed in. Please sign in to pay from your wallet or select Dynamic 15-Min NUBAN.');
@@ -231,59 +241,59 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
         }
 
         try {
-            const res = await fetch('/api/v1/services/transact', {
+            const res = await fetch('/api/v1/bills/purchase', {
                 method: 'POST',
-                headers: {'Content-Type': 'application/json'},
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
+                    category: 'BETTING',
                     merchantPhone: merchant.phone,
-                    serviceType: `Betting Topup (${providerId})`,
-                    recipient: userId,
-                    amount: amount,
+                    bettingCompany: providerId,
+                    providerCode: providerId,
+                    customerId: userId,
+                    bettingId: userId,
+                    amount,
                     reference: txRef
                 })
             });
             const data = await res.json();
-            
+
             if (res.ok && data.status === 'success') {
-                if (data.newBalance !== undefined) {
+                if (typeof data.newBalance !== 'undefined') {
                     merchant.balance = data.newBalance;
-                    localStorage.setItem('activeMerchant', JSON.stringify(merchant));
+                    saveMerchantSession(merchant);
                     refreshWalletIndicator();
+                } else {
+                    await syncMerchantBalance();
                 }
                 renderReceipt({
                     status: 'success',
-                    orderRef: data.txRef || txRef,
-                    serviceTitle: providerId,
+                    orderRef: data.orderRef || txRef,
+                    serviceTitle: providerLabel,
                     recipient: userId,
-                    amount: amount,
+                    amount,
                     paymentMethod: 'Gateway Wallet Balance'
                 });
             } else {
-                if (data.currentBalance !== undefined) {
-                    merchant.balance = data.currentBalance;
-                    localStorage.setItem('activeMerchant', JSON.stringify(merchant));
-                    refreshWalletIndicator();
-                }
+                await syncMerchantBalance();
                 showWalletErrorModal(data.message || 'Wallet balance is empty or insufficient.');
             }
-        } catch (err) {
+        } catch (_) {
             showWalletErrorModal('Server communication error. Please try again.');
         }
-        
+
         btn.disabled = false;
         btn.textContent = 'Proceed to Fund Wallet';
         return;
     }
 
-    // Pay via Dynamic 15-Min Expiring Virtual Account
     try {
         const res = await fetch('/api/v1/checkout/dynamic-account', {
             method: 'POST',
-            headers: {'Content-Type': 'application/json'},
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                serviceType: `Betting Topup (${providerId})`,
+                serviceType: `Betting Topup (${providerLabel})`,
                 targetInput: userId,
-                amount: amount,
+                amount,
                 email: merchant.email || 'checkout@alltimebusiness.com.ng',
                 channel: 'va'
             })
@@ -309,7 +319,7 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
         } else {
             showWalletErrorModal(data.message || 'Failed to generate dynamic account.');
         }
-    } catch (err) {
+    } catch (_) {
         showWalletErrorModal('Server communication error. Please try again.');
     }
 
@@ -317,9 +327,9 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
     btn.textContent = 'Proceed to Fund Wallet';
 });
 
-window.onload = () => {
-    loadBookmakers();
-    refreshWalletIndicator();
+window.onload = async () => {
+    await loadBookmakers();
+    await syncMerchantBalance();
 };
 </script>
 
