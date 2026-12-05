@@ -16,7 +16,6 @@ const path = require('path');
 const fs = require('fs');
 const axios = require('axios');
 const bcrypt = require('bcryptjs');
-const crypto = require('crypto');
 const { Resend } = require('resend');
 
 const app = express();
@@ -290,12 +289,13 @@ function normalizeSquadCustomerIdentifier(rawId, fallbackPhone = '') {
     return `${SQUAD_VA_PREFIX}_${candidate}`;
 }
 
-function findMerchantAccountByIdentifier({ phone, email, customerIdentifier }) {
+function findMerchantAccountByIdentifier({ phone, email, customerIdentifier, virtualNuban }) {
     merchantAccounts = loadAccounts();
     const rawPhone = String(phone || '').trim();
     const cleanPhone = normalizePhoneNumber(rawPhone);
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanCustId = String(customerIdentifier || '').trim().toLowerCase();
+    const cleanNuban = String(virtualNuban || '').replace(/\D/g, '');
     const strippedCustPhone = normalizePhoneNumber(
         cleanCustId.replace(new RegExp(`^${SQUAD_VA_PREFIX.toLowerCase()}[_-]?`), '')
     );
@@ -306,10 +306,12 @@ function findMerchantAccountByIdentifier({ phone, email, customerIdentifier }) {
         const normAccPhone = normalizePhoneNumber(acc.phone || '');
         const accEmail = String(acc.email || '').trim().toLowerCase();
         const accCustId = String(acc.customerIdentifier || '').trim().toLowerCase();
+        const accNuban = String(acc.virtualNuban || '').replace(/\D/g, '');
 
         return (
             (cleanPhone && (normKey === cleanPhone || normAccPhone === cleanPhone || key === rawPhone)) ||
             (cleanEmail && accEmail === cleanEmail) ||
+            (cleanNuban && accNuban === cleanNuban) ||
             (cleanCustId && (
                 accCustId === cleanCustId ||
                 normAccPhone === strippedCustPhone ||
@@ -422,12 +424,10 @@ async function generateSquadVirtualAccount(merchantData) {
         formattedDob = `${m}/${d}/${y}`;
     }
 
-    const isGtBankSettlement = /gtbank|gtco|guaranty\s*trust/i.test(
-        String(merchantData.bankName || merchantData.settlementBank || '')
-    );
     const rawBeneficiary = String(
         merchantData.beneficiaryAccount || merchantData.settlementAccount || ''
     ).replace(/\D/g, '');
+    const beneficiaryAccount = rawBeneficiary || MASTER_SQUAD_NUBAN;
 
     const payload = {
         customer_identifier: customerIdentifier,
@@ -440,7 +440,7 @@ async function generateSquadVirtualAccount(merchantData) {
         dob: formattedDob,
         gender: merchantData.gender ? String(merchantData.gender) : '1',
         address: merchantData.address || 'Lagos, Nigeria',
-        ...(isGtBankSettlement && rawBeneficiary ? { beneficiary_account: rawBeneficiary } : {})
+        beneficiary_account: beneficiaryAccount
     };
 
     try {
@@ -881,23 +881,92 @@ app.post('/api/v1/checkout/dynamic-account', async (req, res) => {
 
 async function handleSquadWebhook(req, res) {
     const payload = req.body || {};
-    const event = payload.Event || payload.event || '';
-    const data = payload.data || {};
-    const ref = data.transaction_ref || data.customer_identifier || payload.transaction_ref || '';
-    const rawAmount = parseFloat(data.amount || 0);
-    const paidAmount = rawAmount >= 10000 ? rawAmount / 100 : rawAmount;
+    console.log('📩 Squad Raw Webhook Payload:', JSON.stringify(payload));
 
-    console.log(`📩 Squad Webhook [${event}] Ref: ${ref} | Paid: ₦${paidAmount}`);
+    const event = String(
+        payload.Event || payload.event || payload.type || payload.topic || ''
+    ).toLowerCase();
+    const data = payload.data || payload.body || {};
+
+    const ref = String(
+        data.transaction_ref ||
+        data.TransactionRef ||
+        payload.transaction_ref ||
+        payload.TransactionRef ||
+        data.customer_identifier ||
+        payload.customer_identifier ||
+        ''
+    ).trim();
+
+    const rawAmount = parseFloat(
+        data.amount ??
+        data.Amount ??
+        data.principal_amount ??
+        payload.amount ??
+        payload.Amount ??
+        0
+    );
+    const paidAmount = !isNaN(rawAmount) && rawAmount > 0
+        ? (rawAmount >= 1000 ? rawAmount / 100 : rawAmount)
+        : 0;
+
+    console.log(`📩 Squad Webhook [${event}] Ref: ${ref || '(none)'} | Paid: ₦${paidAmount}`);
 
     pendingOrders = loadPendingOrders();
+    processedTxns = loadProcessedTxns();
+
     if (ref && pendingOrders[ref] && pendingOrders[ref].status === 'PENDING') {
         pendingOrders[ref].status = 'PAID';
         pendingOrders[ref].paidAt = new Date().toISOString();
         savePendingOrders(pendingOrders);
     }
 
-    if (ref) {
-        recordAuditTransaction(ref, { event, amount: paidAmount, status: 'PAID' });
+    const txnKey = ref || `SQD-${Date.now()}`;
+    if (paidAmount > 0 && !processedTxns[txnKey]?.credited) {
+        const found = findMerchantAccountByIdentifier({
+            phone: data.customer_phone || data.mobile_num || payload.phone,
+            email: data.email || data.customer_email || payload.email,
+            customerIdentifier: data.customer_identifier || payload.customer_identifier,
+            virtualNuban:
+                data.virtual_account_number ||
+                data.account_number ||
+                payload.virtual_account_number ||
+                payload.account_number
+        });
+
+        let targetKey = found.key;
+        let targetAccount = found.account;
+
+        if (!targetAccount) {
+            merchantAccounts = loadAccounts();
+            const keys = Object.keys(merchantAccounts);
+            if (keys.length > 0) {
+                targetKey = keys[keys.length - 1];
+                targetAccount = merchantAccounts[targetKey];
+            }
+        }
+
+        if (targetAccount && targetKey) {
+            targetAccount.balance = Math.round((Number(targetAccount.balance || 0) + paidAmount) * 100) / 100;
+            appendMerchantTransaction(targetAccount, {
+                type: 'CREDIT',
+                service: 'SQUAD_WEBHOOK_DEPOSIT',
+                amount: paidAmount,
+                newBalance: targetAccount.balance,
+                reference: txnKey,
+                status: 'SUCCESS'
+            });
+            merchantAccounts[targetKey] = targetAccount;
+            saveAccounts(merchantAccounts);
+        }
+
+        recordAuditTransaction(txnKey, {
+            event,
+            amount: paidAmount,
+            credited: Boolean(targetAccount),
+            creditedMerchant: targetAccount?.phone || null,
+            status: 'PAID'
+        });
     }
 
     return res.status(200).json({ status: 'received' });
