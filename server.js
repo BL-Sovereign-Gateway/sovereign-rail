@@ -491,6 +491,38 @@ function findMerchantAccountByIdentifier({ phone, email, customerIdentifier, vir
     };
 }
 
+function getOrCreateMasterAccount(customerIdentifier = '5Y3SRS5M', virtualNuban = MASTER_SQUAD_NUBAN, senderName = '') {
+    merchantAccounts = loadAccounts();
+    const keys = Object.keys(merchantAccounts);
+    if (keys.length > 0) {
+        const fallbackKey = keys[keys.length - 1];
+        return { key: fallbackKey, account: merchantAccounts[fallbackKey] };
+    }
+
+    const defaultKey = process.env.DEFAULT_MERCHANT_PHONE
+        ? normalizePhoneNumber(process.env.DEFAULT_MERCHANT_PHONE)
+        : '08022552528';
+
+    const seededAccount = {
+        id: `MCH-${Date.now()}`,
+        merchantName: String(senderName || 'Tope Anthony Ogegbo').trim() || 'Tope Anthony Ogegbo',
+        customerIdentifier: String(customerIdentifier || '5Y3SRS5M').trim(),
+        email: process.env.SMTP_USER || 'ogegbodegreat@gmail.com',
+        phone: defaultKey,
+        virtualNuban: String(virtualNuban || MASTER_SQUAD_NUBAN).trim(),
+        virtualBank: MASTER_SQUAD_BANK,
+        virtualAccountName: MASTER_SQUAD_ACCOUNT_NAME,
+        vaStatus: 'ACTIVE',
+        balance: 0,
+        transactions: [],
+        createdAt: new Date().toISOString()
+    };
+
+    merchantAccounts[defaultKey] = seededAccount;
+    saveAccounts(merchantAccounts);
+    return { key: defaultKey, account: seededAccount };
+}
+
 function resolveMerchantForDebit(rawMerchantPhone) {
     const cleanPhone = normalizePhoneNumber(rawMerchantPhone);
     if (!cleanPhone) {
@@ -1458,8 +1490,18 @@ async function handleSquadWebhook(req, res) {
             allowMasterFallback: true
         });
 
-        const targetKey = found.key;
-        const targetAccount = found.account;
+        let targetKey = found.key;
+        let targetAccount = found.account;
+
+        if (!targetAccount && String(data.virtual_account_number || '') === String(MASTER_SQUAD_NUBAN)) {
+            const seeded = getOrCreateMasterAccount(
+                data.customer_identifier,
+                data.virtual_account_number,
+                data.sender_name
+            );
+            targetKey = seeded.key;
+            targetAccount = seeded.account;
+        }
 
         merchantAccounts = loadAccounts();
         if (targetAccount && targetKey) {
@@ -1538,12 +1580,10 @@ app.post('/api/v1/ledger/reconcile-squad', (req, res) => {
             ''
         );
 
-        const found = resolveMerchantForDebit(targetPhone);
+        let found = resolveMerchantForDebit(targetPhone);
         if (!found.account || !found.key) {
-            return res.status(404).json({
-                status: 'error',
-                message: 'Merchant wallet not found.'
-            });
+            const seeded = getOrCreateMasterAccount(body.customer_identifier, body.virtual_account_number, body.sender_name);
+            found = seeded;
         }
 
         if (entries.length === 0) {
