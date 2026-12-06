@@ -23,8 +23,20 @@ const PORT = process.env.PORT || 3000;
 
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+app.use(express.text({ type: ['text/plain', 'application/*+json'], limit: '50mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.static(__dirname));
+
+app.use((req, res, next) => {
+    if (typeof req.body === 'string' && req.body.trim().startsWith('{')) {
+        try {
+            req.body = JSON.parse(req.body);
+        } catch (_) {
+            // Keep raw string if not valid JSON
+        }
+    }
+    next();
+});
 
 // =========================================================================
 // 🔑 ENVIRONMENT VARIABLES & GATEWAY CREDENTIALS
@@ -416,7 +428,7 @@ function normalizeSquadCustomerIdentifier(rawId, fallbackPhone = '') {
     return `${SQUAD_VA_PREFIX}_${candidate}`;
 }
 
-function findMerchantAccountByIdentifier({ phone, email, customerIdentifier, virtualNuban }) {
+function findMerchantAccountByIdentifier({ phone, email, customerIdentifier, virtualNuban, allowMasterFallback = false }) {
     merchantAccounts = loadAccounts();
     const rawPhone = String(phone || '').trim();
     const cleanPhone = normalizePhoneNumber(rawPhone);
@@ -428,7 +440,8 @@ function findMerchantAccountByIdentifier({ phone, email, customerIdentifier, vir
         cleanCustId.replace(new RegExp(`^${SQUAD_VA_PREFIX.toLowerCase()}[_-]?`), '')
     );
 
-    const matchedKey = Object.keys(merchantAccounts).find((key) => {
+    const keys = Object.keys(merchantAccounts);
+    const matchedKey = keys.find((key) => {
         const acc = merchantAccounts[key] || {};
         const normKey = normalizePhoneNumber(key);
         const normAccPhone = normalizePhoneNumber(acc.phone || '');
@@ -436,17 +449,17 @@ function findMerchantAccountByIdentifier({ phone, email, customerIdentifier, vir
         const accCustId = String(acc.customerIdentifier || '').trim().toLowerCase();
         const accNuban = String(acc.virtualNuban || '').replace(/\D/g, '');
 
-        const hasDedicatedNuban = Boolean(
+        const hasMatchingNuban = Boolean(
             cleanNuban &&
-            cleanNuban !== masterNubanDigits &&
-            acc.vaStatus === 'ACTIVE' &&
-            accNuban === cleanNuban
+            accNuban &&
+            accNuban === cleanNuban &&
+            (cleanNuban !== masterNubanDigits || acc.vaStatus === 'ACTIVE' || keys.length === 1)
         );
 
         return (
             (cleanPhone && (normKey === cleanPhone || normAccPhone === cleanPhone || key === rawPhone)) ||
             (cleanEmail && accEmail === cleanEmail) ||
-            hasDedicatedNuban ||
+            hasMatchingNuban ||
             (cleanCustId && (
                 accCustId === cleanCustId ||
                 (strippedCustPhone && (normAccPhone === strippedCustPhone || normKey === strippedCustPhone))
@@ -454,9 +467,26 @@ function findMerchantAccountByIdentifier({ phone, email, customerIdentifier, vir
         );
     });
 
+    if (matchedKey) {
+        return {
+            key: matchedKey,
+            account: merchantAccounts[matchedKey],
+            cleanPhone
+        };
+    }
+
+    if (allowMasterFallback && cleanNuban === masterNubanDigits && keys.length > 0) {
+        const fallbackKey = keys[keys.length - 1];
+        return {
+            key: fallbackKey,
+            account: merchantAccounts[fallbackKey],
+            cleanPhone
+        };
+    }
+
     return {
-        key: matchedKey || null,
-        account: matchedKey ? merchantAccounts[matchedKey] : null,
+        key: null,
+        account: null,
         cleanPhone
     };
 }
@@ -467,7 +497,11 @@ function resolveMerchantForDebit(rawMerchantPhone) {
         return { key: null, account: null, cleanPhone: '' };
     }
 
-    const found = findMerchantAccountByIdentifier({ phone: cleanPhone });
+    const found = findMerchantAccountByIdentifier({
+        phone: cleanPhone,
+        customerIdentifier: cleanPhone,
+        virtualNuban: cleanPhone
+    });
     if (found.account && found.key) {
         return found;
     }
@@ -857,7 +891,9 @@ async function fulfillEpinOrder({
         };
     }
 
-    let currentBalance = Number(found.account.balance || 0);
+    merchantAccounts = loadAccounts();
+    const activeAccount = merchantAccounts[found.key] || found.account;
+    let currentBalance = Number(activeAccount.balance || 0);
     if (debitWallet && currentBalance < chargeAmount) {
         return {
             ok: false,
@@ -912,30 +948,30 @@ async function fulfillEpinOrder({
 
     if (debitWallet) {
         currentBalance = Math.round((currentBalance - chargeAmount) * 100) / 100;
-        found.account.balance = currentBalance;
+        activeAccount.balance = currentBalance;
     }
 
     const txStatus = epinValue ? 'SUCCESS' : 'PROCESSING';
     const ledgerPin = epinValue || 'PENDING_PROVIDER_PIN';
 
-    appendMerchantTransaction(found.account, {
+    appendMerchantTransaction(activeAccount, {
         type: debitWallet ? 'DEBIT' : 'CREDIT_VEND',
         service: `EPIN_${upperBoard}_${normalizedPkg.toUpperCase()}`,
         target: cleanRecipientPhone,
         profileCode: cleanProfileCode || null,
         amount: chargeAmount,
-        newBalance: found.account.balance,
+        newBalance: activeAccount.balance,
         epin: ledgerPin,
         reference: resolvedRef,
         status: txStatus
     });
 
-    merchantAccounts[found.key] = found.account;
+    merchantAccounts[found.key] = activeAccount;
     saveAccounts(merchantAccounts);
 
     recordAuditTransaction(resolvedRef, {
         type: 'EDUCATION_EPIN',
-        merchantPhone: found.account.phone || found.key,
+        merchantPhone: activeAccount.phone || found.key,
         board: upperBoard,
         packageCode: normalizedPkg,
         profileCode: cleanProfileCode || null,
@@ -969,7 +1005,7 @@ async function fulfillEpinOrder({
         status: 200,
         orderRef: resolvedRef,
         epin: epinValue,
-        newBalance: found.account.balance,
+        newBalance: activeAccount.balance,
         providerResponse
     };
 }
@@ -1135,7 +1171,8 @@ app.post('/api/v1/auth/login', (req, res) => {
     const found = findMerchantAccountByIdentifier({
         phone: identifier,
         email: identifier,
-        customerIdentifier: identifier
+        customerIdentifier: identifier,
+        virtualNuban: identifier
     });
 
     if (!found.account) {
@@ -1156,7 +1193,13 @@ app.post('/api/v1/auth/login', (req, res) => {
 });
 
 app.get('/api/v1/merchant/balance/:phone', (req, res) => {
-    const found = findMerchantAccountByIdentifier({ phone: req.params.phone });
+    const lookupValue = String(req.params.phone || '').trim();
+    const found = findMerchantAccountByIdentifier({
+        phone: lookupValue,
+        email: lookupValue,
+        customerIdentifier: lookupValue,
+        virtualNuban: lookupValue
+    });
     if (!found.account) {
         return res.status(404).json({ status: 'error', message: 'Merchant not found.' });
     }
@@ -1171,35 +1214,47 @@ app.get('/api/v1/merchant/balance/:phone', (req, res) => {
 });
 
 app.post('/api/v1/wallet/credit', (req, res) => {
-    const cleanPhone = normalizePhoneNumber(req.body?.phone);
+    const rawIdentifier = String(req.body?.phone || req.body?.identifier || req.body?.virtualNuban || '').trim();
+    const cleanPhone = normalizePhoneNumber(rawIdentifier);
     const amount = parseFloat(req.body?.amount || 0);
-    if (!cleanPhone || isNaN(amount) || amount <= 0) {
-        return res.status(400).json({ status: 'error', message: 'Valid phone and positive amount are required.' });
+    if (!rawIdentifier || isNaN(amount) || amount <= 0) {
+        return res.status(400).json({ status: 'error', message: 'Valid phone/account and positive amount are required.' });
     }
 
-    const found = findMerchantAccountByIdentifier({ phone: cleanPhone });
+    const found = findMerchantAccountByIdentifier({
+        phone: cleanPhone || rawIdentifier,
+        customerIdentifier: rawIdentifier,
+        virtualNuban: rawIdentifier
+    });
     if (!found.account || !found.key) {
         return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
     }
 
-    found.account.balance = Math.round((Number(found.account.balance || 0) + amount) * 100) / 100;
+    merchantAccounts = loadAccounts();
+    const activeAccount = merchantAccounts[found.key] || found.account;
+    activeAccount.balance = Math.round((Number(activeAccount.balance || 0) + amount) * 100) / 100;
     const txRef = req.body?.reference || `BLSG-TOPUP-${Date.now()}`;
-    appendMerchantTransaction(found.account, {
+    appendMerchantTransaction(activeAccount, {
         type: 'CREDIT',
         service: 'WALLET_TOPUP',
         amount,
-        newBalance: found.account.balance,
+        newBalance: activeAccount.balance,
         reference: txRef,
         status: 'SUCCESS'
     });
-    merchantAccounts[found.key] = found.account;
+    merchantAccounts[found.key] = activeAccount;
     saveAccounts(merchantAccounts);
-    recordAuditTransaction(txRef, { type: 'WALLET_TOPUP', merchantPhone: cleanPhone, amount, status: 'SUCCESS' });
+    recordAuditTransaction(txRef, {
+        type: 'WALLET_TOPUP',
+        merchantPhone: activeAccount.phone || cleanPhone || found.key,
+        amount,
+        status: 'SUCCESS'
+    });
 
     return res.status(200).json({
         status: 'success',
-        balance: found.account.balance,
-        merchant: found.account
+        balance: activeAccount.balance,
+        merchant: activeAccount
     });
 });
 
@@ -1399,7 +1454,8 @@ async function handleSquadWebhook(req, res) {
             phone: data.customer_phone || data.mobile_num || data.phone || ord?.merchantPhone,
             email: data.email || data.customer_email || ord?.email,
             customerIdentifier: data.customer_identifier,
-            virtualNuban: data.virtual_account_number || data.account_number
+            virtualNuban: data.virtual_account_number || data.account_number,
+            allowMasterFallback: true
         });
 
         const targetKey = found.key;
@@ -1407,20 +1463,21 @@ async function handleSquadWebhook(req, res) {
 
         merchantAccounts = loadAccounts();
         if (targetAccount && targetKey) {
-            targetAccount.balance = Math.round((Number(targetAccount.balance || 0) + paidAmount) * 100) / 100;
-            appendMerchantTransaction(targetAccount, {
+            const activeAccount = merchantAccounts[targetKey] || targetAccount;
+            activeAccount.balance = Math.round((Number(activeAccount.balance || 0) + paidAmount) * 100) / 100;
+            appendMerchantTransaction(activeAccount, {
                 type: 'CREDIT',
                 service: 'SQUAD_WEBHOOK_DEPOSIT',
                 amount: paidAmount,
                 principalAmount: !isNaN(rawPrincipal) && rawPrincipal > 0 ? rawPrincipal : paidAmount,
                 feeCharged: parseFloat(data.fee_charged || 0) || 0,
                 senderName: data.sender_name || null,
-                virtualNuban: data.virtual_account_number || null,
-                newBalance: targetAccount.balance,
+                virtualNuban: data.virtual_account_number || activeAccount.virtualNuban || MASTER_SQUAD_NUBAN,
+                newBalance: activeAccount.balance,
                 reference: txnKey,
                 status: 'SUCCESS'
             });
-            merchantAccounts[targetKey] = targetAccount;
+            merchantAccounts[targetKey] = activeAccount;
             saveAccounts(merchantAccounts);
         }
 
@@ -1428,7 +1485,7 @@ async function handleSquadWebhook(req, res) {
             event,
             amount: paidAmount,
             principalAmount: !isNaN(rawPrincipal) && rawPrincipal > 0 ? rawPrincipal : paidAmount,
-            virtualNuban: data.virtual_account_number || null,
+            virtualNuban: data.virtual_account_number || targetAccount?.virtualNuban || MASTER_SQUAD_NUBAN,
             senderName: data.sender_name || null,
             credited: Boolean(targetAccount),
             creditedMerchant: targetAccount?.phone || null,
@@ -1901,7 +1958,9 @@ app.post('/api/v1/vtu/purchase', async (req, res) => {
             return res.status(404).json({ status: 'error', message: 'Merchant wallet not found.' });
         }
 
-        const currentBalance = Number(found.account.balance || 0);
+        merchantAccounts = loadAccounts();
+        const activeAccount = merchantAccounts[found.key] || found.account;
+        const currentBalance = Number(activeAccount.balance || 0);
         if (currentBalance < chargeAmount) {
             return res.status(400).json({
                 status: 'error',
@@ -1932,22 +1991,22 @@ app.post('/api/v1/vtu/purchase', async (req, res) => {
             }
         }
 
-        found.account.balance = Math.round((currentBalance - chargeAmount) * 100) / 100;
-        appendMerchantTransaction(found.account, {
+        activeAccount.balance = Math.round((currentBalance - chargeAmount) * 100) / 100;
+        appendMerchantTransaction(activeAccount, {
             type: 'DEBIT',
             service: isData ? `DATA_${net}` : `AIRTIME_${net}`,
             target: cleanTarget,
             planCode: isData ? planCode : null,
             amount: chargeAmount,
-            newBalance: found.account.balance,
+            newBalance: activeAccount.balance,
             reference: txRef,
             status: 'SUCCESS'
         });
-        merchantAccounts[found.key] = found.account;
+        merchantAccounts[found.key] = activeAccount;
         saveAccounts(merchantAccounts);
         recordAuditTransaction(txRef, {
             type: isData ? 'DATA_BUNDLE' : 'AIRTIME_TOPUP',
-            merchantPhone: found.account.phone || found.key,
+            merchantPhone: activeAccount.phone || found.key,
             target: cleanTarget,
             amount: chargeAmount,
             status: 'SUCCESS'
@@ -1957,7 +2016,7 @@ app.post('/api/v1/vtu/purchase', async (req, res) => {
             status: 'success',
             success: true,
             orderRef: txRef,
-            newBalance: found.account.balance,
+            newBalance: activeAccount.balance,
             providerResponse: ckResponseData
         });
     } catch (err) {
@@ -2123,7 +2182,9 @@ app.post('/api/v1/bills/purchase', async (req, res) => {
             return res.status(404).json({ status: 'error', message: 'Merchant wallet not found.' });
         }
 
-        const currentBalance = Number(found.account.balance || 0);
+        merchantAccounts = loadAccounts();
+        const activeAccount = merchantAccounts[found.key] || found.account;
+        const currentBalance = Number(activeAccount.balance || 0);
         if (currentBalance < chargeAmount) {
             return res.status(400).json({
                 status: 'error',
@@ -2184,22 +2245,22 @@ app.post('/api/v1/bills/purchase', async (req, res) => {
             tokenOrRef = ckResponseData?.token || ckResponseData?.Token || ckResponseData?.orderid || txRef;
         }
 
-        found.account.balance = Math.round((currentBalance - chargeAmount) * 100) / 100;
-        appendMerchantTransaction(found.account, {
+        activeAccount.balance = Math.round((currentBalance - chargeAmount) * 100) / 100;
+        appendMerchantTransaction(activeAccount, {
             type: 'DEBIT',
             service: `${cat}_${providerCode.toUpperCase()}`,
             target: customerId,
             amount: chargeAmount,
-            newBalance: found.account.balance,
+            newBalance: activeAccount.balance,
             token: tokenOrRef,
             reference: txRef,
             status: 'SUCCESS'
         });
-        merchantAccounts[found.key] = found.account;
+        merchantAccounts[found.key] = activeAccount;
         saveAccounts(merchantAccounts);
         recordAuditTransaction(txRef, {
             type: `BILL_${cat}`,
-            merchantPhone: found.account.phone || found.key,
+            merchantPhone: activeAccount.phone || found.key,
             target: customerId,
             amount: chargeAmount,
             token: tokenOrRef,
@@ -2211,7 +2272,7 @@ app.post('/api/v1/bills/purchase', async (req, res) => {
             success: true,
             orderRef: txRef,
             token: tokenOrRef,
-            newBalance: found.account.balance,
+            newBalance: activeAccount.balance,
             providerResponse: ckResponseData
         });
     } catch (err) {
