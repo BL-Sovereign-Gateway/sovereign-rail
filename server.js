@@ -623,7 +623,12 @@ function resolveMerchantForDebit(rawMerchantPhone) {
         };
     }
 
-    return { key: null, account: null, cleanPhone };
+    const seeded = getOrCreateMasterAccount(cleanPhone || '5Y3SRS5M', MASTER_SQUAD_NUBAN);
+    return {
+        key: seeded.key,
+        account: seeded.account,
+        cleanPhone: cleanPhone || normalizePhoneNumber(seeded.account?.phone || seeded.key)
+    };
 }
 
 function normalizeLedgerEntries(body = {}) {
