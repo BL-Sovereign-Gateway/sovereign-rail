@@ -475,6 +475,32 @@ function resolveMerchantForDebit(rawMerchantPhone) {
     return { key: null, account: null, cleanPhone };
 }
 
+function normalizeLedgerEntries(body = {}) {
+    if (Array.isArray(body.transactions)) {
+        return body.transactions;
+    }
+    if (Array.isArray(body.entries)) {
+        return body.entries;
+    }
+    if (body.transaction && typeof body.transaction === 'object') {
+        return [body.transaction];
+    }
+    if (body.transaction_reference || body.reference || body.settled_amount || body.settledAmount || body.amount) {
+        return [body];
+    }
+    return [];
+}
+
+function parseMoneyNumber(rawVal) {
+    if (typeof rawVal === 'number') {
+        return Number.isFinite(rawVal) ? rawVal : NaN;
+    }
+    const cleaned = String(rawVal ?? '').replace(/[^\d.-]/g, '').trim();
+    if (!cleaned) return NaN;
+    const parsed = parseFloat(cleaned);
+    return Number.isFinite(parsed) ? parsed : NaN;
+}
+
 function appendMerchantTransaction(account, txItem) {
     if (!account) return;
     if (!Array.isArray(account.transactions)) {
@@ -1444,70 +1470,158 @@ app.post('/api/v1/webhooks/squad', handleSquadWebhook);
 app.post('/api/v1/ledger/reconcile-squad', (req, res) => {
     try {
         const body = req.body || {};
-        const entries = Array.isArray(body.transactions) ? body.transactions : [body];
-        const targetPhone = normalizePhoneNumber(body.phone || body.merchantPhone || '');
-        const found = resolveMerchantForDebit(targetPhone);
+        const entries = normalizeLedgerEntries(body);
+        const targetPhone = normalizePhoneNumber(
+            body.phone ||
+            body.merchantPhone ||
+            body.mobile_num ||
+            body.customer_phone ||
+            entries[0]?.phone ||
+            entries[0]?.merchantPhone ||
+            ''
+        );
 
+        const found = resolveMerchantForDebit(targetPhone);
         if (!found.account || !found.key) {
-            return res.status(404).json({ status: 'error', message: 'Merchant wallet not found.' });
+            return res.status(404).json({
+                status: 'error',
+                message: 'Merchant wallet not found.'
+            });
+        }
+
+        if (entries.length === 0) {
+            return res.status(400).json({
+                status: 'error',
+                message: 'No valid settlement transactions provided to reconcile.'
+            });
         }
 
         processedTxns = loadProcessedTxns();
         merchantAccounts = loadAccounts();
+
+        const currentAccount = merchantAccounts[found.key] || found.account;
+        const resolvedMerchantPhone = normalizePhoneNumber(currentAccount.phone || found.key);
+
         let creditedTotal = 0;
         let creditedCount = 0;
+        let skippedDuplicates = 0;
+        const reconciledRefs = [];
 
-        for (const item of entries) {
-            const ref = String(item?.transaction_reference || item?.reference || '').trim();
-            const settled = parseFloat(String(item?.settled_amount ?? item?.settledAmount ?? item?.amount ?? '').replace(/[^\d.]/g, ''));
-            const principal = parseFloat(String(item?.principal_amount ?? item?.principalAmount ?? settled ?? '').replace(/[^\d.]/g, ''));
-            const fee = parseFloat(String(item?.fee_charged ?? item?.feeCharged ?? 0).replace(/[^\d.]/g, '')) || 0;
+        for (let i = 0; i < entries.length; i += 1) {
+            const item = entries[i] || {};
+            const ref = String(
+                item.transaction_reference ||
+                item.reference ||
+                item.txRef ||
+                item.orderRef ||
+                ''
+            ).trim();
 
-            if (!ref || isNaN(settled) || settled <= 0) continue;
-            if (processedTxns[ref]?.credited) continue;
+            const rawSettled = parseMoneyNumber(
+                item.settled_amount ?? item.settledAmount ?? item.amount
+            );
+            const rawPrincipal = parseMoneyNumber(
+                item.principal_amount ?? item.principalAmount ?? rawSettled
+            );
+            const rawFee = parseMoneyNumber(
+                item.fee_charged ?? item.feeCharged ?? item.fee ?? 0
+            );
 
-            found.account.balance = Math.round((Number(found.account.balance || 0) + settled) * 100) / 100;
-            appendMerchantTransaction(found.account, {
+            const settled = !Number.isNaN(rawSettled) && rawSettled > 0
+                ? Math.round(rawSettled * 100) / 100
+                : (!Number.isNaN(rawPrincipal) && rawPrincipal > 0
+                    ? Math.round(rawPrincipal * 100) / 100
+                    : NaN);
+
+            const principal = !Number.isNaN(rawPrincipal) && rawPrincipal > 0
+                ? Math.round(rawPrincipal * 100) / 100
+                : settled;
+
+            const fee = !Number.isNaN(rawFee) && rawFee >= 0
+                ? Math.round(rawFee * 100) / 100
+                : 0;
+
+            if (!ref || Number.isNaN(settled) || settled <= 0) {
+                continue;
+            }
+
+            if (processedTxns[ref]?.credited) {
+                skippedDuplicates += 1;
+                continue;
+            }
+
+            const senderName = String(
+                item.sender_name ||
+                item.senderName ||
+                body.sender_name ||
+                MASTER_SQUAD_ACCOUNT_NAME ||
+                'ALL TIME BUSINESS LTD'
+            ).trim();
+
+            const virtualNuban = String(
+                item.virtual_account_number ||
+                item.virtualNuban ||
+                currentAccount.virtualNuban ||
+                MASTER_SQUAD_NUBAN
+            ).trim();
+
+            currentAccount.balance = Math.round((Number(currentAccount.balance || 0) + settled) * 100) / 100;
+
+            appendMerchantTransaction(currentAccount, {
                 type: 'CREDIT',
                 service: 'SQUAD_SETTLEMENT_SYNC',
+                channel: 'SQUAD_VA',
                 amount: settled,
-                principalAmount: !isNaN(principal) && principal > 0 ? principal : settled,
+                principalAmount: principal,
                 feeCharged: fee,
-                senderName: item?.sender_name || 'Tope Anthony Ogegbo',
-                virtualNuban: item?.virtual_account_number || found.account.virtualNuban || MASTER_SQUAD_NUBAN,
-                newBalance: found.account.balance,
+                senderName,
+                virtualNuban,
+                newBalance: currentAccount.balance,
                 reference: ref,
                 status: 'SUCCESS'
             });
 
             recordAuditTransaction(ref, {
                 event: 'virtual_account.credit',
+                type: 'SQUAD_SETTLEMENT_SYNC',
+                channel: 'SQUAD_VA',
+                service: 'SQUAD_SETTLEMENT_SYNC',
+                merchantPhone: resolvedMerchantPhone,
                 amount: settled,
-                principalAmount: !isNaN(principal) && principal > 0 ? principal : settled,
+                settledAmount: settled,
+                principalAmount: principal,
                 feeCharged: fee,
-                virtualNuban: item?.virtual_account_number || found.account.virtualNuban || MASTER_SQUAD_NUBAN,
-                senderName: item?.sender_name || 'Tope Anthony Ogegbo',
+                virtualNuban,
+                senderName,
                 credited: true,
-                creditedMerchant: found.account.phone || found.key,
+                creditedMerchant: resolvedMerchantPhone,
                 status: 'PAID'
             });
 
+            processedTxns = loadProcessedTxns();
             creditedTotal = Math.round((creditedTotal + settled) * 100) / 100;
             creditedCount += 1;
+            reconciledRefs.push(ref);
         }
 
-        merchantAccounts[found.key] = found.account;
+        merchantAccounts[found.key] = currentAccount;
         saveAccounts(merchantAccounts);
 
         return res.status(200).json({
             status: 'success',
+            merchantPhone: resolvedMerchantPhone,
             creditedCount,
+            skippedDuplicates,
             creditedTotal,
-            balance: found.account.balance
+            reconciledRefs,
+            balance: currentAccount.balance
         });
     } catch (err) {
         console.error('❌ Squad Ledger Reconcile Error:', err.message);
-        return res.status(500).json({ status: 'error', message: 'Unable to reconcile Squad settlements.' });
+        return res.status(500).json({
+            status: 'error',
+            message: 'Unable to reconcile Squad settlements.'
+        });
     }
 });
 
