@@ -303,6 +303,35 @@ function normalizeEpinPackageCode(rawPkg, board = 'JAMB') {
     return 'utme-no-mock';
 }
 
+function normalizeBoardName(rawBoard, fallbackServiceType = '') {
+    const src = String(rawBoard || fallbackServiceType || 'JAMB').trim().toUpperCase();
+    if (src.includes('WAEC')) return 'WAEC';
+    if (src.includes('NECO')) return 'NECO';
+    if (src.includes('JAMB') || src.includes('UTME')) return 'JAMB';
+    return src || 'JAMB';
+}
+
+function parseTargetInput(rawTarget) {
+    const text = String(rawTarget || '').trim();
+    if (text.includes('|')) {
+        const [left, right] = text.split('|').map((s) => s.trim());
+        const digitsLeft = left.replace(/\D/g, '');
+        const digitsRight = right.replace(/\D/g, '');
+        if (/^\d{10}$/.test(digitsLeft)) {
+            return { profileCode: digitsLeft, phone: normalizePhoneNumber(right || left) };
+        }
+        if (/^\d{10}$/.test(digitsRight)) {
+            return { profileCode: digitsRight, phone: normalizePhoneNumber(left || right) };
+        }
+        return { profileCode: digitsLeft, phone: normalizePhoneNumber(right || left) };
+    }
+    const digitsOnly = text.replace(/\D/g, '');
+    return {
+        profileCode: /^\d{10}$/.test(digitsOnly) ? digitsOnly : '',
+        phone: normalizePhoneNumber(text)
+    };
+}
+
 function isClubKonnectFailureResponse(ckResp) {
     if (!ckResp) return false;
     const text = typeof ckResp === 'string'
@@ -575,7 +604,7 @@ async function generateSquadVirtualAccount(merchantData) {
 }
 
 // =========================================================================
-// 🔌 CLUBKONNECT CATALOG & TOKEN HELPERS
+// 🔌 CLUBKONNECT CATALOG, TOKEN & ONE-FIT-FOR-ALL EPIN FULFILLMENT
 // =========================================================================
 
 const FALLBACK_CABLE_BOUQUETS = {
@@ -678,6 +707,177 @@ function extractEpinToken(ckResp) {
         ckResp.requestid ||
         null
     );
+}
+
+async function fulfillEpinOrder({
+    merchantPhone,
+    board = 'JAMB',
+    pkg = 'utme-no-mock',
+    packageCode = '',
+    profileCode = '',
+    profileId = '',
+    recipientPhone,
+    candidatePhone = '',
+    email = '',
+    amount,
+    txRef,
+    reference = '',
+    debitWallet = false
+}) {
+    const resolvedRef = String(txRef || reference || `BLSG-EDU-${Date.now()}`).trim();
+    const cleanRecipientPhone = normalizePhoneNumber(
+        recipientPhone || candidatePhone || merchantPhone
+    );
+    const chargeAmount = parseFloat(String(amount || '').replace(/[^\d.]/g, ''));
+
+    const upperBoard = normalizeBoardName(board);
+    const normalizedPkg = normalizeEpinPackageCode(
+        pkg || packageCode || upperBoard.toLowerCase(),
+        upperBoard
+    );
+    const cleanProfileCode = String(profileCode || profileId || '').replace(/\D/g, '').trim();
+    const cleanEmail = String(email || '').trim();
+
+    if (!cleanRecipientPhone || isNaN(chargeAmount) || chargeAmount <= 0) {
+        return {
+            ok: false,
+            status: 400,
+            message: 'Recipient phone and positive amount are required.'
+        };
+    }
+
+    if (upperBoard === 'JAMB' && cleanProfileCode && !/^\d{10}$/.test(cleanProfileCode)) {
+        return {
+            ok: false,
+            status: 400,
+            message: 'JAMB Profile Code must be a valid 10-digit code.'
+        };
+    }
+
+    const found = resolveMerchantForDebit(merchantPhone);
+    if (!found.account || !found.key) {
+        return {
+            ok: false,
+            status: 404,
+            message: 'Merchant wallet not found.'
+        };
+    }
+
+    let currentBalance = Number(found.account.balance || 0);
+    if (debitWallet && currentBalance < chargeAmount) {
+        return {
+            ok: false,
+            status: 400,
+            message: `Insufficient gateway wallet balance (Available: ₦${currentBalance.toFixed(2)}, Required: ₦${chargeAmount.toFixed(2)}).`
+        };
+    }
+
+    let epinValue = null;
+    let providerResponse = null;
+
+    try {
+        if (hasLiveClubKonnectCredentials()) {
+            const endpoint = upperBoard === 'JAMB' ? 'APIJAMBV1.asp' : 'APIEPINV1.asp';
+            const params = new URLSearchParams({
+                UserID: CLUBKONNECT_USER_ID,
+                APIKey: CLUBKONNECT_API_KEY,
+                ExamType: normalizedPkg,
+                ...(upperBoard === 'JAMB' && cleanProfileCode ? { ProfileID: cleanProfileCode } : {}),
+                PhoneNo: cleanRecipientPhone,
+                RequestID: resolvedRef
+            });
+
+            const ckResp = await axios.get(
+                `https://www.nellobytesystems.com/${endpoint}?${params.toString()}`,
+                { timeout: 20000 }
+            );
+            providerResponse = ckResp.data;
+            console.log(`🎓 ClubKonnect [${endpoint}] response [${resolvedRef}]:`, JSON.stringify(providerResponse));
+
+            if (isClubKonnectFailureResponse(providerResponse)) {
+                return {
+                    ok: false,
+                    status: 502,
+                    message: 'ClubKonnect rejected the e-PIN request.',
+                    providerResponse
+                };
+            }
+
+            epinValue = extractEpinToken(providerResponse);
+        } else {
+            epinValue = `SOV-${Math.floor(100000000000 + Math.random() * 900000000000)}`;
+        }
+    } catch (apiErr) {
+        console.error(`❌ ClubKonnect e-PIN Dispatch Error [${resolvedRef}]:`, apiErr.message);
+        return {
+            ok: false,
+            status: 502,
+            message: 'Unable to reach ClubKonnect e-PIN service right now.'
+        };
+    }
+
+    if (debitWallet) {
+        currentBalance = Math.round((currentBalance - chargeAmount) * 100) / 100;
+        found.account.balance = currentBalance;
+    }
+
+    const txStatus = epinValue ? 'SUCCESS' : 'PROCESSING';
+    const ledgerPin = epinValue || 'PENDING_PROVIDER_PIN';
+
+    appendMerchantTransaction(found.account, {
+        type: debitWallet ? 'DEBIT' : 'CREDIT_VEND',
+        service: `EPIN_${upperBoard}_${normalizedPkg.toUpperCase()}`,
+        target: cleanRecipientPhone,
+        profileCode: cleanProfileCode || null,
+        amount: chargeAmount,
+        newBalance: found.account.balance,
+        epin: ledgerPin,
+        reference: resolvedRef,
+        status: txStatus
+    });
+
+    merchantAccounts[found.key] = found.account;
+    saveAccounts(merchantAccounts);
+
+    recordAuditTransaction(resolvedRef, {
+        type: 'EDUCATION_EPIN',
+        merchantPhone: found.account.phone || found.key,
+        board: upperBoard,
+        packageCode: normalizedPkg,
+        profileCode: cleanProfileCode || null,
+        recipientPhone: cleanRecipientPhone,
+        amount: chargeAmount,
+        epin: epinValue || null,
+        providerResponse,
+        status: txStatus
+    });
+
+    if (epinValue) {
+        await dispatchTermiiSms(
+            cleanRecipientPhone,
+            `@BL SOVEREIGN GATEWAY: Your ${upperBoard} e-PIN is ${epinValue}. Ref: ${resolvedRef}`
+        );
+
+        if (cleanEmail) {
+            await dispatchEmail(
+                cleanEmail,
+                `Your ${upperBoard} e-PIN Receipt — @BL SOVEREIGN GATEWAY`,
+                `<p><strong>Service:</strong> ${upperBoard} (${normalizedPkg})</p>
+                 ${cleanProfileCode ? `<p><strong>Profile Code:</strong> ${cleanProfileCode}</p>` : ''}
+                 <p><strong>e-PIN:</strong> <strong>${epinValue}</strong></p>
+                 <p><strong>Phone:</strong> ${cleanRecipientPhone} | <strong>Ref:</strong> ${resolvedRef}</p>`
+            );
+        }
+    }
+
+    return {
+        ok: true,
+        status: 200,
+        orderRef: resolvedRef,
+        epin: epinValue,
+        newBalance: found.account.balance,
+        providerResponse
+    };
 }
 
 // =========================================================================
@@ -908,7 +1108,7 @@ app.post('/api/v1/wallet/credit', (req, res) => {
 });
 
 // =========================================================================
-// ⏱️ DYNAMIC 15-MIN NUBAN CHECKOUT, SQUAD WEBHOOKS & RECONCILIATION
+// ⏱️ DYNAMIC 15-MIN NUBAN CHECKOUT, SQUAD WEBHOOKS & AUTO-EPIN RELEASE
 // =========================================================================
 
 app.post('/api/v1/checkout/dynamic-account', async (req, res) => {
@@ -924,6 +1124,15 @@ app.post('/api/v1/checkout/dynamic-account', async (req, res) => {
         const expectedAmount = calculateTotalPayableAmount(principalAmount, channel);
         const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
+        const serviceType = String(body.serviceType || 'GATEWAY_CHECKOUT').trim();
+        const board = normalizeBoardName(body.board || body.examType, serviceType);
+        const packageCode = normalizeEpinPackageCode(
+            body.packageCode || body.package || body.planCode,
+            board
+        );
+        const parsedTarget = parseTargetInput(body.targetInput || '');
+        const profileCode = String(body.profileCode || body.profileId || parsedTarget.profileCode || '').replace(/\D/g, '').trim();
+
         let virtualNuban = MASTER_SQUAD_NUBAN;
         let virtualBank = MASTER_SQUAD_BANK;
         let accountName = MASTER_SQUAD_ACCOUNT_NAME;
@@ -933,8 +1142,8 @@ app.post('/api/v1/checkout/dynamic-account', async (req, res) => {
                 `${SQUAD_BASE_URL}/virtual-account/business`,
                 {
                     customer_identifier: orderRef,
-                    business_name: `BLSG ${String(body.serviceType || 'SERVICE').toUpperCase()}`,
-                    mobile_num: normalizePhoneNumber(body.targetInput).slice(0, 11) || '08022552528',
+                    business_name: `BLSG ${serviceType.toUpperCase()}`,
+                    mobile_num: parsedTarget.phone || '08022552528',
                     email: body.email || 'checkout@alltimebusiness.com.ng',
                     bvn: process.env.MERCHANT_BVN || '22169799230',
                     beneficiary_account: MASTER_SQUAD_NUBAN
@@ -960,10 +1169,14 @@ app.post('/api/v1/checkout/dynamic-account', async (req, res) => {
         pendingOrders = loadPendingOrders();
         pendingOrders[orderRef] = {
             orderRef,
-            serviceType: body.serviceType || 'GATEWAY_CHECKOUT',
+            serviceType,
+            board,
+            packageCode,
+            profileCode,
+            merchantPhone: normalizePhoneNumber(body.merchantPhone || ''),
             networkCode: body.networkCode || '',
             planCode: body.planCode || '',
-            targetInput: body.targetInput || '',
+            targetInput: body.targetInput || parsedTarget.phone || '',
             email: body.email || '',
             principalAmount,
             expectedAmount,
@@ -972,6 +1185,8 @@ app.post('/api/v1/checkout/dynamic-account', async (req, res) => {
             accountName,
             expiresAt,
             status: 'PENDING',
+            epinFulfilled: false,
+            epin: null,
             createdAt: new Date().toISOString()
         };
         savePendingOrders(pendingOrders);
@@ -981,8 +1196,11 @@ app.post('/api/v1/checkout/dynamic-account', async (req, res) => {
             orderRef,
             checkout: {
                 orderRef,
-                serviceType: body.serviceType || 'GATEWAY_CHECKOUT',
-                targetInput: body.targetInput || '',
+                serviceType,
+                board,
+                packageCode,
+                profileCode: profileCode || null,
+                targetInput: body.targetInput || parsedTarget.phone || '',
                 principalAmount,
                 expectedAmount,
                 virtualNuban,
@@ -995,6 +1213,29 @@ app.post('/api/v1/checkout/dynamic-account', async (req, res) => {
         console.error('❌ Dynamic Checkout Error:', err.message);
         return res.status(500).json({ status: 'error', message: 'Unable to initialize 15-minute checkout account.' });
     }
+});
+
+app.get('/api/v1/checkout/status/:orderRef', (req, res) => {
+    const orderRef = String(req.params.orderRef || '').trim();
+    pendingOrders = loadPendingOrders();
+    processedTxns = loadProcessedTxns();
+
+    const order = pendingOrders[orderRef] || null;
+    const audit = processedTxns[orderRef] || null;
+
+    if (!order && !audit) {
+        return res.status(404).json({ status: 'error', message: 'Order reference not found.' });
+    }
+
+    return res.status(200).json({
+        status: 'success',
+        orderRef,
+        orderStatus: order?.status || audit?.status || 'PENDING',
+        epinFulfilled: Boolean(order?.epinFulfilled || audit?.epin),
+        epin: order?.epin || audit?.epin || null,
+        expectedAmount: order?.expectedAmount ?? audit?.amount ?? null,
+        order
+    });
 });
 
 async function handleSquadWebhook(req, res) {
@@ -1041,13 +1282,23 @@ async function handleSquadWebhook(req, res) {
     pendingOrders = loadPendingOrders();
     processedTxns = loadProcessedTxns();
 
-    if (ref && pendingOrders[ref] && pendingOrders[ref].status === 'PENDING' && !isDebit) {
-        pendingOrders[ref].status = 'PAID';
-        pendingOrders[ref].paidAt = new Date().toISOString();
+    let matchedOrderKey = ref && pendingOrders[ref] ? ref : null;
+    if (!matchedOrderKey && !isDebit && paidAmount > 0) {
+        matchedOrderKey = Object.keys(pendingOrders).find((k) => {
+            const ord = pendingOrders[k];
+            return ord &&
+                ord.status === 'PENDING' &&
+                Number(ord.expectedAmount) === Math.round(paidAmount);
+        }) || null;
+    }
+
+    if (matchedOrderKey && pendingOrders[matchedOrderKey] && !isDebit) {
+        pendingOrders[matchedOrderKey].status = 'PAID';
+        pendingOrders[matchedOrderKey].paidAt = new Date().toISOString();
         savePendingOrders(pendingOrders);
     }
 
-    const txnKey = ref || `SQD-${Date.now()}`;
+    const txnKey = matchedOrderKey || ref || `SQD-${Date.now()}`;
     if (paidAmount > 0 && !isDebit && !processedTxns[txnKey]?.credited) {
         const found = findMerchantAccountByIdentifier({
             phone: data.customer_phone || data.mobile_num || data.phone,
@@ -1113,6 +1364,31 @@ async function handleSquadWebhook(req, res) {
             creditedMerchant: targetAccount?.phone || null,
             status: 'PAID'
         });
+
+        const ord = matchedOrderKey ? pendingOrders[matchedOrderKey] : null;
+        const isEpinOrder = ord && /^epin/i.test(String(ord.serviceType || ''));
+        if (isEpinOrder && !ord.epinFulfilled) {
+            const parsed = parseTargetInput(ord.targetInput);
+            const vendResult = await fulfillEpinOrder({
+                merchantPhone: ord.merchantPhone || targetAccount?.phone || targetKey,
+                board: ord.board,
+                pkg: ord.packageCode,
+                profileCode: ord.profileCode || parsed.profileCode,
+                recipientPhone: parsed.phone,
+                email: ord.email || data.email || data.customer_email || '',
+                amount: ord.principalAmount || paidAmount,
+                txRef: matchedOrderKey,
+                debitWallet: false
+            });
+
+            pendingOrders = loadPendingOrders();
+            if (pendingOrders[matchedOrderKey]) {
+                pendingOrders[matchedOrderKey].epinFulfilled = vendResult.ok;
+                pendingOrders[matchedOrderKey].epin = vendResult.epin || null;
+                pendingOrders[matchedOrderKey].vendError = vendResult.ok ? null : vendResult.message;
+                savePendingOrders(pendingOrders);
+            }
+        }
     }
 
     return res.status(200).json({ status: 'received' });
@@ -1238,7 +1514,7 @@ app.get('/api/v1/epin/price', async (req, res) => {
         const boardOverride = boardAliases[rawBoard];
         const examType = boardOverride
             ? boardOverride.board
-            : (rawBoard.startsWith('JAMB') ? 'JAMB' : rawBoard.startsWith('WAEC') ? 'WAEC' : rawBoard.startsWith('NECO') ? 'NECO' : rawBoard);
+            : normalizeBoardName(rawBoard);
 
         const normalizedCode = normalizeEpinPackageCode(
             rawPkg || (boardOverride ? boardOverride.pkg : rawBoard.toLowerCase()),
@@ -1405,95 +1681,37 @@ app.post('/api/v1/education/purchase', async (req, res) => {
         const cleanRecipientPhone = normalizePhoneNumber(body.phone || body.candidatePhone || rawMerchantPhone);
         const chargeAmount = parseFloat(String(body.amount || '').replace(/[^\d.]/g, ''));
         const txRef = body.reference || `BLSG-EDU-${Date.now()}`;
-        const upperBoard = String(body.board || body.examType || 'JAMB').toUpperCase();
+        const upperBoard = normalizeBoardName(body.board || body.examType);
         const pkg = normalizeEpinPackageCode(body.package || body.packageCode || 'utme-no-mock', upperBoard);
         const profileCode = String(body.profileCode || body.profileId || '').trim();
         const email = String(body.email || '').trim();
 
-        if (!cleanRecipientPhone || isNaN(chargeAmount) || chargeAmount <= 0) {
-            return res.status(400).json({ status: 'error', message: 'Recipient phone and positive amount are required.' });
-        }
-
-        const found = resolveMerchantForDebit(rawMerchantPhone);
-        if (!found.account || !found.key) {
-            return res.status(404).json({ status: 'error', message: 'Merchant wallet not found.' });
-        }
-
-        const currentBalance = Number(found.account.balance || 0);
-        if (currentBalance < chargeAmount) {
-            return res.status(400).json({
-                status: 'error',
-                message: `Insufficient gateway wallet balance (Available: ₦${currentBalance.toFixed(2)}, Required: ₦${chargeAmount.toFixed(2)}).`
-            });
-        }
-
-        let epinValue = null;
-        if (hasLiveClubKonnectCredentials()) {
-            const endpoint = upperBoard === 'JAMB' ? 'APIJAMBV1.asp' : 'APIEPINV1.asp';
-            const params = new URLSearchParams({
-                UserID: CLUBKONNECT_USER_ID,
-                APIKey: CLUBKONNECT_API_KEY,
-                ...(upperBoard === 'JAMB'
-                    ? { ExamType: pkg, ProfileID: profileCode, PhoneNo: cleanRecipientPhone, RequestID: txRef }
-                    : { ExamType: pkg, PhoneNo: cleanRecipientPhone, RequestID: txRef })
-            });
-            const ckResp = await axios.get(`https://www.nellobytesystems.com/${endpoint}?${params.toString()}`, { timeout: 20000 });
-            if (isClubKonnectFailureResponse(ckResp.data)) {
-                return res.status(502).json({
-                    status: 'error',
-                    message: 'ClubKonnect rejected the e-PIN request.',
-                    providerResponse: ckResp.data
-                });
-            }
-            epinValue = extractEpinToken(ckResp.data) || `PIN-${Date.now().toString().slice(-10)}`;
-        } else {
-            epinValue = `SOV-${Math.floor(100000000000 + Math.random() * 900000000000)}`;
-        }
-
-        found.account.balance = Math.round((currentBalance - chargeAmount) * 100) / 100;
-        appendMerchantTransaction(found.account, {
-            type: 'DEBIT',
-            service: `EPIN_${upperBoard}_${pkg.toUpperCase()}`,
-            target: cleanRecipientPhone,
-            profileCode: profileCode || null,
-            amount: chargeAmount,
-            newBalance: found.account.balance,
-            epin: epinValue,
-            reference: txRef,
-            status: 'SUCCESS'
-        });
-        merchantAccounts[found.key] = found.account;
-        saveAccounts(merchantAccounts);
-        recordAuditTransaction(txRef, {
-            type: 'EDUCATION_EPIN',
-            merchantPhone: found.account.phone || found.key,
+        const result = await fulfillEpinOrder({
+            merchantPhone: rawMerchantPhone,
             board: upperBoard,
+            pkg,
+            profileCode,
+            recipientPhone: cleanRecipientPhone,
+            email,
             amount: chargeAmount,
-            epin: epinValue,
-            status: 'SUCCESS'
+            txRef,
+            debitWallet: true
         });
 
-        await dispatchTermiiSms(
-            cleanRecipientPhone,
-            `@BL SOVEREIGN GATEWAY: Your ${upperBoard} e-PIN is ${epinValue}. Ref: ${txRef}`
-        );
-
-        if (email) {
-            await dispatchEmail(
-                email,
-                `Your ${upperBoard} e-PIN Receipt — @BL SOVEREIGN GATEWAY`,
-                `<p><strong>Service:</strong> ${upperBoard} (${pkg})</p>
-                 <p><strong>e-PIN:</strong> <strong>${epinValue}</strong></p>
-                 <p><strong>Phone:</strong> ${cleanRecipientPhone} | <strong>Ref:</strong> ${txRef}</p>`
-            );
+        if (!result.ok) {
+            return res.status(result.status || 502).json({
+                status: 'error',
+                message: result.message,
+                ...(result.providerResponse ? { providerResponse: result.providerResponse } : {})
+            });
         }
 
         return res.status(200).json({
             status: 'success',
             success: true,
-            orderRef: txRef,
-            epin: epinValue,
-            newBalance: found.account.balance
+            orderRef: result.orderRef,
+            epin: result.epin,
+            newBalance: result.newBalance
         });
     } catch (err) {
         console.error('❌ Education Purchase Error:', err.message);
