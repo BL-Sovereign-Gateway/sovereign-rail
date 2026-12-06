@@ -60,6 +60,10 @@ const ACCESS_BANK_DESTINATION_ACCOUNT = (process.env.ACCESS_BANK_ACCOUNT || '012
 
 const CLUBKONNECT_USER_ID = (process.env.CLUBKONNECT_USERID || process.env.CLUBKONNECT_USER_ID || '').trim();
 const CLUBKONNECT_API_KEY = (process.env.CLUBKONNECT_API_KEY || '').trim();
+const CLUBKONNECT_REST_BASE_URL = (
+    process.env.CLUBKONNECT_REST_BASE_URL || 'https://api.nellobytesystems.com/v1'
+).trim().replace(/\/+$/, '');
+const CLUBKONNECT_REST_BEARER = (process.env.CLUBKONNECT_REST_BEARER || '').trim();
 
 const MASTER_SQUAD_NUBAN = (process.env.MASTER_SQUAD_NUBAN || '5000759098').trim();
 const MASTER_SQUAD_BANK = (process.env.MASTER_SQUAD_BANK || 'GTCO (Guaranty Trust Bank)').trim();
@@ -411,6 +415,73 @@ function hasLiveClubKonnectCredentials() {
         !String(CLUBKONNECT_USER_ID).includes('10001234') &&
         !String(CLUBKONNECT_API_KEY).includes('secret_key_12345')
     );
+}
+
+async function handshakeClubKonnect() {
+    const restConfigured = Boolean(CLUBKONNECT_REST_BEARER);
+    const legacyConfigured = hasLiveClubKonnectCredentials();
+
+    if (restConfigured) {
+        try {
+            const resp = await axios.get(`${CLUBKONNECT_REST_BASE_URL}/wallet`, {
+                headers: {
+                    Authorization: `Bearer ${CLUBKONNECT_REST_BEARER}`,
+                    Accept: 'application/json'
+                },
+                timeout: 12000
+            });
+            const data = resp.data || {};
+            if (data.status === 'WALLET_SUCCESS' || data.balance !== undefined) {
+                return {
+                    ok: true,
+                    mode: 'rest_v1',
+                    userId: CLUBKONNECT_USER_ID,
+                    wallet: data
+                };
+            }
+            return {
+                ok: false,
+                mode: 'rest_v1',
+                userId: CLUBKONNECT_USER_ID,
+                message: data.message || 'Unexpected REST v1 wallet payload.',
+                raw: data
+            };
+        } catch (err) {
+            return {
+                ok: false,
+                mode: 'rest_v1',
+                userId: CLUBKONNECT_USER_ID,
+                message: err.response?.data?.message || err.message
+            };
+        }
+    }
+
+    if (legacyConfigured) {
+        try {
+            const url = `https://www.nellobytesystems.com/APICableTVPackagesV2.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}`;
+            const resp = await axios.get(url, { timeout: 10000 });
+            return {
+                ok: Boolean(resp.data),
+                mode: 'legacy_v1_catalog_ping',
+                userId: CLUBKONNECT_USER_ID,
+                catalogReachable: Boolean(resp.data)
+            };
+        } catch (err) {
+            return {
+                ok: false,
+                mode: 'legacy_v1_catalog_ping',
+                userId: CLUBKONNECT_USER_ID,
+                message: err.response?.data?.message || err.message
+            };
+        }
+    }
+
+    return {
+        ok: false,
+        mode: 'unconfigured',
+        userId: CLUBKONNECT_USER_ID,
+        message: 'Set CLUBKONNECT_REST_BEARER (REST v1) or CLUBKONNECT_API_KEY (V1 endpoints).'
+    };
 }
 
 function stripPriceTagLabel(label) {
@@ -2322,8 +2393,16 @@ app.post('/api/v1/bills/purchase', async (req, res) => {
 });
 
 // =========================================================================
-// 📡 BROADCAST, AUDIT & DEBUG LEDGER HELPER ROUTES
+// 📡 BROADCAST, AUDIT, HANDSHAKE & DEBUG LEDGER HELPER ROUTES
 // =========================================================================
+
+app.get('/api/v1/clubkonnect/handshake', async (req, res) => {
+    const result = await handshakeClubKonnect();
+    return res.status(result.ok ? 200 : 502).json({
+        status: result.ok ? 'success' : 'error',
+        ...result
+    });
+});
 
 app.get('/api/v1/broadcasts', (req, res) => {
     broadcastPosts = loadBroadcasts();
@@ -2389,4 +2468,7 @@ app.listen(PORT, () => {
     console.log(`🏛️ @BL SOVEREIGN GATEWAY SERVER RUNNING ON PORT ${PORT}`);
     console.log(`🔗 Squad Base URL: ${SQUAD_BASE_URL} | Prefix: ${SQUAD_VA_PREFIX}`);
     console.log(`🏦 Master Decal NUBAN: ${MASTER_SQUAD_NUBAN} (${MASTER_SQUAD_BANK})`);
+    handshakeClubKonnect().then((hs) => {
+        console.log(`🔌 ClubKonnect [${hs.userId}] Handshake (${hs.mode}):`, hs.ok ? 'CONNECTED' : hs.message);
+    });
 });
