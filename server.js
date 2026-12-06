@@ -423,6 +423,7 @@ function findMerchantAccountByIdentifier({ phone, email, customerIdentifier, vir
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanCustId = String(customerIdentifier || '').trim().toLowerCase();
     const cleanNuban = String(virtualNuban || '').replace(/\D/g, '');
+    const masterNubanDigits = String(MASTER_SQUAD_NUBAN || '').replace(/\D/g, '');
     const strippedCustPhone = normalizePhoneNumber(
         cleanCustId.replace(new RegExp(`^${SQUAD_VA_PREFIX.toLowerCase()}[_-]?`), '')
     );
@@ -435,14 +436,20 @@ function findMerchantAccountByIdentifier({ phone, email, customerIdentifier, vir
         const accCustId = String(acc.customerIdentifier || '').trim().toLowerCase();
         const accNuban = String(acc.virtualNuban || '').replace(/\D/g, '');
 
+        const hasDedicatedNuban = Boolean(
+            cleanNuban &&
+            cleanNuban !== masterNubanDigits &&
+            acc.vaStatus === 'ACTIVE' &&
+            accNuban === cleanNuban
+        );
+
         return (
             (cleanPhone && (normKey === cleanPhone || normAccPhone === cleanPhone || key === rawPhone)) ||
             (cleanEmail && accEmail === cleanEmail) ||
-            (cleanNuban && accNuban === cleanNuban) ||
+            hasDedicatedNuban ||
             (cleanCustId && (
                 accCustId === cleanCustId ||
-                normAccPhone === strippedCustPhone ||
-                normKey === strippedCustPhone
+                (strippedCustPhone && (normAccPhone === strippedCustPhone || normKey === strippedCustPhone))
             ))
         );
     });
@@ -455,19 +462,17 @@ function findMerchantAccountByIdentifier({ phone, email, customerIdentifier, vir
 }
 
 function resolveMerchantForDebit(rawMerchantPhone) {
-    let found = rawMerchantPhone
-        ? findMerchantAccountByIdentifier({ phone: rawMerchantPhone })
-        : { key: null, account: null };
-
-    if (!found.account) {
-        merchantAccounts = loadAccounts();
-        const keys = Object.keys(merchantAccounts);
-        if (keys.length > 0) {
-            const fallbackKey = keys[keys.length - 1];
-            found = { key: fallbackKey, account: merchantAccounts[fallbackKey] };
-        }
+    const cleanPhone = normalizePhoneNumber(rawMerchantPhone);
+    if (!cleanPhone) {
+        return { key: null, account: null, cleanPhone: '' };
     }
-    return found;
+
+    const found = findMerchantAccountByIdentifier({ phone: cleanPhone });
+    if (found.account && found.key) {
+        return found;
+    }
+
+    return { key: null, account: null, cleanPhone };
 }
 
 function appendMerchantTransaction(account, txItem) {
@@ -1021,6 +1026,7 @@ app.post('/api/v1/auth/signup', async (req, res) => {
             return res.status(200).json({
                 status: 'success',
                 message: 'Merchant account already registered; session restored.',
+                requiresDedicatedVa: existingLookup.account.vaStatus !== 'ACTIVE',
                 merchant: existingLookup.account
             });
         }
@@ -1086,6 +1092,7 @@ app.post('/api/v1/auth/signup', async (req, res) => {
         return res.status(201).json({
             status: 'success',
             message: 'Merchant onboarded successfully.',
+            requiresDedicatedVa: vaResult.vaStatus !== 'ACTIVE',
             merchant: newMerchant
         });
     } catch (err) {
@@ -1361,42 +1368,18 @@ async function handleSquadWebhook(req, res) {
 
     const txnKey = matchedOrderKey || ref || `SQD-${Date.now()}`;
     if (paidAmount > 0 && !isDebit && !processedTxns[txnKey]?.credited) {
+        const ord = matchedOrderKey ? pendingOrders[matchedOrderKey] : null;
         const found = findMerchantAccountByIdentifier({
-            phone: data.customer_phone || data.mobile_num || data.phone,
-            email: data.email || data.customer_email,
+            phone: data.customer_phone || data.mobile_num || data.phone || ord?.merchantPhone,
+            email: data.email || data.customer_email || ord?.email,
             customerIdentifier: data.customer_identifier,
             virtualNuban: data.virtual_account_number || data.account_number
         });
 
-        let targetKey = found.key;
-        let targetAccount = found.account;
+        const targetKey = found.key;
+        const targetAccount = found.account;
 
         merchantAccounts = loadAccounts();
-        if (!targetAccount) {
-            const keys = Object.keys(merchantAccounts);
-            if (keys.length > 0) {
-                targetKey = keys[keys.length - 1];
-                targetAccount = merchantAccounts[targetKey];
-            } else {
-                const defaultKey = '08022552528';
-                targetKey = defaultKey;
-                targetAccount = {
-                    id: `MCH-${Date.now()}`,
-                    merchantName: data.sender_name || MASTER_SQUAD_ACCOUNT_NAME,
-                    customerIdentifier: data.customer_identifier || `${SQUAD_VA_PREFIX}_${defaultKey}`,
-                    email: process.env.SMTP_USER || 'ogegbodegreat@gmail.com',
-                    phone: defaultKey,
-                    virtualNuban: data.virtual_account_number || MASTER_SQUAD_NUBAN,
-                    virtualBank: MASTER_SQUAD_BANK,
-                    virtualAccountName: MASTER_SQUAD_ACCOUNT_NAME,
-                    vaStatus: 'ACTIVE',
-                    balance: 0,
-                    transactions: [],
-                    createdAt: new Date().toISOString()
-                };
-            }
-        }
-
         if (targetAccount && targetKey) {
             targetAccount.balance = Math.round((Number(targetAccount.balance || 0) + paidAmount) * 100) / 100;
             appendMerchantTransaction(targetAccount, {
@@ -1426,12 +1409,12 @@ async function handleSquadWebhook(req, res) {
             status: 'PAID'
         });
 
-        const ord = matchedOrderKey ? pendingOrders[matchedOrderKey] : null;
         const isEpinOrder = ord && /^epin/i.test(String(ord.serviceType || ''));
-        if (isEpinOrder && !ord.epinFulfilled) {
+        const epinMerchantPhone = ord?.merchantPhone || targetAccount?.phone || targetKey;
+        if (isEpinOrder && !ord.epinFulfilled && epinMerchantPhone) {
             const parsed = parseTargetInput(ord.targetInput);
             const vendResult = await fulfillEpinOrder({
-                merchantPhone: ord.merchantPhone || targetAccount?.phone || targetKey,
+                merchantPhone: epinMerchantPhone,
                 board: ord.board,
                 pkg: ord.packageCode,
                 profileCode: ord.profileCode || parsed.profileCode,
@@ -1466,7 +1449,7 @@ app.post('/api/v1/ledger/reconcile-squad', (req, res) => {
         const found = resolveMerchantForDebit(targetPhone);
 
         if (!found.account || !found.key) {
-            return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
+            return res.status(404).json({ status: 'error', message: 'Merchant wallet not found.' });
         }
 
         processedTxns = loadProcessedTxns();
@@ -1738,7 +1721,7 @@ app.post('/api/v1/epin/verify-jamb', handleJambVerification);
 app.post('/api/v1/education/purchase', async (req, res) => {
     try {
         const body = req.body || {};
-        const rawMerchantPhone = body.merchantPhone || body.senderPhone || body.accountPhone || body.phone || '';
+        const rawMerchantPhone = body.merchantPhone || body.senderPhone || body.accountPhone || '';
         const cleanRecipientPhone = normalizePhoneNumber(body.phone || body.candidatePhone || rawMerchantPhone);
         const chargeAmount = parseFloat(String(body.amount || '').replace(/[^\d.]/g, ''));
         const txRef = body.reference || `BLSG-EDU-${Date.now()}`;
@@ -2176,6 +2159,7 @@ app.get('/api/v1/debug/ledger', (req, res) => {
         email: acc.email,
         customerIdentifier: acc.customerIdentifier,
         virtualNuban: acc.virtualNuban,
+        vaStatus: acc.vaStatus,
         balance: acc.balance
     }));
     res.status(200).json({
