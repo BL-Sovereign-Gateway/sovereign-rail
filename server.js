@@ -252,6 +252,29 @@ function normalizePhoneNumber(phone) {
     return cleaned;
 }
 
+function normalizeSquadDob(rawDob) {
+    const cleaned = String(rawDob || '').trim();
+    if (!cleaned) return '01/01/1990';
+
+    if (/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
+        const [y, m, d] = cleaned.split('-');
+        return `${m}/${d}/${y}`;
+    }
+
+    const slashMatch = cleaned.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (slashMatch) {
+        const part1 = Number(slashMatch[1]);
+        const part2 = Number(slashMatch[2]);
+        const year = slashMatch[3];
+        if (part1 > 12 && part2 <= 12) {
+            return `${String(part2).padStart(2, '0')}/${String(part1).padStart(2, '0')}/${year}`;
+        }
+        return `${String(part1).padStart(2, '0')}/${String(part2).padStart(2, '0')}/${year}`;
+    }
+
+    return cleaned;
+}
+
 function normalizeBettingCompanyCode(rawCode) {
     const cleaned = String(rawCode || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
     const map = {
@@ -522,7 +545,7 @@ function calculateTotalPayableAmount(principalAmount, channel) {
 }
 
 // =========================================================================
-// 💳 SQUAD VIRTUAL ACCOUNT GENERATOR
+// 💳 SQUAD VIRTUAL ACCOUNT GENERATOR & DYNAMIC CHECKOUT VA
 // =========================================================================
 
 async function generateSquadVirtualAccount(merchantData) {
@@ -538,11 +561,9 @@ async function generateSquadVirtualAccount(merchantData) {
     const firstName = nameParts[0] || 'Merchant';
     const lastName = nameParts.slice(1).join(' ') || firstName;
 
-    let formattedDob = String(merchantData.dob || '01/01/1990').trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(formattedDob)) {
-        const [y, m, d] = formattedDob.split('-');
-        formattedDob = `${m}/${d}/${y}`;
-    }
+    const formattedDob = normalizeSquadDob(
+        merchantData.dob || process.env.MERCHANT_DOB || '01/01/1990'
+    );
 
     const rawBeneficiary = String(
         merchantData.beneficiaryAccount || merchantData.settlementAccount || ''
@@ -556,7 +577,7 @@ async function generateSquadVirtualAccount(merchantData) {
         ...(merchantData.middleName ? { middle_name: merchantData.middleName } : {}),
         mobile_num: cleanPhone,
         email: merchantData.email,
-        bvn: merchantData.bvn,
+        bvn: String(merchantData.bvn || process.env.MERCHANT_BVN || '22169799230').trim(),
         dob: formattedDob,
         gender: merchantData.gender ? String(merchantData.gender) : '1',
         address: merchantData.address || 'Lagos, Nigeria',
@@ -601,6 +622,48 @@ async function generateSquadVirtualAccount(merchantData) {
             squadNote: apiMsg
         };
     }
+}
+
+async function createDynamicSquadCheckoutVA({
+    orderRef,
+    serviceType,
+    mobileNum,
+    email,
+    dob,
+    bvn,
+    gender,
+    address,
+    beneficiaryAccount
+}) {
+    const formattedDob = normalizeSquadDob(
+        dob || process.env.MERCHANT_DOB || '01/01/1990'
+    );
+
+    const payload = {
+        customer_identifier: String(orderRef || `BLSG-ORD-${Date.now()}`).trim(),
+        business_name: `BLSG ${String(serviceType || 'GATEWAY_CHECKOUT').trim().toUpperCase()}`,
+        mobile_num: normalizePhoneNumber(mobileNum) || '08022552528',
+        email: String(email || 'checkout@alltimebusiness.com.ng').trim(),
+        bvn: String(bvn || process.env.MERCHANT_BVN || '22169799230').trim(),
+        dob: formattedDob,
+        gender: String(gender || '1').trim(),
+        address: String(address || 'Lagos, Nigeria').trim(),
+        beneficiary_account: String(beneficiaryAccount || MASTER_SQUAD_NUBAN).replace(/\D/g, '') || MASTER_SQUAD_NUBAN
+    };
+
+    const dynRes = await axios.post(
+        `${SQUAD_BASE_URL}/virtual-account/business`,
+        payload,
+        {
+            headers: {
+                Authorization: `Bearer ${SQUAD_SECRET_KEY}`,
+                'Content-Type': 'application/json'
+            },
+            timeout: 12000
+        }
+    );
+
+    return dynRes.data || {};
 }
 
 // =========================================================================
@@ -1133,31 +1196,29 @@ app.post('/api/v1/checkout/dynamic-account', async (req, res) => {
         const parsedTarget = parseTargetInput(body.targetInput || '');
         const profileCode = String(body.profileCode || body.profileId || parsedTarget.profileCode || '').replace(/\D/g, '').trim();
 
+        const merchantLookup = body.merchantPhone
+            ? findMerchantAccountByIdentifier({ phone: body.merchantPhone })
+            : { account: null };
+
         let virtualNuban = MASTER_SQUAD_NUBAN;
         let virtualBank = MASTER_SQUAD_BANK;
         let accountName = MASTER_SQUAD_ACCOUNT_NAME;
 
         try {
-            const dynRes = await axios.post(
-                `${SQUAD_BASE_URL}/virtual-account/business`,
-                {
-                    customer_identifier: orderRef,
-                    business_name: `BLSG ${serviceType.toUpperCase()}`,
-                    mobile_num: parsedTarget.phone || '08022552528',
-                    email: body.email || 'checkout@alltimebusiness.com.ng',
-                    bvn: process.env.MERCHANT_BVN || '22169799230',
-                    beneficiary_account: MASTER_SQUAD_NUBAN
-                },
-                {
-                    headers: {
-                        Authorization: `Bearer ${SQUAD_SECRET_KEY}`,
-                        'Content-Type': 'application/json'
-                    },
-                    timeout: 12000
-                }
-            );
-            const d = dynRes.data?.data || {};
-            if (dynRes.data?.success && d.virtual_account_number) {
+            const dynData = await createDynamicSquadCheckoutVA({
+                orderRef,
+                serviceType,
+                mobileNum: body.phone || parsedTarget.phone || merchantLookup.account?.phone || '08022552528',
+                email: body.email || merchantLookup.account?.email || 'checkout@alltimebusiness.com.ng',
+                dob: body.dob || merchantLookup.account?.dob || process.env.MERCHANT_DOB,
+                bvn: body.bvn || merchantLookup.account?.bvn || process.env.MERCHANT_BVN,
+                gender: body.gender || merchantLookup.account?.gender || '1',
+                address: body.address || merchantLookup.account?.address || 'Lagos, Nigeria',
+                beneficiaryAccount: merchantLookup.account?.settlementAccount || MASTER_SQUAD_NUBAN
+            });
+
+            const d = dynData?.data || {};
+            if (dynData?.success && d.virtual_account_number) {
                 virtualNuban = d.virtual_account_number;
                 virtualBank = d.bank_name || virtualBank;
                 accountName = d.account_name || accountName;
