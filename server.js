@@ -435,7 +435,6 @@ async function handshakeClubKonnect() {
     if (CLUBKONNECT_REST_BEARER) {
         try {
             const resp = await axios.get(`${CLUBKONNECT_REST_BASE_URL}/wallet`, {
-                params: { UserID: userId },
                 headers: {
                     Authorization: `Bearer ${CLUBKONNECT_REST_BEARER}`,
                     'X-User-ID': userId,
