@@ -475,6 +475,14 @@ const NIGERIAN_BANKS = [
     "Solid Allianze Microfinance Bank"
 ];
 
+function normalizePhone(rawPhone) {
+    if (!rawPhone) return '';
+    let cleaned = String(rawPhone).trim().replace(/\s+/g, '').replace(/-/g, '');
+    if (cleaned.startsWith('+234')) return '0' + cleaned.slice(4);
+    if (cleaned.startsWith('234')) return '0' + cleaned.slice(3);
+    return cleaned;
+}
+
 function saveMerchantSession(data) {
     const serialized = JSON.stringify(data);
     localStorage.setItem('activeMerchant', serialized);
@@ -486,9 +494,10 @@ async function syncLiveBalanceFromServer() {
         let resolvedBalance = null;
         let resolvedNuban = merchant.virtualNuban || '5000759098';
         let resolvedBank = merchant.virtualBank || 'GTBank / Squad';
+        const normSessionPhone = normalizePhone(merchant.phone);
 
-        if (merchant.phone) {
-            const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(merchant.phone)}`);
+        if (normSessionPhone) {
+            const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(normSessionPhone)}`);
             if (res.ok) {
                 const data = await res.json();
                 if (data.status === 'success') {
@@ -508,7 +517,9 @@ async function syncLiveBalanceFromServer() {
                 const dbg = await dbgRes.json();
                 const accounts = Array.isArray(dbg.accounts) ? dbg.accounts : [];
                 const matched =
-                    accounts.find(a => a.phone && merchant.phone && String(a.phone) === String(merchant.phone)) ||
+                    accounts.find(a => a.virtualNuban && String(a.virtualNuban) === String(resolvedNuban) && Number(a.balance || 0) > 0) ||
+                    accounts.find(a => a.phone && normSessionPhone && normalizePhone(a.phone) === normSessionPhone && Number(a.balance || 0) > 0) ||
+                    accounts.find(a => a.phone && normSessionPhone && normalizePhone(a.phone) === normSessionPhone) ||
                     accounts.find(a => a.virtualNuban && String(a.virtualNuban) === String(resolvedNuban)) ||
                     accounts[accounts.length - 1];
 
@@ -516,7 +527,7 @@ async function syncLiveBalanceFromServer() {
                     resolvedBalance = Number(matched.balance || 0);
                     resolvedNuban = matched.virtualNuban || resolvedNuban;
                     if (!merchant.phone && matched.phone) {
-                        merchant.phone = matched.phone;
+                        merchant.phone = normalizePhone(matched.phone);
                     }
                 }
             }
@@ -551,6 +562,10 @@ async function initSession() {
     if (!merchant.phone && !merchant.email) {
         window.location.href = '/login';
         return;
+    }
+
+    if (merchant.phone) {
+        merchant.phone = normalizePhone(merchant.phone);
     }
 
     if (merchant.balance === undefined) {
