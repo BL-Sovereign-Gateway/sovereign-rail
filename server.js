@@ -58,7 +58,11 @@ const TERMII_API_KEY = (process.env.TERMII_API_KEY || '').trim();
 const TERMII_SENDER_ID = (process.env.TERMII_SENDER_ID || 'OE Alert').trim();
 const ACCESS_BANK_DESTINATION_ACCOUNT = (process.env.ACCESS_BANK_ACCOUNT || '0123456789').trim();
 
-const CLUBKONNECT_USER_ID = (process.env.CLUBKONNECT_USERID || process.env.CLUBKONNECT_USER_ID || '').trim();
+const CLUBKONNECT_USER_ID = (
+    process.env.CLUBKONNECT_USER_ID ||
+    process.env.CLUBKONNECT_USERID ||
+    'CK101290548'
+).trim();
 const CLUBKONNECT_API_KEY = (process.env.CLUBKONNECT_API_KEY || '').trim();
 const CLUBKONNECT_REST_BASE_URL = (
     process.env.CLUBKONNECT_REST_BASE_URL || 'https://api.nellobytesystems.com/v1'
@@ -418,31 +422,40 @@ function hasLiveClubKonnectCredentials() {
 }
 
 async function handshakeClubKonnect() {
-    const restConfigured = Boolean(CLUBKONNECT_REST_BEARER);
-    const legacyConfigured = hasLiveClubKonnectCredentials();
+    const userId = String(CLUBKONNECT_USER_ID || '').trim();
+    if (!userId) {
+        return {
+            ok: false,
+            mode: 'rest_v1',
+            userId: '',
+            message: 'missing user id'
+        };
+    }
 
-    if (restConfigured) {
+    if (CLUBKONNECT_REST_BEARER) {
         try {
             const resp = await axios.get(`${CLUBKONNECT_REST_BASE_URL}/wallet`, {
+                params: { UserID: userId },
                 headers: {
                     Authorization: `Bearer ${CLUBKONNECT_REST_BEARER}`,
+                    'X-User-ID': userId,
                     Accept: 'application/json'
                 },
                 timeout: 12000
             });
             const data = resp.data || {};
-            if (data.status === 'WALLET_SUCCESS' || data.balance !== undefined) {
+            if (data.status === 'WALLET_SUCCESS' || data.balance !== undefined || resp.status === 200) {
                 return {
                     ok: true,
                     mode: 'rest_v1',
-                    userId: CLUBKONNECT_USER_ID,
+                    userId,
                     wallet: data
                 };
             }
             return {
                 ok: false,
                 mode: 'rest_v1',
-                userId: CLUBKONNECT_USER_ID,
+                userId,
                 message: data.message || 'Unexpected REST v1 wallet payload.',
                 raw: data
             };
@@ -450,27 +463,27 @@ async function handshakeClubKonnect() {
             return {
                 ok: false,
                 mode: 'rest_v1',
-                userId: CLUBKONNECT_USER_ID,
+                userId,
                 message: err.response?.data?.message || err.message
             };
         }
     }
 
-    if (legacyConfigured) {
+    if (hasLiveClubKonnectCredentials()) {
         try {
-            const url = `https://www.nellobytesystems.com/APICableTVPackagesV2.asp?UserID=${encodeURIComponent(CLUBKONNECT_USER_ID)}`;
+            const url = `https://www.nellobytesystems.com/APICableTVPackagesV2.asp?UserID=${encodeURIComponent(userId)}`;
             const resp = await axios.get(url, { timeout: 10000 });
             return {
                 ok: Boolean(resp.data),
                 mode: 'legacy_v1_catalog_ping',
-                userId: CLUBKONNECT_USER_ID,
+                userId,
                 catalogReachable: Boolean(resp.data)
             };
         } catch (err) {
             return {
                 ok: false,
                 mode: 'legacy_v1_catalog_ping',
-                userId: CLUBKONNECT_USER_ID,
+                userId,
                 message: err.response?.data?.message || err.message
             };
         }
@@ -479,7 +492,7 @@ async function handshakeClubKonnect() {
     return {
         ok: false,
         mode: 'unconfigured',
-        userId: CLUBKONNECT_USER_ID,
+        userId,
         message: 'Set CLUBKONNECT_REST_BEARER (REST v1) or CLUBKONNECT_API_KEY (V1 endpoints).'
     };
 }
@@ -596,17 +609,26 @@ function getOrCreateMasterAccount(customerIdentifier = '5Y3SRS5M', virtualNuban 
 
 function resolveMerchantForDebit(rawMerchantPhone) {
     const cleanPhone = normalizePhoneNumber(rawMerchantPhone);
-    if (!cleanPhone) {
-        return { key: null, account: null, cleanPhone: '' };
+    if (cleanPhone) {
+        const found = findMerchantAccountByIdentifier({
+            phone: cleanPhone,
+            customerIdentifier: cleanPhone,
+            virtualNuban: cleanPhone
+        });
+        if (found.account && found.key) {
+            return found;
+        }
     }
 
-    const found = findMerchantAccountByIdentifier({
-        phone: cleanPhone,
-        customerIdentifier: cleanPhone,
-        virtualNuban: cleanPhone
-    });
-    if (found.account && found.key) {
-        return found;
+    merchantAccounts = loadAccounts();
+    const keys = Object.keys(merchantAccounts);
+    if (keys.length > 0) {
+        const activeKey = keys[keys.length - 1];
+        return {
+            key: activeKey,
+            account: merchantAccounts[activeKey],
+            cleanPhone: cleanPhone || normalizePhoneNumber(merchantAccounts[activeKey]?.phone || activeKey)
+        };
     }
 
     return { key: null, account: null, cleanPhone };
