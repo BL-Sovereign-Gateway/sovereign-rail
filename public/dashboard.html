@@ -495,6 +495,9 @@ async function syncLiveBalanceFromServer() {
                     resolvedBalance = Number(data.balance || 0);
                     resolvedNuban = data.virtualNuban || resolvedNuban;
                     resolvedBank = data.virtualBank || resolvedBank;
+                    if (data.merchant && Array.isArray(data.merchant.transactions)) {
+                        merchant.transactions = data.merchant.transactions;
+                    }
                 }
             }
         }
@@ -703,6 +706,30 @@ function processWithdrawal() {
     closeModal();
 }
 
+function normalizeStatementEntry(item = {}) {
+    const ref = item.transaction_reference || item.reference || item.txRef || item.id || '-';
+    const serviceOrChannel = item.service || item.serviceType || item.type || item.channel || '-';
+    const recipient = item.recipientPhone || item.recipient || item.target || item.senderName || item.virtualNuban || '';
+    const principal = parseFloat(item.principalAmount ?? item.amount ?? 0);
+    const settled = parseFloat(item.settledAmount ?? item.amount ?? 0);
+    const safePrincipal = Number.isNaN(principal) ? 0 : principal;
+    const safeSettled = Number.isNaN(settled) ? safePrincipal : settled;
+    const status = item.status || (item.credited ? 'PAID' : 'SETTLED');
+    const settlementWindow = item.settlementWindow || '';
+    const timestamp = item.updatedAt || item.createdAt || item.date || '';
+
+    return {
+        ref,
+        serviceOrChannel,
+        recipient,
+        principal: safePrincipal,
+        settled: safeSettled,
+        status,
+        settlementWindow,
+        timestamp
+    };
+}
+
 async function downloadBankStatement() {
     const modalTitle = document.getElementById('modalTitle');
     const modalBody = document.getElementById('modalBody');
@@ -712,46 +739,56 @@ async function downloadBankStatement() {
 
     try {
         const res = await fetch('/api/v1/reconciliation/daily');
-        let txns = [];
+        let rawTxns = [];
         let totalSettled = 0;
 
         if (res.ok) {
             const data = await res.json();
-            txns = Array.isArray(data.transactions) ? data.transactions : [];
+            rawTxns = Array.isArray(data.transactions) ? data.transactions : [];
             totalSettled = parseFloat(data.totalSettled || 0);
-        } else {
+        }
+
+        if (!rawTxns.length) {
             const dbgRes = await fetch('/api/v1/debug/ledger');
             if (dbgRes.ok) {
                 const dbg = await dbgRes.json();
-                txns = Array.isArray(dbg.recentTransactions) ? dbg.recentTransactions : [];
-                totalSettled = txns.reduce((sum, t) => sum + parseFloat(t.amount || 0), 0);
+                rawTxns = Array.isArray(dbg.recentTransactions) ? dbg.recentTransactions : [];
             }
         }
 
+        if (!rawTxns.length && Array.isArray(merchant.transactions) && merchant.transactions.length) {
+            rawTxns = merchant.transactions;
+        }
+
+        const txns = rawTxns.map(normalizeStatementEntry);
+        const computedSettled = txns.reduce((sum, t) => sum + t.settled, 0);
+        if (Number.isNaN(totalSettled) || (totalSettled === 0 && computedSettled > 0)) {
+            totalSettled = computedSettled;
+        }
+
         const rows = [
-            ['Reference', 'Channel', 'Service', 'Recipient', 'Principal (NGN)', 'Settled (NGN)', 'Status', 'Settlement Window', 'Timestamp'],
+            ['Reference', 'Service / Channel', 'Recipient / Counterparty', 'Principal (NGN)', 'Settled (NGN)', 'Status', 'Settlement Window', 'Timestamp'],
             ...txns.map(t => [
-                t.transaction_reference || t.txRef || '',
-                t.channel || '',
-                t.serviceType || t.type || '',
-                t.recipient || t.target || '',
-                t.principalAmount ?? t.amount ?? 0,
-                t.settledAmount ?? t.amount ?? 0,
-                t.status || '',
-                t.settlementWindow || '',
-                t.updatedAt || t.createdAt || ''
+                t.ref,
+                t.serviceOrChannel,
+                t.recipient,
+                t.principal.toFixed(2),
+                t.settled.toFixed(2),
+                t.status,
+                t.settlementWindow,
+                t.timestamp
             ])
         ];
-        const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+        const csv = rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
         window.__latestBankStatementCsv = csv;
 
         const previewRowsHtml = txns.length
             ? txns.slice(0, 15).map(t => `
                 <tr style="border-bottom:1px solid #334155;">
-                    <td style="padding:8px 6px; font-family:monospace; font-size:0.72rem; color:#38bdf8;">${t.transaction_reference || t.txRef || '-'}</td>
-                    <td style="padding:8px 6px; font-size:0.75rem;">${t.serviceType || t.type || t.channel || '-'}</td>
-                    <td style="padding:8px 6px; font-size:0.75rem; color:#10b981; font-weight:700;">₦${parseFloat(t.principalAmount ?? t.amount ?? 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })}</td>
-                    <td style="padding:8px 6px; font-size:0.72rem; color:#cbd5e1;">${t.status || 'SETTLED'}</td>
+                    <td style="padding:8px 6px; font-family:monospace; font-size:0.72rem; color:#38bdf8;">${t.ref}</td>
+                    <td style="padding:8px 6px; font-size:0.75rem;">${t.serviceOrChannel}</td>
+                    <td style="padding:8px 6px; font-size:0.75rem; color:#10b981; font-weight:700;">₦${t.settled.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                    <td style="padding:8px 6px; font-size:0.72rem; color:#cbd5e1;">${t.status}</td>
                 </tr>
             `).join('')
             : `<tr><td colspan="4" style="padding:14px; text-align:center; color:#94a3b8;">No ledger transactions recorded yet.</td></tr>`;
@@ -760,7 +797,7 @@ async function downloadBankStatement() {
             <div style="background:#0f172a; border:1px solid #334155; border-radius:10px; padding:12px; text-align:left; margin-bottom:12px; max-height:280px; overflow-y:auto;">
                 <div style="display:flex; justify-content:space-between; font-size:0.78rem; color:#94a3b8; margin-bottom:8px;">
                     <span>Total Transactions: <b style="color:#fff;">${txns.length}</b></span>
-                    <span>Total Settled: <b style="color:#10b981;">₦${totalSettled.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</b></span>
+                    <span>Total Settled: <b style="color:#10b981;">₦${totalSettled.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></span>
                 </div>
                 <table style="width:100%; border-collapse:collapse;">
                     <thead>
@@ -833,100 +870,85 @@ window.openAjoExpressModal = function() {
         if (ajoObj.selectedMonth && !ajoObj.selectedMonth.includes(currentServerMonth.monthName)) {
             localStorage.removeItem('activeAjoPlan');
             activeAjo = null;
-        } else {
-            openAjoSpace();
-            return;
         }
     }
 
     const modalTitle = document.getElementById('modalTitle');
     const modalBody = document.getElementById('modalBody');
+    modalTitle.textContent = "🏺 AJO EXPRESS — DIGITAL THRIFT & MICRO-SAVINGS";
 
-    const defaultMonthName = currentServerMonth.monthName;
-    const defaultDays = currentServerMonth.daysInMonth;
+    if (activeAjo) {
+        let ajoObj = JSON.parse(activeAjo);
+        const days = ajoObj.days || currentServerMonth.daysInMonth;
+        const unitAmt = ajoObj.dailyAmount || 500;
+        const targetAmt = ajoObj.targetAmount || (days * unitAmt);
 
-    const monthsList = [
-        { name: "January", days: 31 },
-        { name: "February", days: 28 },
-        { name: "March", days: 31 },
-        { name: "April", days: 30 },
-        { name: "May", days: 31 },
-        { name: "June", days: 30 },
-        { name: "July", days: 31 },
-        { name: "August", days: 31 },
-        { name: "September", days: 30 },
-        { name: "October", days: 31 },
-        { name: "November", days: 30 },
-        { name: "December", days: 31 }
-    ];
+        let gridHtml = '';
+        for (let d = 1; d <= days; d++) {
+            let isPaid = ajoObj.paidDays && ajoObj.paidDays.includes(d);
+            gridHtml += `<div onclick="toggleAjoDay(${d})" id="ajo-day-${d}" style="cursor:pointer; padding:6px; border-radius:6px; font-size:0.75rem; font-weight:700; text-align:center; border:1px solid ${isPaid ? '#10b981' : '#334155'}; background:${isPaid ? 'rgba(16,185,129,0.2)' : '#0f172a'}; color:${isPaid ? '#10b981' : '#94a3b8'};">D${d}</div>`;
+        }
 
-    let monthOptions = monthsList.map((m) => {
-        let isSelected = m.name === defaultMonthName ? 'selected' : '';
-        return `<option value="${m.name}" data-days="${m.days}" ${isSelected}>${m.name} (${m.days} Days)</option>`;
-    }).join('');
-
-    modalTitle.textContent = "🏺 AJO EXPRESS SAVINGS & THRIFT ENGINE";
-    modalBody.innerHTML = `
-        <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #10b981; text-align:left; font-size:0.8rem; color:#cbd5e1; line-height:1.5; margin-bottom:12px;">
-            <p style="color:#10b981; font-weight:800; margin-bottom:6px;">✨ PROFESSIONAL AUTO-MONTH ALIGNMENT (${defaultMonthName.toUpperCase()} ${currentServerMonth.year}):</p>
-            <ul style="padding-left:16px; margin-bottom:8px;">
-                <li><b>Contribution Minimum:</b> ₦500 and above daily.</li>
-                <li><b>Auto-Month Alignment:</b> Active Current Month (${defaultMonthName} with ${defaultDays} Days).</li>
-                <li><b>Underwriting Policy:</b> Every monthly first contribution goes unnegotiably to <b>@BL Sovereign Gateway</b> as underwriting fee.</li>
-                <li><b>Emergency Exit Rule:</b> Backing out before maturity attracts a <b>5% administrative penalty</b> on net balance.</li>
-            </ul>
-        </div>
-        <div class="form-group">
-            <label>Contribution Cycle Month</label>
-            <select id="ajoMonthSelect">${monthOptions}</select>
-        </div>
-        <div class="form-group">
-            <label>Daily Contribution Amount (Minimum ₦500)</label>
-            <input type="number" id="ajoDailyAmount" min="500" placeholder="500">
-        </div>
-        <button onclick="activateAjoPlan()" class="modal-btn" style="background:#10b981; width:100%;">Activate Ajo Plan</button>
-    `;
+        modalBody.innerHTML = `
+            <div style="text-align:left; font-size:0.85rem; color:#cbd5e1; margin-bottom:12px;">
+                <p><b>Active Plan:</b> ${ajoObj.selectedMonth || `${currentServerMonth.monthName} ${currentServerMonth.year}`} — ₦${unitAmt.toLocaleString()}/day (${days} Days)</p>
+                <p><b>Target Contribution:</b> ₦${targetAmt.toLocaleString()}</p>
+                <p><b>Paid Days:</b> <span id="ajoPaidCount">${(ajoObj.paidDays || []).length}</span> / ${days} Days</p>
+            </div>
+            <div style="display:grid; grid-template-columns:repeat(7, 1fr); gap:6px; margin-bottom:14px;">${gridHtml}</div>
+            <button onclick="resetAjoPlan()" class="modal-btn" style="background:#ef4444; width:100%; margin-top:0;">Reset / Change Ajo Plan</button>
+        `;
+    } else {
+        modalBody.innerHTML = `
+            <p style="font-size:0.85rem; color:#94a3b8; margin-bottom:14px;">Start a daily thrift cycle for <b>${currentServerMonth.monthName} ${currentServerMonth.year}</b> (${currentServerMonth.daysInMonth} days).</p>
+            <div class="form-group">
+                <label>Daily Contribution Amount (₦)</label>
+                <select id="ajoDailyAmount">
+                    <option value="500">₦500 / day</option>
+                    <option value="1000">₦1,000 / day</option>
+                    <option value="2000">₦2,000 / day</option>
+                    <option value="5000">₦5,000 / day</option>
+                </select>
+            </div>
+            <button onclick="activateAjoPlan()" class="modal-btn" style="background:#10b981; width:100%; margin-top:0;">Activate ${currentServerMonth.monthName} Thrift</button>
+        `;
+    }
     document.getElementById('dashboardModal').style.display = 'flex';
 };
 
-function activateAjoPlan() {
-    const select = document.getElementById('ajoMonthSelect');
-    const selectedOption = select?.options[select.selectedIndex];
-    const monthName = selectedOption?.value || currentServerMonth.monthName;
-    const days = parseInt(selectedOption?.getAttribute('data-days') || currentServerMonth.daysInMonth, 10);
-    const dailyAmount = parseFloat(document.getElementById('ajoDailyAmount')?.value || 0);
-
-    if (isNaN(dailyAmount) || dailyAmount < 500) {
-        return alert('Minimum daily contribution is ₦500.');
-    }
-
+window.activateAjoPlan = function() {
+    const dailyAmount = parseInt(document.getElementById('ajoDailyAmount')?.value || '500', 10);
+    const days = currentServerMonth.daysInMonth;
     const plan = {
-        selectedMonth: `${monthName} ${currentServerMonth.year}`,
-        daysInMonth: days,
+        selectedMonth: `${currentServerMonth.monthName} ${currentServerMonth.year}`,
+        days,
         dailyAmount,
-        startedAt: new Date().toISOString()
+        targetAmount: days * dailyAmount,
+        paidDays: []
     };
     localStorage.setItem('activeAjoPlan', JSON.stringify(plan));
-    openAjoSpace();
-}
+    openAjoExpressModal();
+};
 
-function openAjoSpace() {
-    const rawPlan = localStorage.getItem('activeAjoPlan');
-    if (!rawPlan) return openAjoExpressModal();
-    const plan = JSON.parse(rawPlan);
-    const modalTitle = document.getElementById('modalTitle');
-    const modalBody = document.getElementById('modalBody');
-    modalTitle.textContent = `🏺 AJO EXPRESS — ${plan.selectedMonth}`;
-    modalBody.innerHTML = `
-        <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #38bdf8; text-align:left; font-size:0.82rem; color:#cbd5e1; margin-bottom:12px;">
-            <p><b>Cycle:</b> ${plan.selectedMonth} (${plan.daysInMonth} Days)</p>
-            <p><b>Daily Contribution:</b> ₦${Number(plan.dailyAmount).toLocaleString('en-NG')}</p>
-            <p><b>Ledger Balance:</b> ₦${Number(merchant.balance || 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
-        </div>
-        <button onclick="localStorage.removeItem('activeAjoPlan'); openAjoExpressModal();" class="modal-btn" style="background:#ef4444; width:100%; margin-top:0;">Reset Ajo Plan</button>
-    `;
-    document.getElementById('dashboardModal').style.display = 'flex';
-}
+window.toggleAjoDay = function(dayNum) {
+    const raw = localStorage.getItem('activeAjoPlan');
+    if (!raw) return;
+    const plan = JSON.parse(raw);
+    plan.paidDays = Array.isArray(plan.paidDays) ? plan.paidDays : [];
+    const idx = plan.paidDays.indexOf(dayNum);
+    if (idx >= 0) {
+        plan.paidDays.splice(idx, 1);
+    } else {
+        plan.paidDays.push(dayNum);
+    }
+    localStorage.setItem('activeAjoPlan', JSON.stringify(plan));
+    openAjoExpressModal();
+};
+
+window.resetAjoPlan = function() {
+    localStorage.removeItem('activeAjoPlan');
+    openAjoExpressModal();
+};
 </script>
 </body>
 </html>
