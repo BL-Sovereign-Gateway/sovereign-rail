@@ -426,11 +426,13 @@ async function handshakeClubKonnect() {
     if (!userId) {
         return {
             ok: false,
-            mode: 'rest_v1',
+            mode: 'unconfigured',
             userId: '',
             message: 'missing user id'
         };
     }
+
+    let restError = null;
 
     if (CLUBKONNECT_REST_BEARER) {
         try {
@@ -443,7 +445,7 @@ async function handshakeClubKonnect() {
                 timeout: 12000
             });
             const data = resp.data || {};
-            if (data.status === 'WALLET_SUCCESS' || data.balance !== undefined || resp.status === 200) {
+            if (data.status === 'WALLET_SUCCESS' || data.balance !== undefined) {
                 return {
                     ok: true,
                     mode: 'rest_v1',
@@ -451,20 +453,9 @@ async function handshakeClubKonnect() {
                     wallet: data
                 };
             }
-            return {
-                ok: false,
-                mode: 'rest_v1',
-                userId,
-                message: data.message || 'Unexpected REST v1 wallet payload.',
-                raw: data
-            };
+            restError = data.message || 'Unexpected REST v1 wallet payload.';
         } catch (err) {
-            return {
-                ok: false,
-                mode: 'rest_v1',
-                userId,
-                message: err.response?.data?.message || err.message
-            };
+            restError = err.response?.data?.message || err.message;
         }
     }
 
@@ -476,23 +467,25 @@ async function handshakeClubKonnect() {
                 ok: Boolean(resp.data),
                 mode: 'legacy_v1_catalog_ping',
                 userId,
-                catalogReachable: Boolean(resp.data)
+                catalogReachable: Boolean(resp.data),
+                ...(restError ? { restV1Note: restError } : {})
             };
         } catch (err) {
             return {
                 ok: false,
                 mode: 'legacy_v1_catalog_ping',
                 userId,
-                message: err.response?.data?.message || err.message
+                message: err.response?.data?.message || err.message,
+                ...(restError ? { restV1Note: restError } : {})
             };
         }
     }
 
     return {
         ok: false,
-        mode: 'unconfigured',
+        mode: CLUBKONNECT_REST_BEARER ? 'rest_v1' : 'unconfigured',
         userId,
-        message: 'Set CLUBKONNECT_REST_BEARER (REST v1) or CLUBKONNECT_API_KEY (V1 endpoints).'
+        message: restError || 'Set CLUBKONNECT_API_KEY (V1 endpoints) or a valid CLUBKONNECT_REST_BEARER.'
     };
 }
 
