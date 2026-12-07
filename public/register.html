@@ -12,10 +12,23 @@
         .brand-header h2 { font-size: 1.3rem; font-weight: 800; color: #38bdf8; }
         .brand-header p { font-size: 0.75rem; color: #94a3b8; letter-spacing: 1px; margin-top: 4px; text-transform: uppercase; }
 
+        .rail-notice {
+            background: rgba(56, 189, 248, 0.1);
+            border: 1px solid rgba(56, 189, 248, 0.35);
+            border-radius: 10px;
+            padding: 10px 12px;
+            margin-bottom: 16px;
+            font-size: 0.78rem;
+            color: #cbd5e1;
+            line-height: 1.45;
+        }
+        .rail-notice strong { color: #38bdf8; }
+
         .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
         .form-group { margin-bottom: 12px; }
         .form-group.full { grid-column: 1 / -1; }
         label { display: block; font-size: 0.8rem; color: #cbd5e1; margin-bottom: 5px; }
+        .field-hint { display: block; font-size: 0.72rem; color: #94a3b8; margin-top: 4px; }
         input, select { width: 100%; padding: 11px 12px; border-radius: 8px; background: #0f172a; border: 1px solid #334155; color: #fff; font-size: 0.88rem; outline: none; }
         input:focus, select:focus { border-color: #38bdf8; }
 
@@ -25,6 +38,7 @@
 
         .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; margin-top: 8px; }
         .btn-submit:hover { background: #059669; }
+        .btn-submit:disabled { opacity: 0.65; cursor: not-allowed; }
         .status-msg { margin-top: 12px; font-size: 0.85rem; line-height: 1.45; }
         .footer-link { text-align: center; margin-top: 14px; font-size: 0.82rem; color: #94a3b8; }
         .footer-link a { color: #38bdf8; text-decoration: none; font-weight: 700; }
@@ -42,36 +56,40 @@
         <p>ALL TIME BUSINESS LTD (RC: 950444) | @BL SOVEREIGN GATEWAY</p>
     </div>
 
+    <div class="rail-notice">
+        <strong>Instant Virtual Account Provisioning:</strong> Your dedicated Squad NUBAN settles through <strong>ALL TIME BUSINESS LTD</strong>'s GTBank corporate clearing rail while crediting your Gateway Ledger in real time for payouts to your chosen Nigerian bank below.
+    </div>
+
     <form id="registerForm">
         <div class="form-grid">
             <div class="form-group full">
-                <label>Business / Merchant Name *</label>
-                <input type="text" id="merchantName" value="Tope Ogegbo" required>
+                <label>Business / Merchant Full Name *</label>
+                <input type="text" id="merchantName" placeholder="e.g. Tope Ogegbo or All Time Ventures" required>
             </div>
 
             <div class="form-group">
                 <label>Customer Identifier * (Unique ID or Phone)</label>
-                <input type="text" id="customerIdentifier" value="08022552528" required>
+                <input type="text" id="customerIdentifier" placeholder="e.g. 08022552528" required>
             </div>
 
             <div class="form-group">
                 <label>Phone Number *</label>
-                <input type="tel" id="phone" value="08022552528" required>
+                <input type="tel" id="phone" placeholder="e.g. 08022552528" required>
             </div>
 
             <div class="form-group full">
                 <label>Business Email Address *</label>
-                <input type="email" id="email" value="mybusinesshours@yahoo.com" required>
+                <input type="email" id="email" placeholder="merchant@domain.com" required>
             </div>
 
             <div class="form-group">
                 <label>Bank Verification Number (BVN - 11 Digits) *</label>
-                <input type="text" id="bvn" maxlength="11" pattern="\d{11}" value="22169799230" required>
+                <input type="text" id="bvn" maxlength="11" pattern="\d{11}" inputmode="numeric" placeholder="11-digit BVN" required>
             </div>
 
             <div class="form-group">
                 <label>Date of Birth (DD/MM/YYYY) *</label>
-                <input type="text" id="dob" value="10/10/1979" placeholder="DD/MM/YYYY" required>
+                <input type="text" id="dob" placeholder="DD/MM/YYYY" required>
             </div>
 
             <div class="form-group">
@@ -86,7 +104,7 @@
                 <label>Account Password *</label>
                 <div class="password-wrap">
                     <input type="password" id="password" placeholder="Create password" required>
-                    <button type="button" class="toggle-pass" onclick="togglePassword()">👁️</button>
+                    <button type="button" class="toggle-pass" onclick="togglePassword()" aria-label="Toggle password visibility">👁️</button>
                 </div>
             </div>
 
@@ -96,15 +114,17 @@
             </div>
 
             <div class="form-group">
-                <label>Settlement Bank Name *</label>
+                <label>Merchant Payout Bank *</label>
                 <select id="bankName" required>
                     <option value="">Loading Nigerian banks...</option>
                 </select>
+                <span class="field-hint">Any Nigerian bank for your wallet withdrawals</span>
             </div>
 
             <div class="form-group">
-                <label>Settlement Account Number (NUBAN) *</label>
-                <input type="text" id="settlementAccount" maxlength="10" pattern="\d{10}" value="2417626017" required>
+                <label>Merchant Payout Account (NUBAN) *</label>
+                <input type="text" id="settlementAccount" maxlength="10" pattern="\d{10}" inputmode="numeric" placeholder="10-digit NUBAN" required>
+                <span class="field-hint">Your personal or business payout account</span>
             </div>
         </div>
 
@@ -133,7 +153,18 @@ function togglePassword() {
     input.type = input.type === 'password' ? 'text' : 'password';
 }
 
-async function populateBanksDropdown(preferredBank = 'Zenith Bank Plc') {
+// Keep customerIdentifier synced with phone if user hasn't customized it
+const phoneInput = document.getElementById('phone');
+const custIdInput = document.getElementById('customerIdentifier');
+let custIdTouched = false;
+custIdInput.addEventListener('input', () => { custIdTouched = true; });
+phoneInput.addEventListener('input', () => {
+    if (!custIdTouched) {
+        custIdInput.value = phoneInput.value.trim();
+    }
+});
+
+async function populateBanksDropdown(preferredBank = '') {
     const select = document.getElementById('bankName');
     let banks = FALLBACK_BANKS;
 
@@ -149,12 +180,12 @@ async function populateBanksDropdown(preferredBank = 'Zenith Bank Plc') {
         // Use fallback list if offline
     }
 
-    select.innerHTML = '<option value="">-- Select Settlement Bank --</option>';
+    select.innerHTML = '<option value="">-- Select Payout Bank --</option>';
     banks.forEach((bank) => {
         const opt = document.createElement('option');
         opt.value = bank;
         opt.textContent = bank;
-        if (bank.toLowerCase() === preferredBank.toLowerCase()) {
+        if (preferredBank && bank.toLowerCase() === preferredBank.toLowerCase()) {
             opt.selected = true;
         }
         select.appendChild(opt);
@@ -198,12 +229,18 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
                 const serialized = JSON.stringify(data.merchant);
                 localStorage.setItem('activeMerchant', serialized);
                 localStorage.setItem('merchantSession', serialized);
+                if (data.merchant.phone) {
+                    localStorage.setItem('merchantPhone', data.merchant.phone);
+                }
             }
+            const vaBadge = data.merchant?.vaStatus === 'ACTIVE'
+                ? 'ACTIVE'
+                : (data.merchant?.vaStatus || 'PROVISIONED');
             statusEl.style.color = '#10b981';
-            statusEl.innerHTML = `✅ Merchant onboarded! Virtual NUBAN: <strong>${data.merchant?.virtualNuban || 'Assigned'}</strong> (${data.merchant?.customerIdentifier || ''}). Redirecting to dashboard...`;
+            statusEl.innerHTML = `✅ Merchant onboarded! Virtual NUBAN: <strong>${data.merchant?.virtualNuban || 'Assigned'}</strong> (${data.merchant?.virtualBank || 'GTBank'}) • Status: <strong>${vaBadge}</strong>. Redirecting to dashboard...`;
             setTimeout(() => {
                 window.location.href = '/dashboard';
-            }, 1200);
+            }, 1400);
         } else {
             statusEl.style.color = '#ef4444';
             statusEl.textContent = `❌ ${data.message || 'Onboarding failed.'}`;
@@ -218,7 +255,7 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
 });
 
 window.onload = () => {
-    populateBanksDropdown('Zenith Bank Plc');
+    populateBanksDropdown();
 };
 </script>
 
