@@ -174,6 +174,7 @@ const DB_FILE = path.join(DATA_DIR, 'database.json');
 const BROADCASTS_FILE = path.join(DATA_DIR, 'broadcasts.json');
 const PROCESSED_TXNS_FILE = path.join(DATA_DIR, 'processed_txns.json');
 const PENDING_ORDERS_FILE = path.join(DATA_DIR, 'pending_orders.json');
+const CREDIT_FACILITIES_FILE = path.join(DATA_DIR, 'credit_facilities.json');
 
 function readJsonSafe(filePath, fallback) {
     try {
@@ -202,6 +203,8 @@ function loadProcessedTxns() { return readJsonSafe(PROCESSED_TXNS_FILE, {}); }
 function saveProcessedTxns(txns) { writeJsonSafe(PROCESSED_TXNS_FILE, txns); }
 function loadPendingOrders() { return readJsonSafe(PENDING_ORDERS_FILE, {}); }
 function savePendingOrders(orders) { writeJsonSafe(PENDING_ORDERS_FILE, orders); }
+function loadCreditFacilities() { return readJsonSafe(CREDIT_FACILITIES_FILE, {}); }
+function saveCreditFacilities(facilities) { writeJsonSafe(CREDIT_FACILITIES_FILE, facilities); }
 
 let merchantAccounts = loadAccounts();
 let broadcastPosts = loadBroadcasts();
@@ -1454,6 +1457,182 @@ app.post('/api/v1/wallet/credit', (req, res) => {
 });
 
 // =========================================================================
+// 💳 SAIL CREDIT WORKING CAPITAL ROUTES (MAX FACILITY: ₦100,000)
+// =========================================================================
+
+function evaluateSailCreditTerms(rawAmount, merchantPhone = '', tenorDays = 20) {
+    const requestedAmount = parseFloat(String(rawAmount ?? '').replace(/[^\d.]/g, ''));
+    const validAmount = Number.isFinite(requestedAmount) ? requestedAmount : 0;
+    const clampedPrincipal = Math.min(100000, Math.max(5000, Math.round(validAmount * 100) / 100));
+
+    const upfrontInterest = Math.round(clampedPrincipal * 0.15 * 100) / 100;
+    const upfrontInsurance = Math.round(clampedPrincipal * 0.01 * 100) / 100;
+    const totalUpfrontFee = Math.round((upfrontInterest + upfrontInsurance) * 100) / 100;
+    const netDisbursementIfDeducted = Math.round((clampedPrincipal - totalUpfrontFee) * 100) / 100;
+    const dailyRepaymentTarget = Math.round(clampedPrincipal * 0.05 * 100) / 100;
+
+    const cleanPhone = normalizePhoneNumber(merchantPhone);
+    const accLookup = cleanPhone
+        ? findMerchantAccountByIdentifier({ phone: cleanPhone, customerIdentifier: cleanPhone })
+        : { account: null };
+    const txCount = Array.isArray(accLookup.account?.transactions) ? accLookup.account.transactions.length : 0;
+    const ledgerBalance = Number(accLookup.account?.balance || 0);
+
+    return {
+        minFacility: 5000,
+        maxFacility: 100000,
+        requestedAmount: validAmount,
+        principalAmount: clampedPrincipal,
+        upfrontInterestRate: 0.15,
+        upfrontInterest,
+        upfrontInsuranceRate: 0.01,
+        upfrontInsurance,
+        totalUpfrontFee,
+        netDisbursementIfDeducted,
+        dailyRepaymentRate: 0.05,
+        dailyRepaymentTarget,
+        tenorWorkingDays: Number(tenorDays) || 20,
+        repaymentStartRule: 'Starts Day 2 Post-Disbursement',
+        evaluationMode: 'Live Transaction Volume Auto-Evaluation Enabled',
+        merchantLedgerBalance: ledgerBalance,
+        merchantTransactionCount: txCount,
+        eligible: validAmount >= 5000 && validAmount <= 100000
+    };
+}
+
+function handleSailCreditQuote(req, res) {
+    const src = { ...(req.query || {}), ...(req.body || {}) };
+    const terms = evaluateSailCreditTerms(
+        src.amount ?? src.facilityAmount ?? src.loanAmount ?? 50000,
+        src.merchantPhone || src.phone || src.identifier || '',
+        src.tenorWorkingDays || src.tenorDays || 20
+    );
+    return res.status(200).json({
+        status: 'success',
+        terms
+    });
+}
+
+async function handleSailCreditApplication(req, res) {
+    try {
+        const body = req.body || {};
+        const rawAmount = body.amount ?? body.facilityAmount ?? body.loanAmount ?? 50000;
+        const amount = parseFloat(String(rawAmount).replace(/[^\d.]/g, ''));
+
+        if (!Number.isFinite(amount) || amount < 5000 || amount > 100000) {
+            return res.status(400).json({
+                status: 'error',
+                message: 'Facility amount must be between ₦5,000 and ₦100,000.'
+            });
+        }
+
+        const rawIdentifier = String(
+            body.merchantPhone || body.phone || body.identifier || body.customerIdentifier || body.email || ''
+        ).trim();
+        const cleanPhone = normalizePhoneNumber(rawIdentifier);
+
+        let found = findMerchantAccountByIdentifier({
+            phone: cleanPhone || rawIdentifier,
+            email: rawIdentifier,
+            customerIdentifier: rawIdentifier
+        });
+
+        if (!found.account || !found.key) {
+            found = getOrCreateMasterAccount(
+                rawIdentifier || `ATBL_${cleanPhone || '08022552528'}`,
+                MASTER_SQUAD_NUBAN,
+                body.merchantName || 'Tope Anthony Ogegbo'
+            );
+        }
+
+        const terms = evaluateSailCreditTerms(amount, found.key, body.tenorWorkingDays || 20);
+        const creditId = `SAIL-${Date.now()}`;
+        const nowIso = new Date().toISOString();
+        const day2Start = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+
+        const creditRecord = {
+            creditId,
+            merchantPhone: found.account.phone || found.key,
+            merchantName: found.account.merchantName || body.merchantName || 'Tope Anthony Ogegbo',
+            principalAmount: terms.principalAmount,
+            upfrontInterest: terms.upfrontInterest,
+            upfrontInsurance: terms.upfrontInsurance,
+            totalUpfrontFee: terms.totalUpfrontFee,
+            dailyRepaymentTarget: terms.dailyRepaymentTarget,
+            tenorWorkingDays: terms.tenorWorkingDays,
+            repaymentStartsAt: day2Start,
+            repaymentScheduleNote: '20 Working Days (Starts Day 2 Post-Disbursement)',
+            outstandingPrincipal: terms.principalAmount,
+            repaidAmount: 0,
+            status: 'APPROVED_PENDING_DISBURSEMENT',
+            createdAt: nowIso
+        };
+
+        const facilities = loadCreditFacilities();
+        const merchantKey = found.account.phone || found.key;
+        if (!Array.isArray(facilities[merchantKey])) {
+            facilities[merchantKey] = [];
+        }
+        facilities[merchantKey].unshift(creditRecord);
+        saveCreditFacilities(facilities);
+
+        recordAuditTransaction(creditId, {
+            type: 'SAIL_CREDIT_APPLICATION',
+            service: 'SAIL_CREDIT',
+            merchantPhone: merchantKey,
+            amount: terms.principalAmount,
+            principalAmount: terms.principalAmount,
+            upfrontInterest: terms.upfrontInterest,
+            upfrontInsurance: terms.upfrontInsurance,
+            totalUpfrontFee: terms.totalUpfrontFee,
+            dailyRepaymentTarget: terms.dailyRepaymentTarget,
+            tenorWorkingDays: terms.tenorWorkingDays,
+            status: 'APPROVED_PENDING_DISBURSEMENT'
+        });
+
+        return res.status(201).json({
+            status: 'success',
+            message: `SAIL Credit facility (${creditId}) for ₦${terms.principalAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })} logged for evaluation & settlement.`,
+            creditId,
+            terms,
+            facility: creditRecord
+        });
+    } catch (err) {
+        console.error('❌ SAIL Credit Application Error:', err.message);
+        return res.status(500).json({
+            status: 'error',
+            message: 'Unable to process SAIL Credit application right now.'
+        });
+    }
+}
+
+app.get('/api/v1/credit/quote', handleSailCreditQuote);
+app.post('/api/v1/credit/quote', handleSailCreditQuote);
+
+app.post('/api/v1/credit/apply', handleSailCreditApplication);
+app.post('/api/v1/sail-credit/apply', handleSailCreditApplication);
+
+app.get('/api/v1/credit/status/:identifier', (req, res) => {
+    const rawId = String(req.params.identifier || '').trim();
+    const cleanPhone = normalizePhoneNumber(rawId);
+    const found = findMerchantAccountByIdentifier({
+        phone: cleanPhone || rawId,
+        email: rawId,
+        customerIdentifier: rawId
+    });
+    const merchantKey = found.account?.phone || cleanPhone || rawId;
+    const facilities = loadCreditFacilities();
+    const list = facilities[merchantKey] || [];
+
+    return res.status(200).json({
+        status: 'success',
+        merchantPhone: merchantKey,
+        facilities: list,
+        latest: list[0] || null
+    });
+});
+
+// =========================================================================
 // ⏱️ DYNAMIC 15-MIN NUBAN CHECKOUT, SQUAD WEBHOOKS & AUTO-EPIN RELEASE
 // =========================================================================
 
@@ -1818,8 +1997,7 @@ app.post('/api/v1/ledger/reconcile-squad', (req, res) => {
 
         let found = resolveMerchantForDebit(targetPhone);
         if (!found.account || !found.key) {
-            const seeded = getOrCreateMasterAccount(body.customer_identifier, body.virtual_account_number, body.sender_name);
-            found = seeded;
+            found = getOrCreateMasterAccount(body.customer_identifier, body.virtual_account_number, body.sender_name);
         }
 
         if (entries.length === 0) {
