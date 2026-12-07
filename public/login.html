@@ -28,6 +28,7 @@
 
         button.btn { width: 100%; padding: 14px; background: #38bdf8; color: #0f172a; border: none; border-radius: 8px; font-weight: 800; font-size: 1rem; cursor: pointer; margin-top: 14px; transition: background 0.2s ease; }
         button.btn:hover { background: #0ea5e9; color: #fff; }
+        button.btn:disabled { opacity: 0.65; cursor: not-allowed; }
 
         .auth-footer {
             text-align: center;
@@ -54,18 +55,18 @@
     <form id="loginForm">
         <div class="form-group">
             <label>Phone Number (Username) *</label>
-            <input type="tel" id="phone" placeholder="08022552528" required>
+            <input type="tel" id="phone" placeholder="08022552528" autocomplete="username" required>
         </div>
 
         <div class="form-group">
             <label>Account Password *</label>
             <div class="password-wrapper">
-                <input type="password" id="password" placeholder="••••••••" required>
-                <button type="button" class="toggle-password-btn" onclick="togglePasswordVisibility('password', this)">👁️</button>
+                <input type="password" id="password" placeholder="••••••••" autocomplete="current-password" required>
+                <button type="button" class="toggle-password-btn" onclick="togglePasswordVisibility('password', this)" aria-label="Toggle password visibility">👁️</button>
             </div>
         </div>
 
-        <button type="submit" class="btn">Sign In to Dashboard</button>
+        <button type="submit" class="btn" id="signInBtn">Sign In to Dashboard</button>
 
         <div class="auth-links-row">
             <a href="/register">Create Account (Sign Up)</a>
@@ -79,6 +80,86 @@
 </div>
 
 <script>
+function normalizePhone(rawPhone) {
+    if (!rawPhone) return '';
+    let cleaned = String(rawPhone).trim().replace(/\s+/g, '').replace(/-/g, '');
+    if (cleaned.startsWith('+234')) return '0' + cleaned.slice(4);
+    if (cleaned.startsWith('234')) return '0' + cleaned.slice(3);
+    return cleaned;
+}
+
+function persistMerchantSession(merchantObj) {
+    if (!merchantObj || typeof merchantObj !== 'object') return;
+    const normalizedPhone = normalizePhone(merchantObj.phone || '');
+    const enriched = {
+        ...merchantObj,
+        ...(normalizedPhone ? { phone: normalizedPhone } : {})
+    };
+    const serialized = JSON.stringify(enriched);
+    localStorage.setItem('activeMerchant', serialized);
+    localStorage.setItem('merchantSession', serialized);
+    localStorage.setItem('oneOffAuthenticated', 'true');
+    if (normalizedPhone) {
+        localStorage.setItem('merchantPhone', normalizedPhone);
+    }
+}
+
+function readStoredSession() {
+    const raw = localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession');
+    if (!raw) return null;
+    try {
+        return JSON.parse(raw);
+    } catch (_) {
+        return null;
+    }
+}
+
+async function tryOneOffSessionResume() {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('reauth') === '1') {
+        localStorage.removeItem('oneOffAuthenticated');
+        return;
+    }
+
+    const stored = readStoredSession();
+    const identifier = normalizePhone(
+        localStorage.getItem('merchantPhone') || stored?.phone || stored?.email || ''
+    );
+    const hasOneOffFlag = localStorage.getItem('oneOffAuthenticated') === 'true';
+
+    if (!identifier && !hasOneOffFlag) {
+        return;
+    }
+
+    const phoneInput = document.getElementById('phone');
+    if (phoneInput && identifier) {
+        phoneInput.value = identifier;
+    }
+
+    if (identifier) {
+        try {
+            const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(identifier)}`, {
+                cache: 'no-store'
+            });
+            if (res.ok) {
+                const data = await res.json();
+                if (data.status === 'success' && data.merchant) {
+                    persistMerchantSession(data.merchant);
+                    window.location.replace('/dashboard');
+                    return;
+                }
+            }
+        } catch (_) {
+            // Fall through to cached session resume if offline/transient
+        }
+    }
+
+    if (stored && (stored.phone || stored.email)) {
+        persistMerchantSession(stored);
+        window.location.replace('/dashboard');
+    }
+}
+
 function togglePasswordVisibility(inputId, btn) {
     const input = document.getElementById(inputId);
     if (input.type === 'password') {
@@ -90,16 +171,24 @@ function togglePasswordVisibility(inputId, btn) {
     }
 }
 
+window.addEventListener('DOMContentLoaded', () => {
+    tryOneOffSessionResume();
+});
+
 document.getElementById('loginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const submitBtn = document.getElementById('signInBtn');
+    const originalText = submitBtn.textContent;
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Signing In...';
 
     const payload = {
-        phone: document.getElementById('phone').value.trim(),
+        phone: normalizePhone(document.getElementById('phone').value.trim()),
         password: document.getElementById('password').value
     };
 
     try {
-        const response = await fetch('/api/v1/auth/signin', {
+        let response = await fetch('/api/v1/auth/signin', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -108,20 +197,31 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
             body: JSON.stringify(payload)
         });
 
+        if (response.status === 404) {
+            response = await fetch('/api/v1/auth/login', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json'
+                },
+                body: JSON.stringify(payload)
+            });
+        }
+
         const result = await response.json();
 
         if (response.ok && result.status === 'success') {
-            alert('🎉 Sign in successful! Redirecting to dashboard...');
-            const serialized = JSON.stringify(result.merchant);
-            localStorage.setItem('activeMerchant', serialized);
-            localStorage.setItem('merchantSession', serialized);
-            window.location.href = '/dashboard';
+            persistMerchantSession(result.merchant);
+            window.location.replace('/dashboard');
         } else {
             alert(`Error: ${result.message || 'Invalid credentials'}`);
         }
     } catch (err) {
         console.error('Sign in submit error:', err);
         alert('Failed to connect to authentication server.');
+    } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = originalText;
     }
 });
 </script>
