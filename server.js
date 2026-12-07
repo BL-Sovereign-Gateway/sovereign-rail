@@ -165,10 +165,15 @@ const BETTING_BOOKMAKERS = [
 // 💾 PERSISTENT STORAGE & JSON LEDGER HANDLERS
 // =========================================================================
 
-const DB_FILE = path.join(__dirname, 'database.json');
-const BROADCASTS_FILE = path.join(__dirname, 'broadcasts.json');
-const PROCESSED_TXNS_FILE = path.join(__dirname, 'processed_txns.json');
-const PENDING_ORDERS_FILE = path.join(__dirname, 'pending_orders.json');
+const DATA_DIR = (process.env.DATA_DIR || __dirname).trim();
+if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+const DB_FILE = path.join(DATA_DIR, 'database.json');
+const BROADCASTS_FILE = path.join(DATA_DIR, 'broadcasts.json');
+const PROCESSED_TXNS_FILE = path.join(DATA_DIR, 'processed_txns.json');
+const PENDING_ORDERS_FILE = path.join(DATA_DIR, 'pending_orders.json');
 
 function readJsonSafe(filePath, fallback) {
     try {
@@ -574,22 +579,30 @@ function findMerchantAccountByIdentifier({ phone, email, customerIdentifier, vir
     };
 }
 
-function getOrCreateMasterAccount(customerIdentifier = '5Y3SRS5M', virtualNuban = MASTER_SQUAD_NUBAN, senderName = '') {
+function getOrCreateMasterAccount(customerIdentifier = 'ATBL_08022552528', virtualNuban = MASTER_SQUAD_NUBAN, senderName = '') {
     merchantAccounts = loadAccounts();
+    const derivedPhone = normalizePhoneNumber(
+        String(customerIdentifier || '').replace(new RegExp(`^${SQUAD_VA_PREFIX}[_-]?`, 'i'), '')
+    );
+    const defaultKey = derivedPhone ||
+        (process.env.DEFAULT_MERCHANT_PHONE
+            ? normalizePhoneNumber(process.env.DEFAULT_MERCHANT_PHONE)
+            : '08022552528');
+
+    if (merchantAccounts[defaultKey]) {
+        return { key: defaultKey, account: merchantAccounts[defaultKey] };
+    }
+
     const keys = Object.keys(merchantAccounts);
     if (keys.length > 0) {
         const fallbackKey = keys[keys.length - 1];
         return { key: fallbackKey, account: merchantAccounts[fallbackKey] };
     }
 
-    const defaultKey = process.env.DEFAULT_MERCHANT_PHONE
-        ? normalizePhoneNumber(process.env.DEFAULT_MERCHANT_PHONE)
-        : '08022552528';
-
     const seededAccount = {
         id: `MCH-${Date.now()}`,
         merchantName: String(senderName || 'Tope Anthony Ogegbo').trim() || 'Tope Anthony Ogegbo',
-        customerIdentifier: String(customerIdentifier || '5Y3SRS5M').trim(),
+        customerIdentifier: String(customerIdentifier || `${SQUAD_VA_PREFIX}_${defaultKey}`).trim(),
         email: process.env.SMTP_USER || 'ogegbodegreat@gmail.com',
         phone: defaultKey,
         bankName: CORPORATE_BENEFICIARY_BANK,
@@ -632,7 +645,7 @@ function resolveMerchantForDebit(rawMerchantPhone) {
         };
     }
 
-    const seeded = getOrCreateMasterAccount(cleanPhone || '5Y3SRS5M', MASTER_SQUAD_NUBAN);
+    const seeded = getOrCreateMasterAccount(cleanPhone || 'ATBL_08022552528', MASTER_SQUAD_NUBAN);
     return {
         key: seeded.key,
         account: seeded.account,
@@ -734,7 +747,7 @@ function calculatePrescribedVaCharge(amount) {
 function getSquadRailFee(amount, channel) {
     const ch = (channel || 'pg').toLowerCase();
     const amt = parseFloat(amount);
-    if (ch === 'va' || ch === 'virtual_account') {
+    if (ch === 'va' || ch === 'virtual_account' || ch === 'virtual-account') {
         return Math.min(amt * 0.01, 1000.00);
     }
     if (ch === 'ussd') {
@@ -1123,6 +1136,7 @@ async function fulfillEpinOrder({
 
     recordAuditTransaction(resolvedRef, {
         type: 'EDUCATION_EPIN',
+        service: `EPIN_${upperBoard}_${normalizedPkg.toUpperCase()}`,
         merchantPhone: activeAccount.phone || found.key,
         board: upperBoard,
         packageCode: normalizedPkg,
@@ -1289,6 +1303,7 @@ app.post('/api/v1/auth/signup', async (req, res) => {
 
         recordAuditTransaction(vaResult.customerIdentifier, {
             type: 'MERCHANT_ONBOARDING',
+            service: 'MERCHANT_ONBOARDING',
             merchantPhone: phone,
             virtualNuban: vaResult.nuban,
             corporateBeneficiaryAccount: CORPORATE_BENEFICIARY_ACCOUNT,
@@ -1375,13 +1390,17 @@ app.post('/api/v1/wallet/credit', (req, res) => {
         return res.status(400).json({ status: 'error', message: 'Valid phone/account and positive amount are required.' });
     }
 
-    const found = findMerchantAccountByIdentifier({
+    let found = findMerchantAccountByIdentifier({
         phone: cleanPhone || rawIdentifier,
         customerIdentifier: rawIdentifier,
         virtualNuban: rawIdentifier
     });
     if (!found.account || !found.key) {
-        return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
+        const seeded = getOrCreateMasterAccount(
+            rawIdentifier || `ATBL_${cleanPhone || '08022552528'}`,
+            MASTER_SQUAD_NUBAN
+        );
+        found = seeded;
     }
 
     merchantAccounts = loadAccounts();
@@ -1391,6 +1410,7 @@ app.post('/api/v1/wallet/credit', (req, res) => {
     appendMerchantTransaction(activeAccount, {
         type: 'CREDIT',
         service: 'WALLET_TOPUP',
+        channel: 'WALLET_TOPUP',
         amount,
         principalAmount: amount,
         gatewayCharge: 0,
@@ -1401,12 +1421,15 @@ app.post('/api/v1/wallet/credit', (req, res) => {
     merchantAccounts[found.key] = activeAccount;
     saveAccounts(merchantAccounts);
     recordAuditTransaction(txRef, {
-        type: 'WALLET_TOPUP',
+        type: 'CREDIT',
+        service: 'WALLET_TOPUP',
+        channel: 'WALLET_TOPUP',
         merchantPhone: activeAccount.phone || cleanPhone || found.key,
         amount,
         principalAmount: amount,
         gatewayCharge: 0,
-        status: 'SUCCESS'
+        credited: true,
+        status: 'PAID'
     });
 
     return res.status(200).json({
@@ -1629,14 +1652,31 @@ async function handleSquadWebhook(req, res) {
         let targetKey = found.key;
         let targetAccount = found.account;
 
-        if (!targetAccount && String(data.virtual_account_number || '') === String(MASTER_SQUAD_NUBAN)) {
-            const seeded = getOrCreateMasterAccount(
-                data.customer_identifier,
-                data.virtual_account_number,
-                data.sender_name
+        if (!targetAccount) {
+            const derivedPhone = normalizePhoneNumber(
+                data.customer_phone ||
+                data.mobile_num ||
+                data.phone ||
+                String(data.customer_identifier || '').replace(new RegExp(`^${SQUAD_VA_PREFIX}[_-]?`, 'i'), '') ||
+                '08022552528'
             );
-            targetKey = seeded.key;
-            targetAccount = seeded.account;
+
+            merchantAccounts = loadAccounts();
+            if (derivedPhone && merchantAccounts[derivedPhone]) {
+                targetKey = derivedPhone;
+                targetAccount = merchantAccounts[derivedPhone];
+            } else {
+                const seeded = getOrCreateMasterAccount(
+                    data.customer_identifier || `${SQUAD_VA_PREFIX}_${derivedPhone || '08022552528'}`,
+                    data.virtual_account_number || MASTER_SQUAD_NUBAN,
+                    data.sender_name
+                );
+                targetKey = seeded.key;
+                targetAccount = seeded.account;
+                if (data.virtual_account_number && !targetAccount.virtualNuban) {
+                    targetAccount.virtualNuban = String(data.virtual_account_number).trim();
+                }
+            }
         }
 
         const rawPrincipalNum = !Number.isNaN(rawPrincipal) && rawPrincipal > 0
@@ -1675,6 +1715,7 @@ async function handleSquadWebhook(req, res) {
             appendMerchantTransaction(activeAccount, {
                 type: 'CREDIT',
                 service: 'SQUAD_WEBHOOK_DEPOSIT',
+                channel: data.channel || 'virtual-account',
                 amount: merchantPrincipalCredited,
                 settledAmount: breakdown.settledAmount,
                 principalAmount: breakdown.principalAmount,
@@ -1693,7 +1734,10 @@ async function handleSquadWebhook(req, res) {
         }
 
         recordAuditTransaction(txnKey, {
-            event,
+            event: event || 'virtual_account.credit',
+            type: 'CREDIT',
+            service: 'SQUAD_WEBHOOK_DEPOSIT',
+            channel: data.channel || 'virtual-account',
             amount: merchantPrincipalCredited,
             settledAmount: breakdown.settledAmount,
             principalAmount: breakdown.principalAmount,
@@ -1704,7 +1748,7 @@ async function handleSquadWebhook(req, res) {
             virtualNuban: data.virtual_account_number || targetAccount?.virtualNuban || MASTER_SQUAD_NUBAN,
             senderName: data.sender_name || null,
             credited: Boolean(targetAccount),
-            creditedMerchant: targetAccount?.phone || null,
+            creditedMerchant: targetAccount?.phone || targetKey || null,
             status: 'PAID'
         });
 
@@ -1865,9 +1909,9 @@ app.post('/api/v1/ledger/reconcile-squad', (req, res) => {
 
             recordAuditTransaction(ref, {
                 event: 'virtual_account.credit',
-                type: 'SQUAD_SETTLEMENT_SYNC',
-                channel: 'SQUAD_VA',
+                type: 'CREDIT',
                 service: 'SQUAD_SETTLEMENT_SYNC',
+                channel: 'SQUAD_VA',
                 merchantPhone: resolvedMerchantPhone,
                 amount: merchantPrincipalCredited,
                 settledAmount: settled,
@@ -2244,6 +2288,7 @@ app.post('/api/v1/vtu/purchase', async (req, res) => {
         saveAccounts(merchantAccounts);
         recordAuditTransaction(txRef, {
             type: isData ? 'DATA_BUNDLE' : 'AIRTIME_TOPUP',
+            service: isData ? `DATA_${net}` : `AIRTIME_${net}`,
             merchantPhone: activeAccount.phone || found.key,
             target: cleanTarget,
             amount: totalDebit,
@@ -2507,6 +2552,7 @@ app.post('/api/v1/bills/purchase', async (req, res) => {
         saveAccounts(merchantAccounts);
         recordAuditTransaction(txRef, {
             type: `BILL_${cat}`,
+            service: `${cat}_${providerCode.toUpperCase()}`,
             merchantPhone: activeAccount.phone || found.key,
             target: customerId,
             amount: totalDebit,
@@ -2602,6 +2648,7 @@ app.get('/api/v1/debug/ledger', (req, res) => {
     }));
     res.status(200).json({
         status: 'success',
+        storageDir: DATA_DIR,
         accountCount: summary.length,
         accounts: summary,
         recentTransactions: Object.values(txns).slice(-10)
@@ -2610,6 +2657,7 @@ app.get('/api/v1/debug/ledger', (req, res) => {
 
 app.listen(PORT, () => {
     console.log(`🏛️ @BL SOVEREIGN GATEWAY SERVER RUNNING ON PORT ${PORT}`);
+    console.log(`💾 Storage Directory: ${DATA_DIR}`);
     console.log(`🔗 Squad Base URL: ${SQUAD_BASE_URL} | Prefix: ${SQUAD_VA_PREFIX}`);
     console.log(`🏦 Master Decal NUBAN: ${MASTER_SQUAD_NUBAN} (${MASTER_SQUAD_BANK})`);
     console.log(`🏦 Corporate Beneficiary Account: ${CORPORATE_BENEFICIARY_ACCOUNT} (${CORPORATE_BENEFICIARY_BANK})`);
