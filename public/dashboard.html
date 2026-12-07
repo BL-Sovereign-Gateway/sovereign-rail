@@ -352,7 +352,7 @@
                 <button class="eye-btn" onclick="toggleBalance('credit')" aria-label="Toggle SAIL Credit Line">👁️</button>
             </div>
             <div class="balance-amount" id="creditBalance">₦••••••••</div>
-            <div class="balance-sub" style="color:#f59e0b;">Status: Awaiting Volume</div>
+            <div class="balance-sub" id="creditStatusDisplay" style="color:#f59e0b;">Status: Awaiting Volume</div>
         </div>
     </div>
 
@@ -405,6 +405,7 @@
 <script>
 const MASKED_BALANCE_TEXT = '₦••••••••';
 let merchant = {};
+let sailCreditSummary = { amount: 0, statusLabel: 'Status: Awaiting Volume', latest: null };
 let isLedgerVisible = false;
 let isCreditVisible = false;
 let idleTimer = null;
@@ -502,6 +503,72 @@ function saveMerchantSession(data) {
     }
 }
 
+function formatClinicalCreditStatus(latest) {
+    if (!latest || typeof latest !== 'object') {
+        return { amount: 0, statusLabel: 'Status: Awaiting Volume', latest: null };
+    }
+    const principal = Number(latest.outstandingPrincipal ?? latest.principalAmount ?? 0);
+    const safePrincipal = Number.isFinite(principal) ? principal : 0;
+    const rawStatus = String(latest.status || '').toUpperCase();
+
+    if (rawStatus === 'ACTIVE' || rawStatus === 'DISBURSED') {
+        return {
+            amount: safePrincipal,
+            statusLabel: `Status: Active Facility (${formatNaira(latest.dailyRepaymentTarget || 0)}/day)`,
+            latest
+        };
+    }
+    if (rawStatus === 'APPROVED_PENDING_DISBURSEMENT' || rawStatus === 'APPROVED') {
+        return {
+            amount: safePrincipal,
+            statusLabel: 'Status: Approved — Pending Disbursement (20 Working Days)',
+            latest
+        };
+    }
+    return {
+        amount: safePrincipal,
+        statusLabel: `Status: ${rawStatus || 'Evaluated'}`,
+        latest
+    };
+}
+
+function refreshCreditDisplay() {
+    const el = document.getElementById('creditBalance');
+    const statusEl = document.getElementById('creditStatusDisplay');
+    const formatted = formatNaira(sailCreditSummary.amount || 0);
+    if (el) {
+        el.dataset.maskedValue = formatted;
+        el.textContent = isCreditVisible ? formatted : MASKED_BALANCE_TEXT;
+    }
+    if (statusEl) {
+        statusEl.textContent = sailCreditSummary.statusLabel || 'Status: Awaiting Volume';
+        statusEl.style.color = sailCreditSummary.latest ? '#10b981' : '#f59e0b';
+    }
+}
+
+async function syncSailCreditLineFromServer() {
+    const identifier = normalizePhone(
+        localStorage.getItem('merchantPhone') || merchant.phone || merchant.email || '08022552528'
+    );
+    if (!identifier) return sailCreditSummary;
+
+    try {
+        const res = await fetch(`/api/v1/credit/status/${encodeURIComponent(identifier)}`, {
+            cache: 'no-store'
+        });
+        if (res.ok) {
+            const data = await res.json();
+            if (data.status === 'success') {
+                sailCreditSummary = formatClinicalCreditStatus(data.latest);
+                refreshCreditDisplay();
+            }
+        }
+    } catch (e) {
+        console.warn('SAIL Credit status sync skipped:', e.message);
+    }
+    return sailCreditSummary;
+}
+
 async function syncGatewayLedgerBalance(options = {}) {
     const { reveal = isLedgerVisible, fallbackToDebugLedger = true } = options;
     const normSessionPhone = normalizePhone(
@@ -575,7 +642,10 @@ async function syncGatewayLedgerBalance(options = {}) {
 
 async function syncLiveBalanceFromServer() {
     try {
-        await syncGatewayLedgerBalance({ reveal: isLedgerVisible, fallbackToDebugLedger: true });
+        await Promise.all([
+            syncGatewayLedgerBalance({ reveal: isLedgerVisible, fallbackToDebugLedger: true }),
+            syncSailCreditLineFromServer()
+        ]);
     } catch (e) {
         console.warn('Live balance sync skipped:', e.message);
     }
@@ -605,6 +675,7 @@ async function initSession() {
     document.getElementById('merchantGreeting').textContent = `Hi, ${merchant.merchantName || 'Tope Ogegbo'}`;
     document.getElementById('virtualNubanDisplay').textContent = `GTBank Virtual Account: ${merchant.virtualNuban || '5000759098'}`;
     refreshLedgerDisplay();
+    refreshCreditDisplay();
 
     await syncLiveBalanceFromServer();
 
@@ -643,7 +714,7 @@ function autoLockSession() {
     isLedgerVisible = false;
     isCreditVisible = false;
     refreshLedgerDisplay();
-    document.getElementById('creditBalance').textContent = MASKED_BALANCE_TEXT;
+    refreshCreditDisplay();
 }
 
 function closeModal() {
@@ -654,6 +725,7 @@ function signOut() {
     localStorage.removeItem('activeMerchant');
     localStorage.removeItem('merchantSession');
     localStorage.removeItem('merchantPhone');
+    localStorage.removeItem('oneOffAuthenticated');
     localStorage.removeItem('activeAjoPlan');
     window.location.href = '/login';
 }
@@ -662,12 +734,15 @@ async function toggleBalance(type) {
     if (type === 'ledger') {
         isLedgerVisible = !isLedgerVisible;
         if (isLedgerVisible) {
-            await syncLiveBalanceFromServer();
+            await syncGatewayLedgerBalance({ reveal: true, fallbackToDebugLedger: true });
         }
         refreshLedgerDisplay();
     } else if (type === 'credit') {
         isCreditVisible = !isCreditVisible;
-        document.getElementById('creditBalance').textContent = isCreditVisible ? formatNaira(0) : MASKED_BALANCE_TEXT;
+        if (isCreditVisible) {
+            await syncSailCreditLineFromServer();
+        }
+        refreshCreditDisplay();
     }
 }
 
@@ -681,7 +756,7 @@ function refreshLedgerDisplay() {
 }
 
 async function openFundModal() {
-    await syncLiveBalanceFromServer();
+    await syncGatewayLedgerBalance({ reveal: isLedgerVisible, fallbackToDebugLedger: true });
     const modalTitle = document.getElementById('modalTitle');
     const modalBody = document.getElementById('modalBody');
     const ussd = merchant.ussdCode || '*737*35*411727*Amount#';
@@ -854,74 +929,71 @@ async function downloadBankStatement() {
         }
 
         if (!rawTxns.length) {
-            const dbgRes = await fetch('/api/v1/debug/ledger', { cache: 'no-store' });
-            if (dbgRes.ok) {
-                const dbg = await dbgRes.json();
-                rawTxns = Array.isArray(dbg.recentTransactions) ? dbg.recentTransactions : [];
+            const auditRes = await fetch('/api/v1/audit/transactions', { cache: 'no-store' });
+            if (auditRes.ok) {
+                const auditData = await auditRes.json();
+                rawTxns = Object.values(auditData.transactions || {});
             }
         }
 
-        if (!rawTxns.length && Array.isArray(merchant.transactions) && merchant.transactions.length) {
-            rawTxns = merchant.transactions;
-        }
+        const entries = rawTxns.map(normalizeStatementEntry);
+        const computedSettled = totalSettled > 0
+            ? totalSettled
+            : entries.reduce((sum, e) => sum + e.settled, 0);
 
-        const txns = rawTxns.map(normalizeStatementEntry);
-        const computedSettled = txns.reduce((sum, t) => sum + t.settled, 0);
-        if (Number.isNaN(totalSettled) || (totalSettled === 0 && computedSettled > 0)) {
-            totalSettled = computedSettled;
-        }
-
-        const rows = [
-            ['Reference', 'Service / Channel', 'Recipient / Counterparty', 'Principal (NGN)', 'Settled (NGN)', 'Status', 'Settlement Window', 'Timestamp'],
-            ...txns.map(t => [
-                t.ref,
-                t.serviceOrChannel,
-                t.recipient,
-                t.principal.toFixed(2),
-                t.settled.toFixed(2),
-                t.status,
-                t.settlementWindow,
-                t.timestamp
-            ])
+        const csvRows = [
+            ['Reference', 'Service / Channel', 'Recipient / Account', 'Principal (NGN)', 'Settled (NGN)', 'Status', 'Timestamp']
         ];
-        const csv = rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
-        window.__latestBankStatementCsv = csv;
+        entries.forEach(e => {
+            csvRows.push([
+                e.ref,
+                e.serviceOrChannel,
+                e.recipient,
+                e.principal.toFixed(2),
+                e.settled.toFixed(2),
+                e.status,
+                e.timestamp
+            ]);
+        });
+        window.__latestBankStatementCsv = csvRows
+            .map(row => row.map(cell => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
+            .join('\n');
 
-        const previewRowsHtml = txns.length
-            ? txns.slice(0, 15).map(t => `
-                <tr style="border-bottom:1px solid #334155;">
-                    <td style="padding:8px 6px; font-family:monospace; font-size:0.72rem; color:#38bdf8;">${t.ref}</td>
-                    <td style="padding:8px 6px; font-size:0.75rem;">${t.serviceOrChannel}</td>
-                    <td style="padding:8px 6px; font-size:0.75rem; color:#10b981; font-weight:700;">${formatNaira(t.settled)}</td>
-                    <td style="padding:8px 6px; font-size:0.72rem; color:#cbd5e1;">${t.status}</td>
+        const rowsHtml = entries.length
+            ? entries.slice(0, 12).map(e => `
+                <tr>
+                    <td style="padding:8px; border-bottom:1px solid #334155; font-family:monospace; font-size:0.75rem;">${e.ref}</td>
+                    <td style="padding:8px; border-bottom:1px solid #334155; font-size:0.75rem;">${e.serviceOrChannel}</td>
+                    <td style="padding:8px; border-bottom:1px solid #334155; font-size:0.75rem; font-weight:700;">${formatNaira(e.settled)}</td>
+                    <td style="padding:8px; border-bottom:1px solid #334155; font-size:0.75rem; color:#10b981;">${e.status}</td>
                 </tr>
             `).join('')
-            : `<tr><td colspan="4" style="padding:14px; text-align:center; color:#94a3b8;">No ledger transactions recorded yet.</td></tr>`;
+            : `<tr><td colspan="4" style="padding:14px; color:#94a3b8;">No ledger transactions recorded yet.</td></tr>`;
 
         modalBody.innerHTML = `
-            <div style="background:#0f172a; border:1px solid #334155; border-radius:10px; padding:12px; text-align:left; margin-bottom:12px; max-height:280px; overflow-y:auto;">
-                <div style="display:flex; justify-content:space-between; font-size:0.78rem; color:#94a3b8; margin-bottom:8px;">
-                    <span>Total Transactions: <b style="color:#fff;">${txns.length}</b></span>
-                    <span>Total Settled: <b style="color:#10b981;">${formatNaira(totalSettled)}</b></span>
-                </div>
-                <table style="width:100%; border-collapse:collapse;">
+            <div style="text-align:left; font-size:0.8rem; color:#cbd5e1; margin-bottom:12px;">
+                <p><b>Total Transactions:</b> ${entries.length} &nbsp;|&nbsp; <b>Total Settled:</b> ${formatNaira(computedSettled)}</p>
+            </div>
+            <div style="max-height:260px; overflow-y:auto; background:#0f172a; border:1px solid #334155; border-radius:8px; margin-bottom:12px;">
+                <table style="width:100%; border-collapse:collapse; text-align:left;">
                     <thead>
-                        <tr style="border-bottom:1px solid #475569; color:#94a3b8; font-size:0.72rem; text-align:left;">
-                            <th style="padding:6px;">Ref</th>
-                            <th style="padding:6px;">Service / Channel</th>
-                            <th style="padding:6px;">Amount</th>
-                            <th style="padding:6px;">Status</th>
+                        <tr style="background:#1e293b; color:#94a3b8; font-size:0.72rem; text-transform:uppercase;">
+                            <th style="padding:8px;">Ref</th>
+                            <th style="padding:8px;">Service / Channel</th>
+                            <th style="padding:8px;">Amount</th>
+                            <th style="padding:8px;">Status</th>
                         </tr>
                     </thead>
-                    <tbody>${previewRowsHtml}</tbody>
+                    <tbody>${rowsHtml}</tbody>
                 </table>
             </div>
-            <button onclick="confirmBankStatementDownload()" class="modal-btn" style="background:#0ea5e9; font-weight:800; width:100%; margin-top:0;">⬇️ Download Bank Statement (CSV)</button>
+            <button onclick="confirmBankStatementDownload()" class="modal-btn" style="background:#10b981; width:100%; margin-top:0;">⬇️ Download Statement CSV</button>
         `;
-    } catch (e) {
-        modalBody.innerHTML = `<p style="color:#ef4444; padding:12px;">Unable to load bank statement right now.</p>`;
+    } catch (err) {
+        modalBody.innerHTML = `<p style="color:#ef4444;">Unable to load bank statement preview right now.</p>`;
     }
 }
 </script>
+
 </body>
 </html>
