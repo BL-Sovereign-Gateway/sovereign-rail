@@ -69,6 +69,11 @@ const CLUBKONNECT_REST_BASE_URL = (
 ).trim().replace(/\/+$/, '');
 const CLUBKONNECT_REST_BEARER = (process.env.CLUBKONNECT_REST_BEARER || '').trim();
 
+// Corporate GTBank Settlement Account (Mandatory Squad beneficiary_account for all VA creations)
+const CORPORATE_BENEFICIARY_ACCOUNT = (process.env.CORPORATE_BENEFICIARY_ACCOUNT || '3006003043').replace(/\D/g, '') || '3006003043';
+const CORPORATE_BENEFICIARY_BANK = (process.env.CORPORATE_BENEFICIARY_BANK || 'Guaranty Trust Bank (GTBank)').trim();
+
+// Master Squad Decal Virtual Account (Fallback NUBAN)
 const MASTER_SQUAD_NUBAN = (process.env.MASTER_SQUAD_NUBAN || '5000759098').trim();
 const MASTER_SQUAD_BANK = (process.env.MASTER_SQUAD_BANK || 'GTCO (Guaranty Trust Bank)').trim();
 const MASTER_SQUAD_ACCOUNT_NAME = (process.env.MASTER_SQUAD_ACCOUNT_NAME || 'ALL TIME BUSINESS LTD').trim();
@@ -585,6 +590,8 @@ function getOrCreateMasterAccount(customerIdentifier = '5Y3SRS5M', virtualNuban 
         customerIdentifier: String(customerIdentifier || '5Y3SRS5M').trim(),
         email: process.env.SMTP_USER || 'ogegbodegreat@gmail.com',
         phone: defaultKey,
+        bankName: CORPORATE_BENEFICIARY_BANK,
+        settlementAccount: CORPORATE_BENEFICIARY_ACCOUNT,
         virtualNuban: String(virtualNuban || MASTER_SQUAD_NUBAN).trim(),
         virtualBank: MASTER_SQUAD_BANK,
         virtualAccountName: MASTER_SQUAD_ACCOUNT_NAME,
@@ -752,10 +759,8 @@ async function generateSquadVirtualAccount(merchantData) {
         merchantData.dob || process.env.MERCHANT_DOB || '01/01/1990'
     );
 
-    const rawBeneficiary = String(
-        merchantData.beneficiaryAccount || merchantData.settlementAccount || ''
-    ).replace(/\D/g, '');
-    const beneficiaryAccount = rawBeneficiary || MASTER_SQUAD_NUBAN;
+    // Squad requirement: beneficiary_account MUST ALWAYS be ALL TIME BUSINESS LTD's GTBank corporate account (3006003043)
+    const beneficiaryAccount = CORPORATE_BENEFICIARY_ACCOUNT;
 
     const payload = {
         customer_identifier: customerIdentifier,
@@ -772,7 +777,7 @@ async function generateSquadVirtualAccount(merchantData) {
     };
 
     try {
-        console.log(`💳 Sending Payload to Squad API [${SQUAD_BASE_URL}/virtual-account] for ${customerIdentifier}`);
+        console.log(`💳 Sending Payload to Squad API [${SQUAD_BASE_URL}/virtual-account] for ${customerIdentifier} | Beneficiary: ${beneficiaryAccount}`);
         const response = await axios.post(`${SQUAD_BASE_URL}/virtual-account`, payload, {
             headers: {
                 Authorization: `Bearer ${SQUAD_SECRET_KEY}`,
@@ -789,6 +794,7 @@ async function generateSquadVirtualAccount(merchantData) {
                 bank: vaData.bank_name || MASTER_SQUAD_BANK,
                 accountName: vaData.account_name || `${SQUAD_VA_PREFIX}/${merchantData.merchantName}`,
                 customerIdentifier,
+                beneficiaryAccount,
                 vaStatus: 'ACTIVE'
             };
         }
@@ -805,6 +811,7 @@ async function generateSquadVirtualAccount(merchantData) {
             bank: MASTER_SQUAD_BANK,
             accountName: `${MASTER_SQUAD_ACCOUNT_NAME} (${customerIdentifier})`,
             customerIdentifier,
+            beneficiaryAccount,
             vaStatus: 'PENDING_SQUAD_ACTIVATION',
             squadNote: apiMsg
         };
@@ -819,8 +826,7 @@ async function createDynamicSquadCheckoutVA({
     dob,
     bvn,
     gender,
-    address,
-    beneficiaryAccount
+    address
 }) {
     const formattedDob = normalizeSquadDob(
         dob || process.env.MERCHANT_DOB || '01/01/1990'
@@ -835,7 +841,7 @@ async function createDynamicSquadCheckoutVA({
         dob: formattedDob,
         gender: String(gender || '1').trim(),
         address: String(address || 'Lagos, Nigeria').trim(),
-        beneficiary_account: String(beneficiaryAccount || MASTER_SQUAD_NUBAN).replace(/\D/g, '') || MASTER_SQUAD_NUBAN
+        beneficiary_account: CORPORATE_BENEFICIARY_ACCOUNT
     };
 
     const dynRes = await axios.post(
@@ -1224,9 +1230,7 @@ app.post('/api/v1/auth/signup', async (req, res) => {
             bvn,
             dob,
             gender,
-            address,
-            bankName,
-            settlementAccount
+            address
         });
 
         const hashedPassword = password ? bcrypt.hashSync(password, 10) : '';
@@ -1243,6 +1247,7 @@ app.post('/api/v1/auth/signup', async (req, res) => {
             address,
             bankName,
             settlementAccount,
+            corporateBeneficiaryAccount: CORPORATE_BENEFICIARY_ACCOUNT,
             virtualNuban: vaResult.nuban,
             virtualBank: vaResult.bank,
             virtualAccountName: vaResult.accountName,
@@ -1260,6 +1265,7 @@ app.post('/api/v1/auth/signup', async (req, res) => {
             type: 'MERCHANT_ONBOARDING',
             merchantPhone: phone,
             virtualNuban: vaResult.nuban,
+            corporateBeneficiaryAccount: CORPORATE_BENEFICIARY_ACCOUNT,
             vaStatus: vaResult.vaStatus,
             amount: 0
         });
@@ -1270,7 +1276,7 @@ app.post('/api/v1/auth/signup', async (req, res) => {
             `<p>Hello <strong>${merchantName}</strong>,</p>
              <p>Your merchant profile has been onboarded on <strong>@BL SOVEREIGN GATEWAY</strong> (ALL TIME BUSINESS LTD, RC: 950444).</p>
              <p><strong>Customer Identifier:</strong> ${vaResult.customerIdentifier}<br/>
-             <strong>Settlement / Checkout NUBAN:</strong> ${vaResult.nuban} (${vaResult.bank})</p>`
+             <strong>Virtual NUBAN:</strong> ${vaResult.nuban} (${vaResult.bank})</p>`
         );
 
         return res.status(201).json({
@@ -1423,8 +1429,7 @@ app.post('/api/v1/checkout/dynamic-account', async (req, res) => {
                 dob: body.dob || merchantLookup.account?.dob || process.env.MERCHANT_DOB,
                 bvn: body.bvn || merchantLookup.account?.bvn || process.env.MERCHANT_BVN,
                 gender: body.gender || merchantLookup.account?.gender || '1',
-                address: body.address || merchantLookup.account?.address || 'Lagos, Nigeria',
-                beneficiaryAccount: merchantLookup.account?.settlementAccount || MASTER_SQUAD_NUBAN
+                address: body.address || merchantLookup.account?.address || 'Lagos, Nigeria'
             });
 
             const d = dynData?.data || {};
@@ -2456,6 +2461,8 @@ app.get('/api/v1/audit/transactions', (req, res) => {
             bank: MASTER_SQUAD_BANK,
             accountName: MASTER_SQUAD_ACCOUNT_NAME,
             ussdCode: MASTER_SQUAD_USSD_MERCHANT_CODE,
+            corporateBeneficiaryAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+            corporateBeneficiaryBank: CORPORATE_BENEFICIARY_BANK,
             accessBankSweepAccount: ACCESS_BANK_DESTINATION_ACCOUNT,
             subaccountCode: BL_SOVEREIGN_SUBACCOUNT_CODE
         },
@@ -2472,6 +2479,7 @@ app.get('/api/v1/debug/ledger', (req, res) => {
         email: acc.email,
         customerIdentifier: acc.customerIdentifier,
         virtualNuban: acc.virtualNuban,
+        corporateBeneficiaryAccount: acc.corporateBeneficiaryAccount || CORPORATE_BENEFICIARY_ACCOUNT,
         vaStatus: acc.vaStatus,
         balance: acc.balance
     }));
@@ -2487,6 +2495,7 @@ app.listen(PORT, () => {
     console.log(`🏛️ @BL SOVEREIGN GATEWAY SERVER RUNNING ON PORT ${PORT}`);
     console.log(`🔗 Squad Base URL: ${SQUAD_BASE_URL} | Prefix: ${SQUAD_VA_PREFIX}`);
     console.log(`🏦 Master Decal NUBAN: ${MASTER_SQUAD_NUBAN} (${MASTER_SQUAD_BANK})`);
+    console.log(`🏦 Corporate Beneficiary Account: ${CORPORATE_BENEFICIARY_ACCOUNT} (${CORPORATE_BENEFICIARY_BANK})`);
     handshakeClubKonnect().then((hs) => {
         console.log(`🔌 ClubKonnect [${hs.userId}] Handshake (${hs.mode}):`, hs.ok ? 'CONNECTED' : hs.message);
     });
