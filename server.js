@@ -1256,6 +1256,7 @@ app.post('/api/v1/auth/signup', async (req, res) => {
             return res.status(200).json({
                 status: 'success',
                 message: 'Merchant account already registered; session restored.',
+                oneOffSignIn: true,
                 requiresDedicatedVa: existingLookup.account.vaStatus !== 'ACTIVE',
                 merchant: existingLookup.account
             });
@@ -1323,6 +1324,7 @@ app.post('/api/v1/auth/signup', async (req, res) => {
         return res.status(201).json({
             status: 'success',
             message: 'Merchant onboarded successfully.',
+            oneOffSignIn: true,
             requiresDedicatedVa: vaResult.vaStatus !== 'ACTIVE',
             merchant: newMerchant
         });
@@ -1332,10 +1334,13 @@ app.post('/api/v1/auth/signup', async (req, res) => {
     }
 });
 
-app.post('/api/v1/auth/login', (req, res) => {
+function handleMerchantLogin(req, res) {
     const body = req.body || {};
-    const identifier = String(body.identifier || body.phone || body.email || body.customerIdentifier || '').trim();
+    const identifier = String(
+        body.identifier || body.phone || body.email || body.customerIdentifier || body.virtualNuban || ''
+    ).trim();
     const password = String(body.password || '');
+    const isOneOffRequest = Boolean(body.oneOffSignIn || body.postOnboarding || body.autoResume);
 
     const found = findMerchantAccountByIdentifier({
         phone: identifier,
@@ -1356,10 +1361,19 @@ app.post('/api/v1/auth/login', (req, res) => {
         if (!valid) {
             return res.status(401).json({ status: 'error', message: 'Invalid password.' });
         }
+    } else if (found.account.password && !password && !isOneOffRequest) {
+        return res.status(401).json({ status: 'error', message: 'Account password is required.' });
     }
 
-    return res.status(200).json({ status: 'success', merchant: found.account });
-});
+    return res.status(200).json({
+        status: 'success',
+        oneOffSignIn: true,
+        merchant: found.account
+    });
+}
+
+app.post('/api/v1/auth/login', handleMerchantLogin);
+app.post('/api/v1/auth/signin', handleMerchantLogin);
 
 app.get('/api/v1/merchant/balance/:phone', (req, res) => {
     const lookupValue = String(req.params.phone || '').trim();
