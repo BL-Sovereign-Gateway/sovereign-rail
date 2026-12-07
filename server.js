@@ -69,11 +69,9 @@ const CLUBKONNECT_REST_BASE_URL = (
 ).trim().replace(/\/+$/, '');
 const CLUBKONNECT_REST_BEARER = (process.env.CLUBKONNECT_REST_BEARER || '').trim();
 
-// Corporate GTBank Settlement Account (Mandatory Squad beneficiary_account for all VA creations)
 const CORPORATE_BENEFICIARY_ACCOUNT = (process.env.CORPORATE_BENEFICIARY_ACCOUNT || '3006003043').replace(/\D/g, '') || '3006003043';
 const CORPORATE_BENEFICIARY_BANK = (process.env.CORPORATE_BENEFICIARY_BANK || 'Guaranty Trust Bank (GTBank)').trim();
 
-// Master Squad Decal Virtual Account (Fallback NUBAN)
 const MASTER_SQUAD_NUBAN = (process.env.MASTER_SQUAD_NUBAN || '5000759098').trim();
 const MASTER_SQUAD_BANK = (process.env.MASTER_SQUAD_BANK || 'GTCO (Guaranty Trust Bank)').trim();
 const MASTER_SQUAD_ACCOUNT_NAME = (process.env.MASTER_SQUAD_ACCOUNT_NAME || 'ALL TIME BUSINESS LTD').trim();
@@ -762,7 +760,6 @@ function getSquadRailFee(amount, channel) {
     return Math.min(amt * 0.012, 1500.00);
 }
 
-// Adds gateway charges + Squad rail fee/VAT on top of principal so merchant principal remains intact
 function calculateMerchantPayableAmount(principalAmount, channel = 'va') {
     const amount = parseFloat(principalAmount);
     if (isNaN(amount) || amount <= 0) return 0;
@@ -798,7 +795,6 @@ async function generateSquadVirtualAccount(merchantData) {
         merchantData.dob || process.env.MERCHANT_DOB || '01/01/1990'
     );
 
-    // Squad requirement: beneficiary_account MUST ALWAYS be ALL TIME BUSINESS LTD's GTBank corporate account (3006003043)
     const beneficiaryAccount = CORPORATE_BENEFICIARY_ACCOUNT;
 
     const payload = {
@@ -926,7 +922,6 @@ async function createDynamicSquadCheckoutVA({
 // =========================================================================
 
 const AJO_DATA_DIR = typeof DATA_DIR !== 'undefined' ? DATA_DIR : __dirname;
-const AJO_PLANS_FILE = path.join(AJO_DATA_DIR, 'ajo_plans.json');
 const AJO_ACCOUNTS_FILE = typeof DB_FILE !== 'undefined' ? DB_FILE : path.join(AJO_DATA_DIR, 'database.json');
 const AJO_TXNS_FILE = typeof PROCESSED_TXNS_FILE !== 'undefined' ? PROCESSED_TXNS_FILE : path.join(AJO_DATA_DIR, 'processed_txns.json');
 const AJO_TERMS_VERSION = 'AJO-TC-2026.12-UNIFIED';
@@ -1020,11 +1015,19 @@ function ajoSaveAccountsMap(map) {
 }
 
 function ajoLoadPlans() {
+    if (typeof loadAjoPlans === 'function') {
+        const loaded = loadAjoPlans();
+        if (loaded && typeof loaded === 'object') return loaded;
+    }
     const data = ajoSafeRead(AJO_PLANS_FILE, {});
     return data && typeof data === 'object' ? data : {};
 }
 
 function ajoSavePlans(plans) {
+    if (typeof saveAjoPlans === 'function') {
+        saveAjoPlans(plans);
+        return;
+    }
     ajoSafeWrite(AJO_PLANS_FILE, plans);
 }
 
@@ -1059,7 +1062,7 @@ function ajoResolveMerchant(rawIdentifier = '', fallbackName = AJO_DEFAULT_NAME)
     }
 
     if (typeof getOrCreateMasterAccount === 'function') {
-        const masterNuban = typeof MASTER_SQUAD_NUBAN !== 'undefined' ? MASTER_SQUAD_NUBAN : '0000000000';
+        const masterNuban = typeof MASTER_SQUAD_NUBAN !== 'undefined' ? MASTER_SQUAD_NUBAN : '5000759098';
         const created = getOrCreateMasterAccount(cleanPhone, masterNuban, fallbackName);
         const createdKey = created?.key || cleanPhone;
         const createdAcc = created?.account || {
@@ -1714,6 +1717,101 @@ app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (r
         return res.status(500).json({ status: 'error', message: 'Unable to process Ajo payout.' });
     }
 });
+
+// =========================================================================
+// 🛡️ DASHBOARD SUPPORT ROUTES & CRASH GUARDS (ONE-FIT-FOR-ALL)
+// =========================================================================
+
+app.get(['/api/v1/ajo/current-month', '/api/ajo/current-month'], (req, res) => {
+    try {
+        const cycle = ajoCycleDetails();
+        return res.status(200).json({
+            status: 'success',
+            monthName: cycle.monthName,
+            year: cycle.year,
+            daysInMonth: cycle.daysInMonth
+        });
+    } catch (err) {
+        console.error('❌ AJO Current Month Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to resolve active cycle month.' });
+    }
+});
+
+app.get([
+    '/api/v1/merchant/balance',
+    '/api/v1/merchant/balance/:identifier',
+    '/api/merchant/balance',
+    '/api/merchant/balance/:identifier'
+], (req, res) => {
+    try {
+        const rawId = ajoExtractIdentifier(req);
+        const resolved = ajoResolveMerchant(rawId);
+        const acc = resolved.account || {};
+        return res.status(200).json({
+            status: 'success',
+            balance: ajoRound(acc.balance || 0),
+            virtualNuban: acc.virtualNuban || MASTER_SQUAD_NUBAN,
+            virtualBank: acc.virtualBank || MASTER_SQUAD_BANK,
+            merchant: acc
+        });
+    } catch (err) {
+        console.error('❌ Merchant Balance Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to fetch merchant balance.' });
+    }
+});
+
+app.get([
+    '/api/v1/credit/status',
+    '/api/v1/credit/status/:identifier',
+    '/api/credit/status',
+    '/api/credit/status/:identifier'
+], (req, res) => {
+    try {
+        const rawId = ajoExtractIdentifier(req);
+        const cleanPhone = ajoNormalizePhone(rawId);
+        const facilities = readJsonSafe(CREDIT_FACILITIES_FILE, {});
+        const rawEntry = facilities[cleanPhone];
+        const list = Array.isArray(rawEntry)
+            ? rawEntry
+            : (rawEntry && typeof rawEntry === 'object' ? [rawEntry] : []);
+        return res.status(200).json({
+            status: 'success',
+            latest: list[0] || null
+        });
+    } catch (err) {
+        console.error('❌ Credit Status Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to fetch credit status.' });
+    }
+});
+
+app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
+    try {
+        const map = ajoLoadAccountsMap();
+        const accounts = Object.keys(map).map((k) => ({
+            key: k,
+            ...(map[k] || {})
+        }));
+        return res.status(200).json({
+            status: 'success',
+            accounts
+        });
+    } catch (err) {
+        console.error('❌ Debug Ledger Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to read ledger debug data.' });
+    }
+});
+
+if (!process.listenerCount('uncaughtException')) {
+    process.on('uncaughtException', (err) => {
+        console.error('💥 Uncaught Exception:', err.stack || err.message);
+    });
+}
+
+if (!process.listenerCount('unhandledRejection')) {
+    process.on('unhandledRejection', (reason) => {
+        console.error('💥 Unhandled Rejection:', reason);
+    });
+}
 
 app.listen(PORT, () => {
     console.log(`🏺 @BL SOVEREIGN GATEWAY server running on port ${PORT}`);
