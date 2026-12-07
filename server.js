@@ -1639,7 +1639,6 @@ async function handleSquadWebhook(req, res) {
             targetAccount = seeded.account;
         }
 
-        // Preserve merchant principal intact: use order principal if matched, else webhook principal_amount / paidAmount
         const rawPrincipalNum = !Number.isNaN(rawPrincipal) && rawPrincipal > 0
             ? Math.round(rawPrincipal * 100) / 100
             : Math.round(paidAmount * 100) / 100;
