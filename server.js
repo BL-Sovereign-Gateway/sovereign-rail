@@ -79,6 +79,8 @@ const MASTER_SQUAD_BANK = (process.env.MASTER_SQUAD_BANK || 'GTCO (Guaranty Trus
 const MASTER_SQUAD_ACCOUNT_NAME = (process.env.MASTER_SQUAD_ACCOUNT_NAME || 'ALL TIME BUSINESS LTD').trim();
 const MASTER_SQUAD_USSD_MERCHANT_CODE = (process.env.MASTER_SQUAD_USSD_MERCHANT_CODE || '411727').trim();
 const VAT_RATE = 0.075;
+const VA_CHARGE_PERCENT = Math.max(0, Number(process.env.VA_CHARGE_PERCENT || 0) || 0);
+const VA_CHARGE_CAP = Math.max(0, Number(process.env.VA_CHARGE_CAP || 0) || 0);
 
 const NIGERIAN_BANKS = [
     "Access Bank Plc",
@@ -705,7 +707,7 @@ function recordAuditTransaction(txRef, details = {}) {
 }
 
 // =========================================================================
-// 🧮 FEE CALCULATION & TIERED MARKUP ENGINE (@BL SOVEREIGN + SQUAD + VAT)
+// 🧮 FEE CALCULATION, VA CHARGES & TIERED MARKUP ENGINE
 // =========================================================================
 
 function getBLSovereignFee(amount) {
@@ -714,6 +716,19 @@ function getBLSovereignFee(amount) {
     if (amt <= 20000) return 20.00;
     if (amt <= 50000) return 25.00;
     return 30.00;
+}
+
+function calculatePrescribedVaCharge(amount) {
+    const amt = parseFloat(amount);
+    if (isNaN(amt) || amt <= 0) return 0;
+
+    const tieredFee = getBLSovereignFee(amt);
+    let pctFee = VA_CHARGE_PERCENT > 0 ? amt * (VA_CHARGE_PERCENT / 100) : 0;
+    if (VA_CHARGE_CAP > 0 && pctFee > VA_CHARGE_CAP) {
+        pctFee = VA_CHARGE_CAP;
+    }
+
+    return Math.round((tieredFee + pctFee) * 100) / 100;
 }
 
 function getSquadRailFee(amount, channel) {
@@ -1021,12 +1036,14 @@ async function fulfillEpinOrder({
 
     merchantAccounts = loadAccounts();
     const activeAccount = merchantAccounts[found.key] || found.account;
+    const vaCharge = debitWallet ? calculatePrescribedVaCharge(chargeAmount) : 0;
+    const totalDebit = Math.round((chargeAmount + vaCharge) * 100) / 100;
     let currentBalance = Number(activeAccount.balance || 0);
-    if (debitWallet && currentBalance < chargeAmount) {
+    if (debitWallet && currentBalance < totalDebit) {
         return {
             ok: false,
             status: 400,
-            message: `Insufficient gateway wallet balance (Available: ₦${currentBalance.toFixed(2)}, Required: ₦${chargeAmount.toFixed(2)}).`
+            message: `Insufficient gateway wallet balance (Available: ₦${currentBalance.toFixed(2)}, Required: ₦${totalDebit.toFixed(2)} including ₦${vaCharge.toFixed(2)} VA charge).`
         };
     }
 
@@ -1075,7 +1092,7 @@ async function fulfillEpinOrder({
     }
 
     if (debitWallet) {
-        currentBalance = Math.round((currentBalance - chargeAmount) * 100) / 100;
+        currentBalance = Math.round((currentBalance - totalDebit) * 100) / 100;
         activeAccount.balance = currentBalance;
     }
 
@@ -1087,7 +1104,9 @@ async function fulfillEpinOrder({
         service: `EPIN_${upperBoard}_${normalizedPkg.toUpperCase()}`,
         target: cleanRecipientPhone,
         profileCode: cleanProfileCode || null,
-        amount: chargeAmount,
+        amount: debitWallet ? totalDebit : chargeAmount,
+        principalAmount: chargeAmount,
+        gatewayCharge: vaCharge,
         newBalance: activeAccount.balance,
         epin: ledgerPin,
         reference: resolvedRef,
@@ -1104,7 +1123,9 @@ async function fulfillEpinOrder({
         packageCode: normalizedPkg,
         profileCode: cleanProfileCode || null,
         recipientPhone: cleanRecipientPhone,
-        amount: chargeAmount,
+        amount: debitWallet ? totalDebit : chargeAmount,
+        principalAmount: chargeAmount,
+        gatewayCharge: vaCharge,
         epin: epinValue || null,
         providerResponse,
         status: txStatus
@@ -1553,7 +1574,7 @@ async function handleSquadWebhook(req, res) {
     const indicator = String(data.transaction_indicator || '').toUpperCase();
     const isDebit = indicator === 'D' || event.includes('debit') || event.includes('failed');
 
-    console.log(`📩 Squad Webhook [${event || indicator}] Ref: ${ref || '(none)'} | Paid: ₦${paidAmount}`);
+    console.log(`📩 Squad Webhook [${event || indicator}] Ref: ${ref || '(none)'} | Settled: ₦${paidAmount}`);
 
     pendingOrders = loadPendingOrders();
     processedTxns = loadProcessedTxns();
@@ -1598,16 +1619,28 @@ async function handleSquadWebhook(req, res) {
             targetAccount = seeded.account;
         }
 
+        const principalVal = !isNaN(rawPrincipal) && rawPrincipal > 0 ? rawPrincipal : paidAmount;
+        const squadFeeVal = Math.max(
+            0,
+            Math.round(((parseFloat(data.fee_charged) || Math.max(0, principalVal - paidAmount)) || 0) * 100) / 100
+        );
+        const gatewayCharge = calculatePrescribedVaCharge(principalVal);
+        const netCredited = Math.max(0, Math.round((paidAmount - gatewayCharge) * 100) / 100);
+
         merchantAccounts = loadAccounts();
         if (targetAccount && targetKey) {
             const activeAccount = merchantAccounts[targetKey] || targetAccount;
-            activeAccount.balance = Math.round((Number(activeAccount.balance || 0) + paidAmount) * 100) / 100;
+            activeAccount.balance = Math.round((Number(activeAccount.balance || 0) + netCredited) * 100) / 100;
             appendMerchantTransaction(activeAccount, {
                 type: 'CREDIT',
                 service: 'SQUAD_WEBHOOK_DEPOSIT',
-                amount: paidAmount,
-                principalAmount: !isNaN(rawPrincipal) && rawPrincipal > 0 ? rawPrincipal : paidAmount,
-                feeCharged: parseFloat(data.fee_charged || 0) || 0,
+                amount: netCredited,
+                settledAmount: paidAmount,
+                principalAmount: principalVal,
+                squadFee: squadFeeVal,
+                feeCharged: squadFeeVal,
+                gatewayCharge,
+                netCredited,
                 senderName: data.sender_name || null,
                 virtualNuban: data.virtual_account_number || activeAccount.virtualNuban || MASTER_SQUAD_NUBAN,
                 newBalance: activeAccount.balance,
@@ -1620,8 +1653,13 @@ async function handleSquadWebhook(req, res) {
 
         recordAuditTransaction(txnKey, {
             event,
-            amount: paidAmount,
-            principalAmount: !isNaN(rawPrincipal) && rawPrincipal > 0 ? rawPrincipal : paidAmount,
+            amount: netCredited,
+            settledAmount: paidAmount,
+            principalAmount: principalVal,
+            squadFee: squadFeeVal,
+            feeCharged: squadFeeVal,
+            gatewayCharge,
+            netCredited,
             virtualNuban: data.virtual_account_number || targetAccount?.virtualNuban || MASTER_SQUAD_NUBAN,
             senderName: data.sender_name || null,
             credited: Boolean(targetAccount),
@@ -1640,7 +1678,7 @@ async function handleSquadWebhook(req, res) {
                 profileCode: ord.profileCode || parsed.profileCode,
                 recipientPhone: parsed.phone,
                 email: ord.email || data.email || data.customer_email || '',
-                amount: ord.principalAmount || paidAmount,
+                amount: ord.principalAmount || netCredited,
                 txRef: matchedOrderKey,
                 debitWallet: false
             });
@@ -1729,9 +1767,12 @@ app.post('/api/v1/ledger/reconcile-squad', (req, res) => {
                 ? Math.round(rawPrincipal * 100) / 100
                 : settled;
 
-            const fee = !Number.isNaN(rawFee) && rawFee >= 0
+            const squadFee = !Number.isNaN(rawFee) && rawFee >= 0
                 ? Math.round(rawFee * 100) / 100
-                : 0;
+                : Math.max(0, Math.round((principal - settled) * 100) / 100);
+
+            const gatewayCharge = calculatePrescribedVaCharge(principal);
+            const netCredited = Math.max(0, Math.round((settled - gatewayCharge) * 100) / 100);
 
             if (!ref || Number.isNaN(settled) || settled <= 0) {
                 continue;
@@ -1757,15 +1798,19 @@ app.post('/api/v1/ledger/reconcile-squad', (req, res) => {
                 MASTER_SQUAD_NUBAN
             ).trim();
 
-            currentAccount.balance = Math.round((Number(currentAccount.balance || 0) + settled) * 100) / 100;
+            currentAccount.balance = Math.round((Number(currentAccount.balance || 0) + netCredited) * 100) / 100;
 
             appendMerchantTransaction(currentAccount, {
                 type: 'CREDIT',
                 service: 'SQUAD_SETTLEMENT_SYNC',
                 channel: 'SQUAD_VA',
-                amount: settled,
+                amount: netCredited,
+                settledAmount: settled,
                 principalAmount: principal,
-                feeCharged: fee,
+                squadFee,
+                feeCharged: squadFee,
+                gatewayCharge,
+                netCredited,
                 senderName,
                 virtualNuban,
                 newBalance: currentAccount.balance,
@@ -1779,10 +1824,13 @@ app.post('/api/v1/ledger/reconcile-squad', (req, res) => {
                 channel: 'SQUAD_VA',
                 service: 'SQUAD_SETTLEMENT_SYNC',
                 merchantPhone: resolvedMerchantPhone,
-                amount: settled,
+                amount: netCredited,
                 settledAmount: settled,
                 principalAmount: principal,
-                feeCharged: fee,
+                squadFee,
+                feeCharged: squadFee,
+                gatewayCharge,
+                netCredited,
                 virtualNuban,
                 senderName,
                 credited: true,
@@ -1791,7 +1839,7 @@ app.post('/api/v1/ledger/reconcile-squad', (req, res) => {
             });
 
             processedTxns = loadProcessedTxns();
-            creditedTotal = Math.round((creditedTotal + settled) * 100) / 100;
+            creditedTotal = Math.round((creditedTotal + netCredited) * 100) / 100;
             creditedCount += 1;
             reconciledRefs.push(ref);
         }
@@ -1822,12 +1870,16 @@ app.get('/api/v1/reconciliation/daily', (req, res) => {
     const list = Object.values(processedTxns).sort((a, b) =>
         String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
     );
-    const totalSettled = list.reduce((sum, item) => sum + (Number(item.amount || item.settledAmount || 0) || 0), 0);
+    const totalSettled = list.reduce((sum, item) => sum + (Number(item.settledAmount ?? item.amount ?? 0) || 0), 0);
+    const totalGatewayCharges = list.reduce((sum, item) => sum + (Number(item.gatewayCharge || 0) || 0), 0);
+    const totalNetCredited = list.reduce((sum, item) => sum + (Number(item.netCredited ?? item.amount ?? 0) || 0), 0);
 
     res.status(200).json({
         status: 'success',
         count: list.length,
         totalSettled: Math.round(totalSettled * 100) / 100,
+        totalGatewayCharges: Math.round(totalGatewayCharges * 100) / 100,
+        totalNetCredited: Math.round(totalNetCredited * 100) / 100,
         transactions: list
     });
 });
@@ -2095,11 +2147,13 @@ app.post('/api/v1/vtu/purchase', async (req, res) => {
 
         merchantAccounts = loadAccounts();
         const activeAccount = merchantAccounts[found.key] || found.account;
+        const vaCharge = calculatePrescribedVaCharge(chargeAmount);
+        const totalDebit = Math.round((chargeAmount + vaCharge) * 100) / 100;
         const currentBalance = Number(activeAccount.balance || 0);
-        if (currentBalance < chargeAmount) {
+        if (currentBalance < totalDebit) {
             return res.status(400).json({
                 status: 'error',
-                message: `Insufficient gateway wallet balance (Available: ₦${currentBalance.toFixed(2)}, Required: ₦${chargeAmount.toFixed(2)}).`
+                message: `Insufficient gateway wallet balance (Available: ₦${currentBalance.toFixed(2)}, Required: ₦${totalDebit.toFixed(2)} including ₦${vaCharge.toFixed(2)} VA charge).`
             });
         }
 
@@ -2126,13 +2180,15 @@ app.post('/api/v1/vtu/purchase', async (req, res) => {
             }
         }
 
-        activeAccount.balance = Math.round((currentBalance - chargeAmount) * 100) / 100;
+        activeAccount.balance = Math.round((currentBalance - totalDebit) * 100) / 100;
         appendMerchantTransaction(activeAccount, {
             type: 'DEBIT',
             service: isData ? `DATA_${net}` : `AIRTIME_${net}`,
             target: cleanTarget,
             planCode: isData ? planCode : null,
-            amount: chargeAmount,
+            amount: totalDebit,
+            principalAmount: chargeAmount,
+            gatewayCharge: vaCharge,
             newBalance: activeAccount.balance,
             reference: txRef,
             status: 'SUCCESS'
@@ -2143,7 +2199,9 @@ app.post('/api/v1/vtu/purchase', async (req, res) => {
             type: isData ? 'DATA_BUNDLE' : 'AIRTIME_TOPUP',
             merchantPhone: activeAccount.phone || found.key,
             target: cleanTarget,
-            amount: chargeAmount,
+            amount: totalDebit,
+            principalAmount: chargeAmount,
+            gatewayCharge: vaCharge,
             status: 'SUCCESS'
         });
 
@@ -2151,6 +2209,9 @@ app.post('/api/v1/vtu/purchase', async (req, res) => {
             status: 'success',
             success: true,
             orderRef: txRef,
+            principalAmount: chargeAmount,
+            gatewayCharge: vaCharge,
+            totalDebited: totalDebit,
             newBalance: activeAccount.balance,
             providerResponse: ckResponseData
         });
@@ -2319,11 +2380,13 @@ app.post('/api/v1/bills/purchase', async (req, res) => {
 
         merchantAccounts = loadAccounts();
         const activeAccount = merchantAccounts[found.key] || found.account;
+        const vaCharge = calculatePrescribedVaCharge(chargeAmount);
+        const totalDebit = Math.round((chargeAmount + vaCharge) * 100) / 100;
         const currentBalance = Number(activeAccount.balance || 0);
-        if (currentBalance < chargeAmount) {
+        if (currentBalance < totalDebit) {
             return res.status(400).json({
                 status: 'error',
-                message: `Insufficient gateway wallet balance (Available: ₦${currentBalance.toFixed(2)}, Required: ₦${chargeAmount.toFixed(2)}).`
+                message: `Insufficient gateway wallet balance (Available: ₦${currentBalance.toFixed(2)}, Required: ₦${totalDebit.toFixed(2)} including ₦${vaCharge.toFixed(2)} VA charge).`
             });
         }
 
@@ -2380,12 +2443,14 @@ app.post('/api/v1/bills/purchase', async (req, res) => {
             tokenOrRef = ckResponseData?.token || ckResponseData?.Token || ckResponseData?.orderid || txRef;
         }
 
-        activeAccount.balance = Math.round((currentBalance - chargeAmount) * 100) / 100;
+        activeAccount.balance = Math.round((currentBalance - totalDebit) * 100) / 100;
         appendMerchantTransaction(activeAccount, {
             type: 'DEBIT',
             service: `${cat}_${providerCode.toUpperCase()}`,
             target: customerId,
-            amount: chargeAmount,
+            amount: totalDebit,
+            principalAmount: chargeAmount,
+            gatewayCharge: vaCharge,
             newBalance: activeAccount.balance,
             token: tokenOrRef,
             reference: txRef,
@@ -2397,7 +2462,9 @@ app.post('/api/v1/bills/purchase', async (req, res) => {
             type: `BILL_${cat}`,
             merchantPhone: activeAccount.phone || found.key,
             target: customerId,
-            amount: chargeAmount,
+            amount: totalDebit,
+            principalAmount: chargeAmount,
+            gatewayCharge: vaCharge,
             token: tokenOrRef,
             status: 'SUCCESS'
         });
@@ -2407,6 +2474,9 @@ app.post('/api/v1/bills/purchase', async (req, res) => {
             success: true,
             orderRef: txRef,
             token: tokenOrRef,
+            principalAmount: chargeAmount,
+            gatewayCharge: vaCharge,
+            totalDebited: totalDebit,
             newBalance: activeAccount.balance,
             providerResponse: ckResponseData
         });
