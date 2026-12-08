@@ -1729,40 +1729,99 @@ app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (r
 });
 
 // =========================================================================
-// 🎮 BETTING TOPUP API HANDLER (ONE-FIT-FOR-ALL)
+// 🎮 BETTING TOPUP API HANDLER (GATEWAY WALLET + DYNAMIC 15-MIN NUBAN)
 // =========================================================================
 
-app.post(['/api/v1/betting/topup', '/api/betting/topup'], (req, res) => {
+app.post(['/api/v1/betting/topup', '/api/betting/topup'], async (req, res) => {
     try {
         const body = req.body || {};
         const bookmakerCode = normalizeBettingCompanyCode(body.bookmaker || body.company || body.service || 'sportybet');
         const customerId = String(body.customerId || body.customer_id || body.userId || body.target || '').trim();
         const amount = ajoRound(parseMoneyNumber(body.amount));
+        const paymentMethod = String(body.paymentMethod || body.payment_method || 'gateway_wallet')
+            .trim()
+            .toLowerCase();
 
         if (!customerId) {
-            return res.status(400).json({ status: 'error', message: 'Betting User ID / Customer ID is required.' });
+            return res.status(400).json({ status: 'error', message: 'Betting User ID / Account ID is required.' });
         }
         if (!Number.isFinite(amount) || amount < 100) {
-            return res.status(400).json({ status: 'error', message: 'Amount must be at least ₦100.00.' });
+            return res.status(400).json({ status: 'error', message: 'Funding amount must be at least ₦100.00.' });
         }
 
         const resolved = ajoResolveMerchant(ajoExtractIdentifier(req));
         const merchantKey = resolved.account?.phone || resolved.key;
         const activeAccount = resolved.map[merchantKey] || resolved.account;
         const currentBal = ajoRound(activeAccount.balance || 0);
+        const bookmakerName = BETTING_BOOKMAKERS.find((b) => b.id === bookmakerCode)?.name || bookmakerCode.toUpperCase();
+
+        if (paymentMethod === 'dynamic_nuban' || paymentMethod === 'nuban' || paymentMethod === 'va') {
+            const orderRef = `BET-VA-${bookmakerCode.toUpperCase()}-${Date.now()}`;
+            const totalPayable = calculateTotalPayableAmount(amount, 'va');
+            const gatewayCharge = calculatePrescribedVaCharge(amount);
+            const vaResult = await createDynamicSquadCheckoutVA({
+                orderRef,
+                serviceType: `Betting-${bookmakerName}`,
+                mobileNum: activeAccount.phone || merchantKey,
+                email: activeAccount.email,
+                dob: activeAccount.dob,
+                bvn: activeAccount.bvn,
+                gender: activeAccount.gender,
+                address: activeAccount.address
+            });
+
+            pendingOrders = loadPendingOrders();
+            const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+            pendingOrders[orderRef] = {
+                orderRef,
+                serviceType: 'BETTING_TOPUP',
+                bookmaker: bookmakerCode,
+                bookmakerName,
+                customerId,
+                merchantPhone: merchantKey,
+                principalAmount: amount,
+                gatewayCharge,
+                totalPayable,
+                nuban: vaResult.nuban,
+                bank: vaResult.bank,
+                accountName: vaResult.accountName,
+                expiresAt,
+                status: 'PENDING_PAYMENT',
+                createdAt: new Date().toISOString()
+            };
+            savePendingOrders(pendingOrders);
+
+            return res.status(200).json({
+                status: 'success',
+                paymentMethod: 'dynamic_nuban',
+                orderRef,
+                bookmaker: bookmakerCode,
+                bookmakerName,
+                customerId,
+                principalAmount: amount,
+                gatewayCharge,
+                totalPayable,
+                nuban: vaResult.nuban,
+                bank: vaResult.bank,
+                accountName: vaResult.accountName,
+                expiresInMinutes: 15,
+                expiresAt,
+                message: `Transfer exactly ₦${totalPayable.toLocaleString('en-NG', { minimumFractionDigits: 2 })} to ${vaResult.nuban} (${vaResult.bank}) within 15 minutes to fund ${bookmakerName} (${customerId}).`
+            });
+        }
+
         const gatewayCharge = calculatePrescribedVaCharge(amount);
         const totalDebit = ajoRound(amount + gatewayCharge);
 
         if (currentBal < totalDebit) {
             return res.status(400).json({
                 status: 'error',
-                message: `Insufficient Gateway Ledger balance (₦${currentBal.toLocaleString('en-NG', { minimumFractionDigits: 2 })}) for ₦${totalDebit.toLocaleString('en-NG', { minimumFractionDigits: 2 })} including ₦${gatewayCharge.toFixed(2)} gateway fee.`
+                message: `Insufficient Gateway Wallet balance (₦${currentBal.toLocaleString('en-NG', { minimumFractionDigits: 2 })}) for ₦${totalDebit.toLocaleString('en-NG', { minimumFractionDigits: 2 })} including ₦${gatewayCharge.toFixed(2)} gateway fee.`
             });
         }
 
         const nextBalance = ajoRound(currentBal - totalDebit);
         const txRef = `BET-${bookmakerCode.toUpperCase()}-${Date.now()}`;
-        const bookmakerName = BETTING_BOOKMAKERS.find((b) => b.id === bookmakerCode)?.name || bookmakerCode.toUpperCase();
 
         activeAccount.balance = nextBalance;
         ajoRecordLedgerEntry(activeAccount, {
@@ -1795,7 +1854,8 @@ app.post(['/api/v1/betting/topup', '/api/betting/topup'], (req, res) => {
 
         return res.status(200).json({
             status: 'success',
-            message: `Funded ${bookmakerName} (${customerId}) with ₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Ref: ${txRef}).`,
+            paymentMethod: 'gateway_wallet',
+            message: `Funded ${bookmakerName} (${customerId}) with ₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2 })} via Gateway Wallet (Ref: ${txRef}).`,
             reference: txRef,
             balance: nextBalance
         });
@@ -1806,7 +1866,7 @@ app.post(['/api/v1/betting/topup', '/api/betting/topup'], (req, res) => {
 });
 
 // =========================================================================
-// 🏦 BANKS & AUTH SIGNUP ENDPOINTS FOR REGISTER.HTML (ONE-FIT-FOR-ALL)
+// 🏦 BANKS & AUTH SIGNUP ENDPOINTS FOR REGISTER.HTML (ZERO FRESH BALANCE)
 // =========================================================================
 
 app.get(['/api/v1/banks', '/api/banks'], (req, res) => {
@@ -1836,7 +1896,8 @@ async function handleMerchantSignup(req, res) {
         }
 
         const accountsMap = ajoLoadAccountsMap();
-        const existing = accountsMap[cleanPhone] || {};
+        const isExistingMerchant = Boolean(accountsMap[cleanPhone]);
+        const existing = isExistingMerchant ? accountsMap[cleanPhone] : {};
         const customerIdentifier = normalizeSquadCustomerIdentifier(
             body.customerIdentifier || body.customer_identifier || cleanPhone,
             cleanPhone
@@ -1874,6 +1935,9 @@ async function handleMerchantSignup(req, res) {
             ? bcrypt.hashSync(rawPassword, 8)
             : (existing.passwordHash || null);
 
+        // Enforce ₦0.00 starting ledger balance on brand-new onboarding so no phantom funds leak
+        const initialBalance = isExistingMerchant ? ajoRound(existing.balance ?? 0) : 0;
+
         const merchantRecord = {
             id: existing.id || `MCH-${Date.now()}`,
             merchantName,
@@ -1894,7 +1958,7 @@ async function handleMerchantSignup(req, res) {
             vaStatus: vaInfo.vaStatus,
             fundCustody: 'MERCHANT_RETAINED',
             passwordHash,
-            balance: ajoRound(existing.balance ?? 0),
+            balance: initialBalance,
             transactions: Array.isArray(existing.transactions) ? existing.transactions : [],
             createdAt: existing.createdAt || new Date().toISOString(),
             updatedAt: new Date().toISOString()
@@ -1905,7 +1969,7 @@ async function handleMerchantSignup(req, res) {
 
         return res.status(201).json({
             status: 'success',
-            message: `Merchant onboarded for ${merchantName}.`,
+            message: `Merchant onboarded for ${merchantName} with ₦0.00 starting ledger balance.`,
             merchant: merchantRecord
         });
     } catch (err) {
@@ -2623,10 +2687,10 @@ app.get(
     ['/betting-support', '/betting-support.html', '/betting-topup', '/betting-topup.html', '/betting'],
     (req, res) => {
         const candidates = [
-            path.join(__dirname, 'public', 'betting-support.html'),
-            path.join(__dirname, 'betting-support.html'),
             path.join(__dirname, 'public', 'betting-topup.html'),
             path.join(__dirname, 'betting-topup.html'),
+            path.join(__dirname, 'public', 'betting-support.html'),
+            path.join(__dirname, 'betting-support.html'),
             path.join(__dirname, 'public', 'betting.html'),
             path.join(__dirname, 'betting.html')
         ];
@@ -2635,12 +2699,12 @@ app.get(
             return res.sendFile(found);
         }
 
-        return res.status(200).send(`<!DOCTYPE html>
+        return res.status(200).type('html').send(`<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Betting Topup | @BL SOVEREIGN GATEWAY</title>
+    <title>Instant Betting Top-Up | @BL SOVEREIGN GATEWAY</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
         body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; flex-direction: column; }
@@ -2651,13 +2715,20 @@ app.get(
         .nav-links a.active, .nav-links a:hover { color: #38bdf8; background: rgba(56, 189, 248, 0.12); }
         .container { max-width: 680px; width: 100%; margin: 32px auto; padding: 0 20px; flex: 1; }
         .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 14px; padding: 24px; }
-        h1 { color: #38bdf8; font-size: 1.3rem; margin-bottom: 8px; }
-        p.sub { color: #94a3b8; font-size: 0.85rem; margin-bottom: 18px; }
+        h1 { color: #38bdf8; font-size: 1.3rem; margin-bottom: 6px; }
+        p.sub { color: #94a3b8; font-size: 0.82rem; font-weight: 700; letter-spacing: 0.04em; margin-bottom: 18px; }
+        .wallet-banner { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 14px 16px; display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+        .wallet-label { color: #94a3b8; font-size: 0.85rem; font-weight: 700; }
+        .wallet-amount { color: #10b981; font-size: 1.15rem; font-weight: 800; }
         .form-group { margin-bottom: 14px; }
         label { display: block; color: #cbd5e1; font-size: 0.82rem; font-weight: 600; margin-bottom: 6px; }
         select, input { width: 100%; padding: 10px 12px; border-radius: 8px; background: #0f172a; border: 1px solid #334155; color: #fff; font-size: 0.9rem; }
-        .btn-submit { width: 100%; padding: 12px; border: none; border-radius: 8px; background: #10b981; color: #0f172a; font-weight: 800; font-size: 0.92rem; cursor: pointer; }
+        .method-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+        .method-btn { padding: 11px 12px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #cbd5e1; font-weight: 700; font-size: 0.85rem; cursor: pointer; text-align: center; }
+        .method-btn.active { border-color: #38bdf8; background: rgba(56, 189, 248, 0.14); color: #38bdf8; }
+        .btn-submit { width: 100%; margin-top: 8px; padding: 12px; border: none; border-radius: 8px; background: #10b981; color: #0f172a; font-weight: 800; font-size: 0.92rem; cursor: pointer; }
         .btn-submit:hover { background: #059669; color: #fff; }
+        .nuban-box { margin-top: 14px; padding: 14px; border-radius: 10px; background: #0f172a; border: 1px solid #f59e0b; color: #e2e8f0; font-size: 0.84rem; display: none; line-height: 1.55; }
         #bettingStatus { margin-top: 14px; font-size: 0.85rem; color: #38bdf8; min-height: 20px; }
         .footer { text-align: center; padding: 18px; font-size: 0.75rem; color: #64748b; border-top: 1px solid #1e293b; }
     </style>
@@ -2670,18 +2741,24 @@ app.get(
             <li><a href="/vtu-support">📞 Buy Airtime &amp; Data</a></li>
             <li><a href="/bill-payments">💡 Cable TV &amp; Electricity</a></li>
             <li><a href="/education-support">🎓 Education Support</a></li>
-            <li><a href="/betting-support" class="active">🎮 Betting Topup</a></li>
+            <li><a href="/betting-topup" class="active">🎮 Betting Topup</a></li>
             <li><a href="/newsletter">📰 Newsletter</a></li>
         </ul>
     </nav>
 
     <div class="container">
         <div class="card">
-            <h1>🎮 Betting Wallet Topup</h1>
-            <p class="sub">Instant betting wallet funding via @BL Sovereign Gateway (ALL TIME BUSINESS LTD).</p>
+            <h1>🎰 INSTANT BETTING TOP-UP</h1>
+            <p class="sub">ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY</p>
+
+            <div class="wallet-banner">
+                <span class="wallet-label">💼 Gateway Wallet:</span>
+                <span class="wallet-amount" id="gatewayWalletDisplay">₦0.00</span>
+            </div>
+
             <form id="bettingTopupForm" onsubmit="submitBettingTopup(event)">
                 <div class="form-group">
-                    <label for="bookmakerSelect">Bookmaker</label>
+                    <label for="bookmakerSelect">Select Bookmaker / Platform *</label>
                     <select id="bookmakerSelect" required>
                         <option value="sportybet">SportyBet</option>
                         <option value="bet9ja">Bet9ja</option>
@@ -2695,16 +2772,29 @@ app.get(
                         <option value="livescorebet">LiveScoreBet</option>
                     </select>
                 </div>
+
                 <div class="form-group">
-                    <label for="bettingCustomerId">Betting User ID / Customer ID</label>
-                    <input type="text" id="bettingCustomerId" placeholder="Enter your bookmaker User ID" required>
+                    <label for="bettingCustomerId">Betting User ID / Account ID *</label>
+                    <input type="text" id="bettingCustomerId" placeholder="e.g. 08012345678 or 123456" required>
                 </div>
+
                 <div class="form-group">
-                    <label for="bettingAmount">Amount (₦)</label>
+                    <label for="bettingAmount">Funding Amount (₦) *</label>
                     <input type="number" id="bettingAmount" min="100" step="50" value="1000" required>
                 </div>
-                <button type="submit" class="btn-submit">⚡ Fund Betting Wallet</button>
+
+                <div class="form-group">
+                    <label>Payment Method</label>
+                    <div class="method-grid">
+                        <button type="button" class="method-btn active" id="methodGatewayWallet" onclick="selectPaymentMethod('gateway_wallet')">💼 Gateway Wallet</button>
+                        <button type="button" class="method-btn" id="methodDynamicNuban" onclick="selectPaymentMethod('dynamic_nuban')">🏦 Dynamic 15-Min NUBAN</button>
+                    </div>
+                </div>
+
+                <button type="submit" class="btn-submit">Proceed to Fund Wallet</button>
             </form>
+
+            <div class="nuban-box" id="dynamicNubanBox"></div>
             <div id="bettingStatus"></div>
         </div>
     </div>
@@ -2712,16 +2802,44 @@ app.get(
     <footer class="footer">© 2026 ALL TIME BUSINESS LTD (RC: 950444) | @BL Sovereign Gateway</footer>
 
     <script>
+        let selectedMethod = 'gateway_wallet';
+
+        function formatNgn(val) {
+            return '₦' + Number(val || 0).toLocaleString('en-NG', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2
+            });
+        }
+
+        function selectPaymentMethod(method) {
+            selectedMethod = method;
+            document.getElementById('methodGatewayWallet').classList.toggle('active', method === 'gateway_wallet');
+            document.getElementById('methodDynamicNuban').classList.toggle('active', method === 'dynamic_nuban');
+        }
+
+        async function refreshGatewayWallet() {
+            const phone = localStorage.getItem('merchantPhone') || '08022552528';
+            try {
+                const res = await fetch('/api/v1/merchant/balance?phone=' + encodeURIComponent(phone));
+                const data = await res.json().catch(() => null);
+                if (res.ok && data && data.balance !== undefined) {
+                    document.getElementById('gatewayWalletDisplay').textContent = formatNgn(data.balance);
+                }
+            } catch (_) {}
+        }
+
         async function submitBettingTopup(e) {
             e.preventDefault();
             const statusEl = document.getElementById('bettingStatus');
+            const nubanBox = document.getElementById('dynamicNubanBox');
             const bookmaker = document.getElementById('bookmakerSelect').value;
             const customerId = document.getElementById('bettingCustomerId').value.trim();
             const amount = Number(document.getElementById('bettingAmount').value);
             const phone = localStorage.getItem('merchantPhone') || '08022552528';
 
+            nubanBox.style.display = 'none';
             statusEl.style.color = '#f59e0b';
-            statusEl.textContent = 'Processing betting topup request...';
+            statusEl.textContent = 'Processing betting funding request...';
 
             const endpoints = ['/api/v1/betting/topup', '/api/betting/topup'];
             for (const url of endpoints) {
@@ -2729,12 +2847,30 @@ app.get(
                     const res = await fetch(url, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ bookmaker, customerId, amount, phone, merchantPhone: phone })
+                        body: JSON.stringify({
+                            bookmaker,
+                            customerId,
+                            amount,
+                            paymentMethod: selectedMethod,
+                            phone,
+                            merchantPhone: phone
+                        })
                     });
                     const data = await res.json().catch(() => null);
                     if (res.ok && data) {
                         statusEl.style.color = '#10b981';
-                        statusEl.textContent = data.message || 'Betting topup processed.';
+                        statusEl.textContent = data.message || 'Betting funding request processed.';
+                        if (data.balance !== undefined) {
+                            document.getElementById('gatewayWalletDisplay').textContent = formatNgn(data.balance);
+                        }
+                        if (data.paymentMethod === 'dynamic_nuban' && data.nuban) {
+                            nubanBox.style.display = 'block';
+                            nubanBox.innerHTML =
+                                '<strong>🏦 Dynamic 15-Min Virtual NUBAN Generated</strong><br>' +
+                                'Account Number: <strong>' + data.nuban + '</strong> (' + (data.bank || 'GTCO') + ')<br>' +
+                                'Account Name: ' + (data.accountName || 'ALL TIME BUSINESS LTD') + '<br>' +
+                                'Total Payable: <strong>' + formatNgn(data.totalPayable) + '</strong> | Ref: ' + data.orderRef;
+                        }
                         return;
                     }
                     if (data && data.message) {
@@ -2746,8 +2882,10 @@ app.get(
             }
 
             statusEl.style.color = '#f87171';
-            statusEl.textContent = 'Betting topup API endpoint is not yet connected on the server.';
+            statusEl.textContent = 'Betting topup API endpoint is unavailable.';
         }
+
+        refreshGatewayWallet();
     </script>
 </body>
 </html>`);
