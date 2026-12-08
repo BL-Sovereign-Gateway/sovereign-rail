@@ -1796,6 +1796,203 @@ app.post(['/api/v1/betting/topup', '/api/betting/topup'], (req, res) => {
 });
 
 // =========================================================================
+// 📝 MERCHANT REGISTRATION ROUTE & API (ONE-FIT-FOR-ALL)
+// =========================================================================
+
+app.get(['/register', '/register.html'], (req, res) => {
+    const candidates = [
+        path.join(__dirname, 'public', 'register.html'),
+        path.join(__dirname, 'register.html'),
+        path.join(__dirname, 'public', 'signup.html'),
+        path.join(__dirname, 'signup.html')
+    ];
+    const found = candidates.find((p) => fs.existsSync(p));
+    if (found) {
+        return res.sendFile(found);
+    }
+
+    return res.status(200).send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Merchant Registration | @BL SOVEREIGN GATEWAY</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; flex-direction: column; }
+        .top-nav { background: #1e293b; border-bottom: 1px solid #334155; padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+        .brand-logo { color: #38bdf8; text-decoration: none; font-weight: 800; font-size: 1.05rem; }
+        .nav-links { list-style: none; display: flex; flex-wrap: wrap; gap: 10px; }
+        .nav-links a { color: #94a3b8; text-decoration: none; font-size: 0.82rem; font-weight: 600; padding: 6px 10px; border-radius: 6px; }
+        .nav-links a.active, .nav-links a:hover { color: #38bdf8; background: rgba(56, 189, 248, 0.12); }
+        .container { max-width: 560px; width: 100%; margin: 32px auto; padding: 0 20px; flex: 1; }
+        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 14px; padding: 24px; }
+        h1 { color: #38bdf8; font-size: 1.3rem; margin-bottom: 8px; }
+        p.sub { color: #94a3b8; font-size: 0.85rem; margin-bottom: 18px; }
+        .form-group { margin-bottom: 14px; }
+        label { display: block; color: #cbd5e1; font-size: 0.82rem; font-weight: 600; margin-bottom: 6px; }
+        input { width: 100%; padding: 10px 12px; border-radius: 8px; background: #0f172a; border: 1px solid #334155; color: #fff; font-size: 0.9rem; }
+        .btn-submit { width: 100%; padding: 12px; border: none; border-radius: 8px; background: #10b981; color: #0f172a; font-weight: 800; font-size: 0.92rem; cursor: pointer; }
+        .btn-submit:hover { background: #059669; color: #fff; }
+        #registerStatus { margin-top: 14px; font-size: 0.85rem; color: #38bdf8; min-height: 20px; }
+        .footer { text-align: center; padding: 18px; font-size: 0.75rem; color: #64748b; border-top: 1px solid #1e293b; }
+    </style>
+</head>
+<body>
+    <nav class="top-nav">
+        <a href="/dashboard" class="brand-logo">📊 @BL SOVEREIGN GATEWAY</a>
+        <ul class="nav-links">
+            <li><a href="/dashboard">📊 Dashboard Desk</a></li>
+            <li><a href="/login">🔐 Sign In</a></li>
+            <li><a href="/register" class="active">📝 Register</a></li>
+        </ul>
+    </nav>
+
+    <div class="container">
+        <div class="card">
+            <h1>📝 Merchant Account Registration</h1>
+            <p class="sub">Create your @BL Sovereign Gateway merchant profile (ALL TIME BUSINESS LTD).</p>
+            <form id="registerForm" onsubmit="submitMerchantRegistration(event)">
+                <div class="form-group">
+                    <label for="regMerchantName">Full Name / Business Name</label>
+                    <input type="text" id="regMerchantName" placeholder="Tope Anthony Ogegbo" required>
+                </div>
+                <div class="form-group">
+                    <label for="regPhone">Phone Number (NGN)</label>
+                    <input type="tel" id="regPhone" placeholder="08022552528" required>
+                </div>
+                <div class="form-group">
+                    <label for="regEmail">Email Address</label>
+                    <input type="email" id="regEmail" placeholder="merchant@alltimebusiness.com.ng" required>
+                </div>
+                <div class="form-group">
+                    <label for="regPin">4-Digit Transaction PIN</label>
+                    <input type="password" id="regPin" maxlength="4" pattern="\\d{4}" placeholder="••••" required>
+                </div>
+                <button type="submit" class="btn-submit">🚀 Create Merchant Account</button>
+            </form>
+            <div id="registerStatus"></div>
+        </div>
+    </div>
+
+    <footer class="footer">© 2026 ALL TIME BUSINESS LTD (RC: 950444) | @BL Sovereign Gateway</footer>
+
+    <script>
+        async function submitMerchantRegistration(e) {
+            e.preventDefault();
+            const statusEl = document.getElementById('registerStatus');
+            const merchantName = document.getElementById('regMerchantName').value.trim();
+            const phone = document.getElementById('regPhone').value.trim();
+            const email = document.getElementById('regEmail').value.trim();
+            const pin = document.getElementById('regPin').value.trim();
+
+            statusEl.style.color = '#f59e0b';
+            statusEl.textContent = 'Registering merchant account...';
+
+            const endpoints = ['/api/v1/merchant/register', '/api/merchant/register', '/api/register'];
+            for (const url of endpoints) {
+                try {
+                    const res = await fetch(url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ merchantName, phone, email, pin, transactionPin: pin })
+                    });
+                    const data = await res.json().catch(() => null);
+                    if (res.ok && data?.merchant) {
+                        localStorage.setItem('activeMerchant', JSON.stringify(data.merchant));
+                        localStorage.setItem('merchantSession', JSON.stringify(data.merchant));
+                        localStorage.setItem('merchantPhone', data.merchant.phone || phone);
+                        statusEl.style.color = '#10b981';
+                        statusEl.textContent = data.message || 'Account created. Redirecting to dashboard...';
+                        setTimeout(() => { window.location.href = '/dashboard'; }, 700);
+                        return;
+                    }
+                    if (data?.message) {
+                        statusEl.style.color = '#f87171';
+                        statusEl.textContent = data.message;
+                        return;
+                    }
+                } catch (_) {}
+            }
+
+            statusEl.style.color = '#f87171';
+            statusEl.textContent = 'Registration service unavailable.';
+        }
+    </script>
+</body>
+</html>`);
+});
+
+app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'], async (req, res) => {
+    try {
+        const body = req.body || {};
+        const cleanPhone = ajoNormalizePhone(body.phone || body.mobile_num || '');
+        const merchantName = String(body.merchantName || body.merchant_name || body.name || '').trim();
+        const email = String(body.email || '').trim();
+        const rawPin = String(body.pin || body.transactionPin || '').trim();
+
+        if (!merchantName || cleanPhone.length < 10) {
+            return res.status(400).json({
+                status: 'error',
+                message: 'Full name and a valid phone number are required.'
+            });
+        }
+
+        const accountsMap = ajoLoadAccountsMap();
+        const existing = accountsMap[cleanPhone] || {};
+        const vaInfo = typeof generateSquadVirtualAccount === 'function'
+            ? await generateSquadVirtualAccount({
+                merchantName,
+                phone: cleanPhone,
+                email: email || existing.email || 'ogegbodegreat@gmail.com',
+                customerIdentifier: normalizeSquadCustomerIdentifier(cleanPhone, cleanPhone)
+            })
+            : {
+                nuban: existing.virtualNuban || MASTER_SQUAD_NUBAN,
+                bank: existing.virtualBank || MASTER_SQUAD_BANK,
+                accountName: existing.virtualAccountName || MASTER_SQUAD_ACCOUNT_NAME,
+                customerIdentifier: normalizeSquadCustomerIdentifier(cleanPhone, cleanPhone),
+                vaStatus: 'ACTIVE'
+            };
+
+        const pinHash = /^\d{4}$/.test(rawPin)
+            ? bcrypt.hashSync(rawPin, 8)
+            : (existing.pinHash || null);
+
+        const accountRecord = {
+            id: existing.id || `MCH-${Date.now()}`,
+            merchantName,
+            customerIdentifier: vaInfo.customerIdentifier || existing.customerIdentifier || normalizeSquadCustomerIdentifier(cleanPhone, cleanPhone),
+            email: email || existing.email || 'ogegbodegreat@gmail.com',
+            phone: cleanPhone,
+            bankName: existing.bankName || CORPORATE_BENEFICIARY_BANK,
+            settlementAccount: existing.settlementAccount || CORPORATE_BENEFICIARY_ACCOUNT,
+            virtualNuban: vaInfo.nuban || existing.virtualNuban || MASTER_SQUAD_NUBAN,
+            virtualBank: vaInfo.bank || existing.virtualBank || MASTER_SQUAD_BANK,
+            virtualAccountName: vaInfo.accountName || existing.virtualAccountName || MASTER_SQUAD_ACCOUNT_NAME,
+            vaStatus: vaInfo.vaStatus || existing.vaStatus || 'ACTIVE',
+            pinHash,
+            balance: ajoRound(existing.balance ?? 0),
+            transactions: Array.isArray(existing.transactions) ? existing.transactions : [],
+            createdAt: existing.createdAt || new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+        };
+
+        accountsMap[cleanPhone] = accountRecord;
+        ajoSaveAccountsMap(accountsMap);
+
+        return res.status(201).json({
+            status: 'success',
+            message: `Merchant account registered for ${merchantName}.`,
+            merchant: accountRecord
+        });
+    } catch (err) {
+        console.error('❌ Merchant Registration Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to complete merchant registration.' });
+    }
+});
+
+// =========================================================================
 // 🛡️ DASHBOARD SUPPORT ROUTES & CRASH GUARDS (ONE-FIT-FOR-ALL)
 // =========================================================================
 
