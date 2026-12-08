@@ -212,7 +212,7 @@ function savePendingOrders(orders) { writeJsonSafe(PENDING_ORDERS_FILE, orders);
 function loadCreditFacilities() { return readJsonSafe(CREDIT_FACILITIES_FILE, {}); }
 function saveCreditFacilities(facilities) { writeJsonSafe(CREDIT_FACILITIES_FILE, facilities); }
 function loadAjoPlans() { return readJsonSafe(AJO_PLANS_FILE, {}); }
-function saveAjoPlans(plans) { writeJsonSafe(Ajo_PLANS_FILE, plans); }
+function saveAjoPlans(plans) { writeJsonSafe(AJO_PLANS_FILE, plans); }
 
 let merchantAccounts = loadAccounts();
 let broadcastPosts = loadBroadcasts();
