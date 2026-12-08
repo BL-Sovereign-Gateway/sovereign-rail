@@ -1,3 +1,862 @@
+/**
+ * ============================================================================
+ * ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY - ONE-FIT-FOR-ALL SERVER
+ * Entity: ALL TIME BUSINESS LTD (RC: 950444) | www.alltimebusiness.com.ng
+ * ============================================================================
+ */
+
+try {
+    require('dotenv').config();
+} catch (_) {
+    // Railway and production runtimes inject environment variables directly
+}
+
+const express = require('express');
+const path = require('path');
+const fs = require('fs');
+const axios = require('axios');
+const bcrypt = require('bcryptjs');
+const { Resend } = require('resend');
+const PDFDocument = require('pdfkit');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+app.use(express.text({ type: ['text/plain', 'application/*+json'], limit: '50mb' }));
+app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(__dirname));
+
+app.use((req, res, next) => {
+    if (typeof req.body === 'string' && req.body.trim().startsWith('{')) {
+        try {
+            req.body = JSON.parse(req.body);
+        } catch (_) {
+            // Keep raw string if not valid JSON
+        }
+    }
+    next();
+});
+
+// =========================================================================
+// 🔑 ENVIRONMENT VARIABLES & GATEWAY CREDENTIALS
+// =========================================================================
+
+const SQUAD_SECRET_KEY = (process.env.SQUAD_SECRET_KEY || 'sandbox_sk_bb1ac0d875d528a9c353252737d522d9df7f667740c49130').trim();
+const SQUAD_PUBLIC_KEY = (process.env.SQUAD_PUBLIC_KEY || 'pk_8000a1fe2299833deb748dd2a5ae124ccb8a2247').trim();
+
+const RAW_SQUAD_BASE_URL = (process.env.SQUAD_BASE_URL || 'https://sandbox-api-d.squadco.com')
+    .trim()
+    .replace(/^\[+|\]+$/g, '')
+    .replace(/\/+$/, '');
+
+const SQUAD_BASE_URL = RAW_SQUAD_BASE_URL;
+const SQUAD_VA_PREFIX = (process.env.SQUAD_VA_PREFIX || 'ATBL').trim().toUpperCase();
+const BL_SOVEREIGN_SUBACCOUNT_CODE = (process.env.BL_SOVEREIGN_SUBACCOUNT_CODE || 'sub_acct_sample_code').trim();
+
+const TERMII_API_KEY = (process.env.TERMII_API_KEY || '').trim();
+const TERMII_SENDER_ID = (process.env.TERMII_SENDER_ID || 'OE Alert').trim();
+const ACCESS_BANK_DESTINATION_ACCOUNT = (process.env.ACCESS_BANK_ACCOUNT || '0123456789').trim();
+
+const CLUBKONNECT_USER_ID = (
+    process.env.CLUBKONNECT_USER_ID ||
+    process.env.CLUBKONNECT_USERID ||
+    'CK101290548'
+).trim();
+const CLUBKONNECT_API_KEY = (process.env.CLUBKONNECT_API_KEY || '').trim();
+const CLUBKONNECT_REST_BASE_URL = (
+    process.env.CLUBKONNECT_REST_BASE_URL || 'https://api.nellobytesystems.com/v1'
+).trim().replace(/\/+$/, '');
+const CLUBKONNECT_REST_BEARER = (process.env.CLUBKONNECT_REST_BEARER || '').trim();
+
+const CORPORATE_BENEFICIARY_ACCOUNT = (process.env.CORPORATE_BENEFICIARY_ACCOUNT || '3006003043').replace(/\D/g, '') || '3006003043';
+const CORPORATE_BENEFICIARY_BANK = (process.env.CORPORATE_BENEFICIARY_BANK || 'Guaranty Trust Bank (GTBank)').trim();
+
+const MASTER_SQUAD_NUBAN = (process.env.MASTER_SQUAD_NUBAN || '5000759098').trim();
+const MASTER_SQUAD_BANK = (process.env.MASTER_SQUAD_BANK || 'GTCO (Guaranty Trust Bank)').trim();
+const MASTER_SQUAD_ACCOUNT_NAME = (process.env.MASTER_SQUAD_ACCOUNT_NAME || 'ALL TIME BUSINESS LTD').trim();
+const MASTER_SQUAD_USSD_MERCHANT_CODE = (process.env.MASTER_SQUAD_USSD_MERCHANT_CODE || '411727').trim();
+const VAT_RATE = 0.075;
+const VA_CHARGE_PERCENT = Math.max(0, Number(process.env.VA_CHARGE_PERCENT || 0) || 0);
+const VA_CHARGE_CAP = Math.max(0, Number(process.env.VA_CHARGE_CAP || 0) || 0);
+
+const NIGERIAN_BANKS = [
+    "Access Bank Plc",
+    "Alpha Morgan Bank",
+    "Citibank Nigeria Limited",
+    "Ecobank Nigeria Plc",
+    "Fidelity Bank Plc",
+    "First Bank Nigeria Limited",
+    "First City Monument Bank (FCMB)",
+    "Globus Bank Limited",
+    "Guaranty Trust Bank (GTBank / GTCO)",
+    "Keystone Bank Limited",
+    "Nova Commercial Bank Ltd",
+    "Optimus Bank",
+    "Parallex Bank Ltd",
+    "Polaris Bank Plc",
+    "Premium Trust Bank",
+    "Providus Bank Ltd",
+    "Signature Bank Ltd",
+    "Stanbic IBTC Bank Plc",
+    "Standard Chartered Bank Nigeria Ltd",
+    "Sterling Bank Plc",
+    "Summit Bank",
+    "SunTrust Bank Nigeria Ltd",
+    "Tatum Bank",
+    "Titan Trust Bank Ltd",
+    "Union Bank of Nigeria Plc",
+    "United Bank for Africa (UBA) Plc",
+    "Unity Bank Plc",
+    "Wema Bank Plc (ALAT)",
+    "Zenith Bank Plc",
+    "Jaiz Bank Plc",
+    "Lotus Bank Ltd",
+    "TAJBank Limited",
+    "The Alternative Bank Ltd",
+    "Coronation Merchant Bank",
+    "FBNQuest Merchant Bank",
+    "FSDH Merchant Bank",
+    "Greenwich Merchant Bank",
+    "Nova Merchant Bank",
+    "Rand Merchant Bank",
+    "9Payment Service Bank (9PSB)",
+    "Airtel SmartCash PSB",
+    "MTN MoMo PSB",
+    "Hope PSB",
+    "MoneyMaster PSB",
+    "OPay Digital Services",
+    "PalmPay Limited",
+    "Moniepoint Microfinance Bank",
+    "Kuda Microfinance Bank",
+    "FairMoney Microfinance Bank",
+    "Rubies Microfinance Bank",
+    "Sparkle Microfinance Bank",
+    "VFD Microfinance Bank",
+    "LAPO Microfinance Bank",
+    "AB Microfinance Bank",
+    "Accion Microfinance Bank",
+    "Seedvest Microfinance Bank",
+    "Mint Microfinance Bank",
+    "Advans La Fayette Microfinance Bank",
+    "Covenant Microfinance Bank",
+    "Infinity Microfinance Bank",
+    "Mainstreet Microfinance Bank",
+    "PecanTrust Microfinance Bank",
+    "Solid Allianze Microfinance Bank"
+];
+
+const BETTING_BOOKMAKERS = [
+    { id: 'sportybet', name: 'SportyBet' },
+    { id: 'bet9ja', name: 'Bet9ja' },
+    { id: '1xbet', name: '1xBet' },
+    { id: 'betking', name: 'BetKing' },
+    { id: 'msport', name: 'MSport' },
+    { id: 'betway', name: 'Betway' },
+    { id: 'bangbet', name: 'BangBet' },
+    { id: 'merrybet', name: 'Merrybet' },
+    { id: 'nairabet', name: 'NairaBet' },
+    { id: 'livescorebet', name: 'LiveScoreBet' }
+];
+
+// =========================================================================
+// 💾 PERSISTENT STORAGE & JSON LEDGER HANDLERS
+// =========================================================================
+
+const DATA_DIR = (process.env.DATA_DIR || __dirname).trim();
+if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+const DB_FILE = path.join(DATA_DIR, 'database.json');
+const BROADCASTS_FILE = path.join(DATA_DIR, 'broadcasts.json');
+const PROCESSED_TXNS_FILE = path.join(DATA_DIR, 'processed_txns.json');
+const PENDING_ORDERS_FILE = path.join(DATA_DIR, 'pending_orders.json');
+const CREDIT_FACILITIES_FILE = path.join(DATA_DIR, 'credit_facilities.json');
+const AJO_PLANS_FILE = path.join(DATA_DIR, 'ajo_plans.json');
+
+function readJsonSafe(filePath, fallback) {
+    try {
+        if (fs.existsSync(filePath)) {
+            return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        }
+    } catch (e) {
+        console.error(`⚠️ Read error [${path.basename(filePath)}]:`, e.message);
+    }
+    return fallback;
+}
+
+function writeJsonSafe(filePath, data) {
+    try {
+        fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+    } catch (e) {
+        console.error(`❌ Write error [${path.basename(filePath)}]:`, e.message);
+    }
+}
+
+function loadAccounts() { return readJsonSafe(DB_FILE, {}); }
+function saveAccounts(accounts) { writeJsonSafe(DB_FILE, accounts); }
+function loadBroadcasts() { return readJsonSafe(BROADCASTS_FILE, []); }
+function saveBroadcasts(broadcasts) { writeJsonSafe(BROADCASTS_FILE, broadcasts); }
+function loadProcessedTxns() { return readJsonSafe(PROCESSED_TXNS_FILE, {}); }
+function saveProcessedTxns(txns) { writeJsonSafe(PROCESSED_TXNS_FILE, txns); }
+function loadPendingOrders() { return readJsonSafe(PENDING_ORDERS_FILE, {}); }
+function savePendingOrders(orders) { writeJsonSafe(PENDING_ORDERS_FILE, orders); }
+function loadCreditFacilities() { return readJsonSafe(CREDIT_FACILITIES_FILE, {}); }
+function saveCreditFacilities(facilities) { writeJsonSafe(CREDIT_FACILITIES_FILE, facilities); }
+function loadAjoPlans() { return readJsonSafe(AJO_PLANS_FILE, {}); }
+function saveAjoPlans(plans) { writeJsonSafe(AJO_PLANS_FILE, plans); }
+
+let merchantAccounts = loadAccounts();
+let broadcastPosts = loadBroadcasts();
+let processedTxns = loadProcessedTxns();
+let pendingOrders = loadPendingOrders();
+
+// =========================================================================
+// 📧 RESEND EMAIL & TERMII SMS DISPATCHERS
+// =========================================================================
+
+const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY.trim()) : null;
+
+async function dispatchEmail(targetEmail, subject, htmlContent) {
+    if (!resend) {
+        console.warn('⚠️ RESEND_API_KEY missing. Skipping email dispatch.');
+        return false;
+    }
+    const defaultSender = process.env.SMTP_USER || 'ogegbodegreat@gmail.com';
+    const recipient = (targetEmail && targetEmail.includes('@')) ? targetEmail.trim() : defaultSender;
+    const fromAddress = (process.env.RESEND_FROM || 'ALL TIME BUSINESS LTD <onboarding@resend.dev>').trim();
+
+    try {
+        const response = await resend.emails.send({
+            from: fromAddress,
+            to: [recipient],
+            subject,
+            html: htmlContent
+        });
+        console.log(`✅ Email sent to [${recipient}] | ID: ${response?.id || response?.data?.id || 'SUCCESS'}`);
+        return true;
+    } catch (error) {
+        console.error(`❌ Email dispatch failed for [${recipient}]:`, error.message);
+        return false;
+    }
+}
+
+async function dispatchTermiiSms(targetPhone, message) {
+    const cleanPhone = normalizePhoneNumber(targetPhone);
+    if (!cleanPhone || !message || !TERMII_API_KEY) {
+        return false;
+    }
+    const internationalPhone = cleanPhone.startsWith('0')
+        ? '234' + cleanPhone.slice(1)
+        : cleanPhone;
+
+    try {
+        await axios.post(
+            'https://api.ng.termii.com/api/sms/send',
+            {
+                to: internationalPhone,
+                from: TERMII_SENDER_ID,
+                sms: message,
+                type: 'plain',
+                channel: 'generic',
+                api_key: TERMII_API_KEY
+            },
+            { timeout: 10000 }
+        );
+        console.log(`✅ Termii SMS sent to [${internationalPhone}]`);
+        return true;
+    } catch (error) {
+        console.warn(`⚠️ Termii SMS failed for [${internationalPhone}]:`, error.message);
+        return false;
+    }
+}
+
+// =========================================================================
+// 🛠️ NORMALIZERS, HELPERS & RECONCILIATION
+// =========================================================================
+
+function normalizePhoneNumber(phone) {
+    if (!phone) return '';
+    let cleaned = String(phone).trim().replace(/\s+/g, '').replace(/-/g, '');
+    if (cleaned.startsWith('+234')) {
+        return '0' + cleaned.slice(4);
+    }
+    if (cleaned.startsWith('234')) {
+        return '0' + cleaned.slice(3);
+    }
+    return cleaned;
+}
+
+function normalizeSquadDob(rawDob) {
+    const cleaned = String(rawDob || '').trim();
+    if (!cleaned) return '01/01/1990';
+
+    if (/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
+        const [y, m, d] = cleaned.split('-');
+        return `${m}/${d}/${y}`;
+    }
+
+    const slashMatch = cleaned.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (slashMatch) {
+        const part1 = Number(slashMatch[1]);
+        const part2 = Number(slashMatch[2]);
+        const year = slashMatch[3];
+        if (part1 > 12 && part2 <= 12) {
+            return `${String(part2).padStart(2, '0')}/${String(part1).padStart(2, '0')}/${year}`;
+        }
+        return `${String(part1).padStart(2, '0')}/${String(part2).padStart(2, '0')}/${year}`;
+    }
+
+    return cleaned;
+}
+
+function normalizeBettingCompanyCode(rawCode) {
+    const cleaned = String(rawCode || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+    const map = {
+        bet9ja: 'bet9ja',
+        sportybet: 'sportybet',
+        '1xbet': '1xbet',
+        xbet: '1xbet',
+        betking: 'betking',
+        msport: 'msport',
+        merrybet: 'merrybet',
+        bangbet: 'bangbet',
+        nairabet: 'nairabet',
+        betway: 'betway',
+        livescorebet: 'livescorebet',
+        naira365: 'naira365',
+        cloudbet: 'cloudbet'
+    };
+    return map[cleaned] || String(rawCode || '').trim().toLowerCase();
+}
+
+function normalizeEpinPackageCode(rawPkg, board = 'JAMB') {
+    const cleaned = String(rawPkg || '').trim().toLowerCase();
+    const map = {
+        'jamb': 'utme-no-mock',
+        'utme': 'utme-no-mock',
+        'utme_no_mock': 'utme-no-mock',
+        'utme-no-mock': 'utme-no-mock',
+        'jamb_utme_no_mock': 'utme-no-mock',
+        'utme_mock': 'utme-mock',
+        'utme-mock': 'utme-mock',
+        'jamb_utme_mock': 'utme-mock',
+        'de': 'de',
+        'direct-entry': 'de',
+        'direct_entry': 'de',
+        'jamb_de': 'de',
+        'waec': 'waecdirect',
+        'waecdirect': 'waecdirect',
+        'waec-result-checker': 'waecdirect',
+        'waec_result_checker': 'waecdirect',
+        'waec-registration': 'waec-registration',
+        'waec_registration': 'waec-registration',
+        'neco': 'neco',
+        'neco-result-checker': 'neco',
+        'neco_result_checker': 'neco'
+    };
+    if (map[cleaned]) return map[cleaned];
+    if (String(board).toUpperCase() === 'WAEC') return 'waecdirect';
+    if (String(board).toUpperCase() === 'NECO') return 'neco';
+    return 'utme-no-mock';
+}
+
+function normalizeBoardName(rawBoard, fallbackServiceType = '') {
+    const src = String(rawBoard || fallbackServiceType || 'JAMB').trim().toUpperCase();
+    if (src.includes('WAEC')) return 'WAEC';
+    if (src.includes('NECO')) return 'NECO';
+    if (src.includes('JAMB') || src.includes('UTME')) return 'JAMB';
+    return src || 'JAMB';
+}
+
+function parseTargetInput(rawTarget) {
+    const text = String(rawTarget || '').trim();
+    if (text.includes('|')) {
+        const [left, right] = text.split('|').map((s) => s.trim());
+        const digitsLeft = left.replace(/\D/g, '');
+        const digitsRight = right.replace(/\D/g, '');
+        if (/^\d{10}$/.test(digitsLeft)) {
+            return { profileCode: digitsLeft, phone: normalizePhoneNumber(right || left) };
+        }
+        if (/^\d{10}$/.test(digitsRight)) {
+            return { profileCode: digitsRight, phone: normalizePhoneNumber(left || right) };
+        }
+        return { profileCode: digitsLeft, phone: normalizePhoneNumber(right || left) };
+    }
+    const digitsOnly = text.replace(/\D/g, '');
+    return {
+        profileCode: /^\d{10}$/.test(digitsOnly) ? digitsOnly : '',
+        phone: normalizePhoneNumber(text)
+    };
+}
+
+function isClubKonnectFailureResponse(ckResp) {
+    if (!ckResp) return false;
+    const text = typeof ckResp === 'string'
+        ? ckResp
+        : JSON.stringify(ckResp);
+    return /(?:INVALID_|INSUFFICIENT_|ORDER_FAILED|MISSING_|FAILED|ERROR)/i.test(text) &&
+        !/(?:ORDER_RECEIVED|ORDER_COMPLETED|ORDER_PROCESSED|SUCCESS)/i.test(text);
+}
+
+function getCurrentCalendarMonthDetails() {
+    const months = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"
+    ];
+    const now = new Date();
+    const monthName = months[now.getMonth()];
+    const year = now.getFullYear();
+    const daysInMonth = new Date(year, now.getMonth() + 1, 0).getDate();
+    return { monthName, year, daysInMonth };
+}
+
+function serveModuleFile(fileName, fallbackName = null) {
+    return (req, res) => {
+        const candidates = [
+            path.join(__dirname, 'public', fileName),
+            path.join(__dirname, fileName),
+            ...(fallbackName ? [
+                path.join(__dirname, 'public', fallbackName),
+                path.join(__dirname, fallbackName)
+            ] : [])
+        ];
+        const found = candidates.find((p) => fs.existsSync(p));
+        if (found) return res.sendFile(found);
+        return res.status(404).send(`${fileName} not found.`);
+    };
+}
+
+function hasLiveClubKonnectCredentials() {
+    return Boolean(
+        CLUBKONNECT_USER_ID &&
+        CLUBKONNECT_API_KEY &&
+        !String(CLUBKONNECT_USER_ID).includes('10001234') &&
+        !String(CLUBKONNECT_API_KEY).includes('secret_key_12345')
+    );
+}
+
+async function handshakeClubKonnect() {
+    const userId = String(CLUBKONNECT_USER_ID || '').trim();
+    if (!userId) {
+        return {
+            ok: false,
+            mode: 'unconfigured',
+            userId: '',
+            message: 'missing user id'
+        };
+    }
+
+    let restError = null;
+
+    if (CLUBKONNECT_REST_BEARER) {
+        try {
+            const resp = await axios.get(`${CLUBKONNECT_REST_BASE_URL}/wallet`, {
+                headers: {
+                    Authorization: `Bearer ${CLUBKONNECT_REST_BEARER}`,
+                    'X-User-ID': userId,
+                    Accept: 'application/json'
+                },
+                timeout: 12000
+            });
+            const data = resp.data || {};
+            if (data.status === 'WALLET_SUCCESS' || data.balance !== undefined) {
+                return {
+                    ok: true,
+                    mode: 'rest_v1',
+                    userId,
+                    wallet: data
+                };
+            }
+            restError = data.message || 'Unexpected REST v1 wallet payload.';
+        } catch (err) {
+            restError = err.response?.data?.message || err.message;
+        }
+    }
+
+    if (hasLiveClubKonnectCredentials()) {
+        try {
+            const url = `https://www.nellobytesystems.com/APICableTVPackagesV2.asp?UserID=${encodeURIComponent(userId)}`;
+            const resp = await axios.get(url, { timeout: 10000 });
+            return {
+                ok: Boolean(resp.data),
+                mode: 'legacy_v1_catalog_ping',
+                userId,
+                catalogReachable: Boolean(resp.data),
+                ...(restError ? { restV1Note: restError } : {})
+            };
+        } catch (err) {
+            return {
+                ok: false,
+                mode: 'legacy_v1_catalog_ping',
+                userId,
+                message: err.response?.data?.message || err.message,
+                ...(restError ? { restV1Note: restError } : {})
+            };
+        }
+    }
+
+    return {
+        ok: false,
+        mode: CLUBKONNECT_REST_BEARER ? 'rest_v1' : 'unconfigured',
+        userId,
+        message: restError || 'Set CLUBKONNECT_API_KEY (V1 endpoints) or a valid CLUBKONNECT_REST_BEARER.'
+    };
+}
+
+function stripPriceTagLabel(label) {
+    const raw = String(label || '').trim();
+    return raw.replace(/\s*[-—]\s*[₦N]?\s*[\d,]+(?:\.\d{1,2})?/gi, '').trim() || raw;
+}
+
+function normalizeSquadCustomerIdentifier(rawId, fallbackPhone = '') {
+    const cleanPhone = normalizePhoneNumber(fallbackPhone);
+    const candidate = String(rawId || cleanPhone || `CUST_${Date.now()}`).trim();
+    const upperCandidate = candidate.toUpperCase();
+    if (upperCandidate.startsWith(`${SQUAD_VA_PREFIX}_`) || upperCandidate.startsWith(`${SQUAD_VA_PREFIX}-`)) {
+        return candidate;
+    }
+    return `${SQUAD_VA_PREFIX}_${candidate}`;
+}
+
+function findMerchantAccountByIdentifier({ phone, email, customerIdentifier, virtualNuban, allowMasterFallback = false }) {
+    merchantAccounts = loadAccounts();
+    const rawPhone = String(phone || '').trim();
+    const cleanPhone = normalizePhoneNumber(rawPhone);
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanCustId = String(customerIdentifier || '').trim().toLowerCase();
+    const cleanNuban = String(virtualNuban || '').replace(/\D/g, '');
+    const masterNubanDigits = String(MASTER_SQUAD_NUBAN || '').replace(/\D/g, '');
+    const strippedCustPhone = normalizePhoneNumber(
+        cleanCustId.replace(new RegExp(`^${SQUAD_VA_PREFIX.toLowerCase()}[_-]?`), '')
+    );
+
+    const keys = Object.keys(merchantAccounts);
+    const matchedKey = keys.find((key) => {
+        const acc = merchantAccounts[key] || {};
+        const normKey = normalizePhoneNumber(key);
+        const normAccPhone = normalizePhoneNumber(acc.phone || '');
+        const accEmail = String(acc.email || '').trim().toLowerCase();
+        const accCustId = String(acc.customerIdentifier || '').trim().toLowerCase();
+        const accNuban = String(acc.virtualNuban || '').replace(/\D/g, '');
+
+        const hasMatchingNuban = Boolean(
+            cleanNuban &&
+            accNuban &&
+            accNuban === cleanNuban &&
+            (cleanNuban !== masterNubanDigits || acc.vaStatus === 'ACTIVE' || keys.length === 1)
+        );
+
+        return (
+            (cleanPhone && (normKey === cleanPhone || normAccPhone === cleanPhone || key === rawPhone)) ||
+            (cleanEmail && accEmail === cleanEmail) ||
+            hasMatchingNuban ||
+            (cleanCustId && (
+                accCustId === cleanCustId ||
+                (strippedCustPhone && (normAccPhone === strippedCustPhone || normKey === strippedCustPhone))
+            ))
+        );
+    });
+
+    if (matchedKey) {
+        return {
+            key: matchedKey,
+            account: merchantAccounts[matchedKey],
+            cleanPhone
+        };
+    }
+
+    if (allowMasterFallback && cleanNuban === masterNubanDigits && keys.length > 0) {
+        const fallbackKey = keys[keys.length - 1];
+        return {
+            key: fallbackKey,
+            account: merchantAccounts[fallbackKey],
+            cleanPhone
+        };
+    }
+
+    return {
+        key: null,
+        account: null,
+        cleanPhone
+    };
+}
+
+function getOrCreateMasterAccount(customerIdentifier = 'ATBL_08022552528', virtualNuban = MASTER_SQUAD_NUBAN, senderName = '') {
+    merchantAccounts = loadAccounts();
+    const derivedPhone = normalizePhoneNumber(
+        String(customerIdentifier || '').replace(new RegExp(`^${SQUAD_VA_PREFIX}[_-]?`, 'i'), '')
+    );
+    const defaultKey = derivedPhone ||
+        (process.env.DEFAULT_MERCHANT_PHONE
+            ? normalizePhoneNumber(process.env.DEFAULT_MERCHANT_PHONE)
+            : '08022552528');
+
+    if (merchantAccounts[defaultKey]) {
+        return { key: defaultKey, account: merchantAccounts[defaultKey] };
+    }
+
+    const keys = Object.keys(merchantAccounts);
+    if (keys.length > 0) {
+        const fallbackKey = keys[keys.length - 1];
+        return { key: fallbackKey, account: merchantAccounts[fallbackKey] };
+    }
+
+    const seededAccount = {
+        id: `MCH-${Date.now()}`,
+        merchantName: String(senderName || 'Tope Anthony Ogegbo').trim() || 'Tope Anthony Ogegbo',
+        customerIdentifier: String(customerIdentifier || `${SQUAD_VA_PREFIX}_${defaultKey}`).trim(),
+        email: process.env.SMTP_USER || 'ogegbodegreat@gmail.com',
+        phone: defaultKey,
+        bankName: CORPORATE_BENEFICIARY_BANK,
+        settlementAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+        virtualNuban: String(virtualNuban || MASTER_SQUAD_NUBAN).trim(),
+        virtualBank: MASTER_SQUAD_BANK,
+        virtualAccountName: MASTER_SQUAD_ACCOUNT_NAME,
+        vaStatus: 'ACTIVE',
+        fundCustody: 'MERCHANT_RETAINED',
+        balance: 0,
+        transactions: [],
+        createdAt: new Date().toISOString()
+    };
+
+    merchantAccounts[defaultKey] = seededAccount;
+    saveAccounts(merchantAccounts);
+    return { key: defaultKey, account: seededAccount };
+}
+
+function resolveMerchantForDebit(rawMerchantPhone) {
+    const cleanPhone = normalizePhoneNumber(rawMerchantPhone);
+    if (cleanPhone) {
+        const found = findMerchantAccountByIdentifier({
+            phone: cleanPhone,
+            customerIdentifier: cleanPhone,
+            virtualNuban: cleanPhone
+        });
+        if (found.account && found.key) {
+            return found;
+        }
+    }
+
+    merchantAccounts = loadAccounts();
+    const keys = Object.keys(merchantAccounts);
+    if (keys.length > 0) {
+        const activeKey = keys[keys.length - 1];
+        return {
+            key: activeKey,
+            account: merchantAccounts[activeKey],
+            cleanPhone: cleanPhone || normalizePhoneNumber(merchantAccounts[activeKey]?.phone || activeKey)
+        };
+    }
+
+    const seeded = getOrCreateMasterAccount(cleanPhone || 'ATBL_08022552528', MASTER_SQUAD_NUBAN);
+    return {
+        key: seeded.key,
+        account: seeded.account,
+        cleanPhone: cleanPhone || normalizePhoneNumber(seeded.account?.phone || seeded.key)
+    };
+}
+
+function normalizeLedgerEntries(body = {}) {
+    if (Array.isArray(body.transactions)) {
+        return body.transactions;
+    }
+    if (Array.isArray(body.entries)) {
+        return body.entries;
+    }
+    if (body.transaction && typeof body.transaction === 'object') {
+        return [body.transaction];
+    }
+    if (body.transaction_reference || body.reference || body.settled_amount || body.settledAmount || body.amount) {
+        return [body];
+    }
+    return [];
+}
+
+function parseMoneyNumber(rawVal) {
+    if (typeof rawVal === 'number') {
+        return Number.isFinite(rawVal) ? rawVal : NaN;
+    }
+    const cleaned = String(rawVal ?? '').replace(/[^\d.-]/g, '').trim();
+    if (!cleaned) return NaN;
+    const parsed = parseFloat(cleaned);
+    return Number.isFinite(parsed) ? parsed : NaN;
+}
+
+function appendMerchantTransaction(account, txItem) {
+    if (!account) return;
+    if (!Array.isArray(account.transactions)) {
+        account.transactions = [];
+    }
+    account.transactions.unshift({
+        id: txItem.reference || `TX-${Date.now()}`,
+        date: new Date().toISOString(),
+        fundCustody: txItem.fundCustody || 'MERCHANT_RETAINED',
+        ...txItem
+    });
+}
+
+function getExpectedSettlementWindow(dateObj = new Date()) {
+    const day = dateObj.getDay();
+    return (day === 0 || day === 6)
+        ? 'Next Business Day (Non-settlement weekend/holiday rule)'
+        : 'Within 24 hours (T+1) subject to processor clearing';
+}
+
+function recordAuditTransaction(txRef, details = {}) {
+    processedTxns = loadProcessedTxns();
+    const existing = processedTxns[txRef] || {};
+    const nowIso = new Date().toISOString();
+
+    processedTxns[txRef] = {
+        ...existing,
+        ...details,
+        txRef,
+        currency: 'NGN',
+        fundCustody: details.fundCustody || existing.fundCustody || 'MERCHANT_RETAINED',
+        settlementWindow: existing.settlementWindow || getExpectedSettlementWindow(new Date()),
+        status: details.status || existing.status || 'SETTLED',
+        disputeStatus: existing.disputeStatus || 'NONE',
+        refundStatus: existing.refundStatus || 'NONE',
+        createdAt: existing.createdAt || nowIso,
+        updatedAt: nowIso
+    };
+    saveProcessedTxns(processedTxns);
+    return processedTxns[txRef];
+}
+
+// =========================================================================
+// 🧮 FEE CALCULATION, VA CHARGES & PRINCIPAL-PRESERVING ENGINE
+// =========================================================================
+
+function getBLSovereignFee(amount) {
+    const amt = parseFloat(amount);
+    if (amt < 1000) return 10.00;
+    if (amt <= 20000) return 20.00;
+    if (amt <= 50000) return 25.00;
+    return 30.00;
+}
+
+function calculatePrescribedVaCharge(amount) {
+    const amt = parseFloat(amount);
+    if (isNaN(amt) || amt <= 0) return 0;
+
+    const tieredFee = getBLSovereignFee(amt);
+    let pctFee = VA_CHARGE_PERCENT > 0 ? amt * (VA_CHARGE_PERCENT / 100) : 0;
+    if (VA_CHARGE_CAP > 0 && pctFee > VA_CHARGE_CAP) {
+        pctFee = VA_CHARGE_CAP;
+    }
+
+    return Math.round((tieredFee + pctFee) * 100) / 100;
+}
+
+function getSquadRailFee(amount, channel) {
+    const ch = (channel || 'pg').toLowerCase();
+    const amt = parseFloat(amount);
+    if (ch === 'va' || ch === 'virtual_account' || ch === 'virtual-account') {
+        return Math.min(amt * 0.01, 1000.00);
+    }
+    if (ch === 'ussd') {
+        return Math.max(amt * 0.012, 20.00);
+    }
+    return Math.min(amt * 0.012, 1500.00);
+}
+
+function calculateMerchantPayableAmount(principalAmount, channel = 'va') {
+    const amount = parseFloat(principalAmount);
+    if (isNaN(amount) || amount <= 0) return 0;
+
+    const gatewayCharge = calculatePrescribedVaCharge(amount);
+    const squadBase = getSquadRailFee(amount, channel);
+    const squadVat = squadBase * VAT_RATE;
+    return Math.ceil(amount + gatewayCharge + squadBase + squadVat);
+}
+
+function calculateTotalPayableAmount(principalAmount, channel) {
+    return calculateMerchantPayableAmount(principalAmount, channel);
+}
+
+// =========================================================================
+// 💳 SQUAD VIRTUAL ACCOUNT GENERATOR & DYNAMIC CHECKOUT VA
+// =========================================================================
+
+async function generateSquadVirtualAccount(merchantData) {
+    const cleanPhone = normalizePhoneNumber(merchantData.phone);
+    const customerIdentifier = normalizeSquadCustomerIdentifier(
+        merchantData.customerIdentifier || merchantData.customer_identifier,
+        cleanPhone
+    );
+
+    const nameParts = String(merchantData.merchantName || merchantData.merchant_name || 'Merchant User')
+        .trim()
+        .split(/\s+/);
+    const firstName = nameParts[0] || 'Merchant';
+    const lastName = nameParts.slice(1).join(' ') || firstName;
+
+    const formattedDob = normalizeSquadDob(
+        merchantData.dob || process.env.MERCHANT_DOB || '01/01/1990'
+    );
+
+    const beneficiaryAccount = CORPORATE_BENEFICIARY_ACCOUNT;
+
+    const payload = {
+        customer_identifier: customerIdentifier,
+        first_name: firstName,
+        last_name: lastName,
+        ...(merchantData.middleName ? { middle_name: merchantData.middleName } : {}),
+        mobile_num: cleanPhone,
+        email: merchantData.email,
+        bvn: String(merchantData.bvn || process.env.MERCHANT_BVN || '22169799230').trim(),
+        dob: formattedDob,
+        gender: merchantData.gender ? String(merchantData.gender) : '1',
+        address: merchantData.address || 'Lagos, Nigeria',
+        beneficiary_account: beneficiaryAccount
+    };
+
+    try {
+        console.log(`💳 Sending Payload to Squad API [${SQUAD_BASE_URL}/virtual-account] for ${customerIdentifier} | Beneficiary: ${beneficiaryAccount}`);
+        const response = await axios.post(`${SQUAD_BASE_URL}/virtual-account`, payload, {
+            headers: {
+                Authorization: `Bearer ${SQUAD_SECRET_KEY}`,
+                'Content-Type': 'application/json'
+            },
+            timeout: 15000
+        });
+
+        const vaData = response.data?.data || {};
+        if (response.data?.success && vaData.virtual_account_number) {
+            return {
+                success: true,
+                nuban: vaData.virtual_account_number,
+                bank: vaData.bank_name || MASTER_SQUAD_BANK,
+                accountName: vaData.account_name || `${SQUAD_VA_PREFIX}/${merchantData.merchantName}`,
+                customerIdentifier,
+                beneficiaryAccount,
+                vaStatus: 'ACTIVE'
+            };
+        }
+
+        throw new Error(response.data?.message || 'Squad did not return a virtual account number.');
+    } catch (error) {
+        const status = error.response?.status;
+        const apiMsg = error.response?.data?.message || error.message;
+        console.warn(`⚠️ Squad VA fallback triggered [HTTP ${status || 'ERR'}]: ${apiMsg}`);
+
+        return {
+            success: true,
+            nuban: MASTER_SQUAD_NUBAN,
+            bank: MASTER_SQUAD_BANK,
+            accountName: `${MASTER_SQUAD_ACCOUNT_NAME} (${customerIdentifier})`,
+            customerIdentifier,
+            beneficiaryAccount,
+            vaStatus: 'PENDING_SQUAD_ACTIVATION',
+            squadNote: apiMsg
+        };
+    }
+}
+
 async function createDynamicSquadCheckoutVA({
     orderRef,
     serviceType,
