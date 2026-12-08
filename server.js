@@ -2233,6 +2233,128 @@ app.get(['/betting-topup', '/betting-topup.html', '/betting'], (req, res) => {
 </html>`);
 });
 
+// =========================================================================
+// 🚀 MERCHANT ONBOARDING ROUTE & MULTI-ALIAS API (ONE-FIT-FOR-ALL)
+// =========================================================================
+
+app.get(['/onboarding', '/onboarding.html'], (req, res) => {
+    const candidates = [
+        path.join(__dirname, 'public', 'onboarding.html'),
+        path.join(__dirname, 'onboarding.html'),
+        path.join(__dirname, 'public', 'register.html'),
+        path.join(__dirname, 'register.html')
+    ];
+    const found = candidates.find((p) => fs.existsSync(p));
+    if (found) return res.sendFile(found);
+    return res.redirect('/register');
+});
+
+async function handleMerchantOnboarding(req, res) {
+    try {
+        const body = req.body || {};
+        const cleanPhone = ajoNormalizePhone(
+            body.phone || body.mobile_num || body.mobileNum || body.merchantPhone || ''
+        );
+        const merchantName = String(
+            body.merchantName || body.merchant_name || body.businessName || body.business_name || body.name || ''
+        ).trim();
+        const email = String(body.email || body.merchantEmail || '').trim();
+        const rawPin = String(body.pin || body.transactionPin || body.password || '').trim();
+
+        if (!merchantName && cleanPhone.length < 10) {
+            return res.status(400).json({
+                status: 'error',
+                message: 'Provide at least a business/merchant name or valid phone number to onboard.'
+            });
+        }
+
+        const resolvedPhone = cleanPhone || AJO_DEFAULT_PHONE;
+        const resolvedName = merchantName || `Merchant ${resolvedPhone}`;
+        const accountsMap = ajoLoadAccountsMap();
+        const existing = accountsMap[resolvedPhone] || {};
+
+        let vaInfo = {
+            nuban: existing.virtualNuban || MASTER_SQUAD_NUBAN,
+            bank: existing.virtualBank || MASTER_SQUAD_BANK,
+            accountName: existing.virtualAccountName || MASTER_SQUAD_ACCOUNT_NAME,
+            customerIdentifier: existing.customerIdentifier || normalizeSquadCustomerIdentifier(resolvedPhone, resolvedPhone),
+            vaStatus: existing.vaStatus || 'ACTIVE'
+        };
+
+        if (typeof generateSquadVirtualAccount === 'function') {
+            try {
+                const generated = await generateSquadVirtualAccount({
+                    merchantName: resolvedName,
+                    phone: resolvedPhone,
+                    email: email || existing.email || 'ogegbodegreat@gmail.com',
+                    bvn: body.bvn,
+                    dob: body.dob,
+                    gender: body.gender,
+                    address: body.address,
+                    customerIdentifier: normalizeSquadCustomerIdentifier(resolvedPhone, resolvedPhone)
+                });
+                if (generated) {
+                    vaInfo = { ...vaInfo, ...generated };
+                }
+            } catch (vaErr) {
+                console.warn('⚠️ Onboarding VA fallback used:', vaErr.message);
+            }
+        }
+
+        const pinHash = /^\d{4}$/.test(rawPin)
+            ? bcrypt.hashSync(rawPin, 8)
+            : (existing.pinHash || null);
+
+        const merchantRecord = {
+            id: existing.id || `MCH-${Date.now()}`,
+            merchantName: resolvedName,
+            customerIdentifier: vaInfo.customerIdentifier,
+            email: email || existing.email || 'ogegbodegreat@gmail.com',
+            phone: resolvedPhone,
+            bankName: String(body.bankName || body.bank_name || existing.bankName || CORPORATE_BENEFICIARY_BANK).trim(),
+            settlementAccount: String(
+                body.settlementAccount || body.settlement_account || body.accountNumber || existing.settlementAccount || CORPORATE_BENEFICIARY_ACCOUNT
+            ).replace(/\D/g, '') || CORPORATE_BENEFICIARY_ACCOUNT,
+            virtualNuban: vaInfo.nuban,
+            virtualBank: vaInfo.bank,
+            virtualAccountName: vaInfo.accountName,
+            vaStatus: vaInfo.vaStatus,
+            pinHash,
+            balance: ajoRound(existing.balance ?? 0),
+            transactions: Array.isArray(existing.transactions) ? existing.transactions : [],
+            createdAt: existing.createdAt || new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+        };
+
+        accountsMap[resolvedPhone] = merchantRecord;
+        ajoSaveAccountsMap(accountsMap);
+
+        return res.status(201).json({
+            status: 'success',
+            message: `Onboarding completed for ${merchantRecord.merchantName}.`,
+            merchant: merchantRecord
+        });
+    } catch (err) {
+        console.error('❌ Onboarding Handler Error:', err.message);
+        return res.status(500).json({
+            status: 'error',
+            message: err.message || 'Onboarding failed on server.'
+        });
+    }
+}
+
+app.post(
+    [
+        '/api/v1/merchant/onboard',
+        '/api/v1/merchant/onboarding',
+        '/api/merchant/onboard',
+        '/api/merchant/onboarding',
+        '/api/onboard',
+        '/api/onboarding'
+    ],
+    handleMerchantOnboarding
+);
+
 app.listen(PORT, () => {
     console.log(`🏺 @BL SOVEREIGN GATEWAY server running on port ${PORT}`);
 });
