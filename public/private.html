@@ -593,27 +593,18 @@
         } catch (_) {}
 
         try {
-            const activePhone = localStorage.getItem('merchantPhone') || (merchantDirectory[0] && merchantDirectory[0].phone) || '';
-            if (activePhone) {
-                const credRes = await fetch('/api/v1/credit/status?phone=' + encodeURIComponent(activePhone), { cache: 'no-store' });
-                const credData = await credRes.json().catch(() => null);
-                if (credRes.ok && credData && credData.latest) {
-                    const f = credData.latest;
-                    const row = {
-                        id: f.creditId || Date.now(),
-                        name: f.merchantName || 'Merchant',
-                        phone: f.merchantPhone || activePhone,
-                        amount: Number(f.facilityAmount || f.amount || 0),
-                        purpose: f.purpose || 'SAIL Credit Support Line',
-                        status: f.status || 'PENDING_REVIEW'
-                    };
-                    const existingIdx = creditSupportRequests.findIndex((r) => String(r.id) === String(row.id));
-                    if (existingIdx >= 0) {
-                        creditSupportRequests[existingIdx] = row;
-                    } else {
-                        creditSupportRequests.unshift(row);
-                    }
-                }
+            const credRes = await fetch('/api/v1/credit/applications', { cache: 'no-store' });
+            const credData = await credRes.json().catch(() => null);
+            if (credRes.ok && credData && Array.isArray(credData.applications)) {
+                creditSupportRequests = credData.applications.map((f) => ({
+                    id: f.creditId,
+                    creditId: f.creditId,
+                    name: f.merchantName || 'Merchant',
+                    phone: f.merchantPhone || '',
+                    amount: Number(f.facilityAmount || f.amount || 0),
+                    purpose: f.purpose || `SAIL Credit (${f.tenorWorkingDays || 20}d)`,
+                    status: f.status || 'PENDING_REVIEW'
+                }));
             }
         } catch (_) {}
 
@@ -737,13 +728,49 @@
         });
     }
 
-    function updateCreditStatus(id, newStatus) {
-        const req = creditSupportRequests.find(r => String(r.id) === String(id));
-        if (req) {
-            req.status = newStatus;
+    async function updateCreditStatus(id, newStatus) {
+        const reqItem = creditSupportRequests.find(r => String(r.id) === String(id) || String(r.creditId) === String(id));
+        const targetId = (reqItem && (reqItem.creditId || reqItem.id)) || id;
+        const targetPhone = (reqItem && reqItem.phone) || '';
+
+        try {
+            const res = await fetch('/api/v1/credit/review', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    creditId: targetId,
+                    merchantPhone: targetPhone,
+                    decision: newStatus
+                })
+            });
+            const data = await res.json().catch(() => null);
+            if (!res.ok || !data || data.status !== 'success') {
+                alert(`⚠️ ${(data && data.message) || 'Could not update credit status on server.'}`);
+                return;
+            }
+
+            const persistedStatus = (data.facility && data.facility.status) || newStatus;
+            if (reqItem) {
+                reqItem.status = persistedStatus;
+            }
+
+            const activePhone = localStorage.getItem('merchantPhone') || '';
+            if (activePhone && activePhone === targetPhone && data.balance !== undefined) {
+                try {
+                    const rawSession = localStorage.getItem('activeMerchant');
+                    if (rawSession) {
+                        const sess = JSON.parse(rawSession);
+                        sess.balance = Number(data.balance);
+                        localStorage.setItem('activeMerchant', JSON.stringify(sess));
+                    }
+                } catch (_) {}
+            }
+
             saveLiveSnapshot();
-            renderCreditRequests();
-            alert(`✅ Credit support request for ${req.name} has been marked as ${newStatus}.`);
+            await syncLiveBackendState();
+            alert(`✅ Credit support request ${targetId} updated to ${persistedStatus}.`);
+        } catch (err) {
+            alert('⚠️ Network error while updating credit support request.');
         }
     }
 
