@@ -1,858 +1,3 @@
-/**
- * ============================================================================
- * ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY - ONE-FIT-FOR-ALL SERVER
- * Entity: ALL TIME BUSINESS LTD (RC: 950444) | www.alltimebusiness.com.ng
- * ============================================================================
- */
-
-try {
-    require('dotenv').config();
-} catch (_) {
-    // Railway and production runtimes inject environment variables directly
-}
-
-const express = require('express');
-const path = require('path');
-const fs = require('fs');
-const axios = require('axios');
-const bcrypt = require('bcryptjs');
-const { Resend } = require('resend');
-
-const app = express();
-const PORT = process.env.PORT || 3000;
-
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
-app.use(express.text({ type: ['text/plain', 'application/*+json'], limit: '50mb' }));
-app.use(express.static(path.join(__dirname, 'public')));
-app.use(express.static(__dirname));
-
-app.use((req, res, next) => {
-    if (typeof req.body === 'string' && req.body.trim().startsWith('{')) {
-        try {
-            req.body = JSON.parse(req.body);
-        } catch (_) {
-            // Keep raw string if not valid JSON
-        }
-    }
-    next();
-});
-
-// =========================================================================
-// 🔑 ENVIRONMENT VARIABLES & GATEWAY CREDENTIALS
-// =========================================================================
-
-const SQUAD_SECRET_KEY = (process.env.SQUAD_SECRET_KEY || 'sandbox_sk_bb1ac0d875d528a9c353252737d522d9df7f667740c49130').trim();
-const SQUAD_PUBLIC_KEY = (process.env.SQUAD_PUBLIC_KEY || 'pk_8000a1fe2299833deb748dd2a5ae124ccb8a2247').trim();
-
-const RAW_SQUAD_BASE_URL = (process.env.SQUAD_BASE_URL || 'https://sandbox-api-d.squadco.com')
-    .trim()
-    .replace(/^\[+|\]+$/g, '')
-    .replace(/\/+$/, '');
-
-const SQUAD_BASE_URL = RAW_SQUAD_BASE_URL;
-const SQUAD_VA_PREFIX = (process.env.SQUAD_VA_PREFIX || 'ATBL').trim().toUpperCase();
-const BL_SOVEREIGN_SUBACCOUNT_CODE = (process.env.BL_SOVEREIGN_SUBACCOUNT_CODE || 'sub_acct_sample_code').trim();
-
-const TERMII_API_KEY = (process.env.TERMII_API_KEY || '').trim();
-const TERMII_SENDER_ID = (process.env.TERMII_SENDER_ID || 'OE Alert').trim();
-const ACCESS_BANK_DESTINATION_ACCOUNT = (process.env.ACCESS_BANK_ACCOUNT || '0123456789').trim();
-
-const CLUBKONNECT_USER_ID = (
-    process.env.CLUBKONNECT_USER_ID ||
-    process.env.CLUBKONNECT_USERID ||
-    'CK101290548'
-).trim();
-const CLUBKONNECT_API_KEY = (process.env.CLUBKONNECT_API_KEY || '').trim();
-const CLUBKONNECT_REST_BASE_URL = (
-    process.env.CLUBKONNECT_REST_BASE_URL || 'https://api.nellobytesystems.com/v1'
-).trim().replace(/\/+$/, '');
-const CLUBKONNECT_REST_BEARER = (process.env.CLUBKONNECT_REST_BEARER || '').trim();
-
-const CORPORATE_BENEFICIARY_ACCOUNT = (process.env.CORPORATE_BENEFICIARY_ACCOUNT || '3006003043').replace(/\D/g, '') || '3006003043';
-const CORPORATE_BENEFICIARY_BANK = (process.env.CORPORATE_BENEFICIARY_BANK || 'Guaranty Trust Bank (GTBank)').trim();
-
-const MASTER_SQUAD_NUBAN = (process.env.MASTER_SQUAD_NUBAN || '5000759098').trim();
-const MASTER_SQUAD_BANK = (process.env.MASTER_SQUAD_BANK || 'GTCO (Guaranty Trust Bank)').trim();
-const MASTER_SQUAD_ACCOUNT_NAME = (process.env.MASTER_SQUAD_ACCOUNT_NAME || 'ALL TIME BUSINESS LTD').trim();
-const MASTER_SQUAD_USSD_MERCHANT_CODE = (process.env.MASTER_SQUAD_USSD_MERCHANT_CODE || '411727').trim();
-const VAT_RATE = 0.075;
-const VA_CHARGE_PERCENT = Math.max(0, Number(process.env.VA_CHARGE_PERCENT || 0) || 0);
-const VA_CHARGE_CAP = Math.max(0, Number(process.env.VA_CHARGE_CAP || 0) || 0);
-
-const NIGERIAN_BANKS = [
-    "Access Bank Plc",
-    "Alpha Morgan Bank",
-    "Citibank Nigeria Limited",
-    "Ecobank Nigeria Plc",
-    "Fidelity Bank Plc",
-    "First Bank Nigeria Limited",
-    "First City Monument Bank (FCMB)",
-    "Globus Bank Limited",
-    "Guaranty Trust Bank (GTBank / GTCO)",
-    "Keystone Bank Limited",
-    "Nova Commercial Bank Ltd",
-    "Optimus Bank",
-    "Parallex Bank Ltd",
-    "Polaris Bank Plc",
-    "Premium Trust Bank",
-    "Providus Bank Ltd",
-    "Signature Bank Ltd",
-    "Stanbic IBTC Bank Plc",
-    "Standard Chartered Bank Nigeria Ltd",
-    "Sterling Bank Plc",
-    "Summit Bank",
-    "SunTrust Bank Nigeria Ltd",
-    "Tatum Bank",
-    "Titan Trust Bank Ltd",
-    "Union Bank of Nigeria Plc",
-    "United Bank for Africa (UBA) Plc",
-    "Unity Bank Plc",
-    "Wema Bank Plc (ALAT)",
-    "Zenith Bank Plc",
-    "Jaiz Bank Plc",
-    "Lotus Bank Ltd",
-    "TAJBank Limited",
-    "The Alternative Bank Ltd",
-    "Coronation Merchant Bank",
-    "FBNQuest Merchant Bank",
-    "FSDH Merchant Bank",
-    "Greenwich Merchant Bank",
-    "Nova Merchant Bank",
-    "Rand Merchant Bank",
-    "9Payment Service Bank (9PSB)",
-    "Airtel SmartCash PSB",
-    "MTN MoMo PSB",
-    "Hope PSB",
-    "MoneyMaster PSB",
-    "OPay Digital Services",
-    "PalmPay Limited",
-    "Moniepoint Microfinance Bank",
-    "Kuda Microfinance Bank",
-    "FairMoney Microfinance Bank",
-    "Rubies Microfinance Bank",
-    "Sparkle Microfinance Bank",
-    "VFD Microfinance Bank",
-    "LAPO Microfinance Bank",
-    "AB Microfinance Bank",
-    "Accion Microfinance Bank",
-    "Seedvest Microfinance Bank",
-    "Mint Microfinance Bank",
-    "Advans La Fayette Microfinance Bank",
-    "Covenant Microfinance Bank",
-    "Infinity Microfinance Bank",
-    "Mainstreet Microfinance Bank",
-    "PecanTrust Microfinance Bank",
-    "Solid Allianze Microfinance Bank"
-];
-
-const BETTING_BOOKMAKERS = [
-    { id: 'sportybet', name: 'SportyBet' },
-    { id: 'bet9ja', name: 'Bet9ja' },
-    { id: '1xbet', name: '1xBet' },
-    { id: 'betking', name: 'BetKing' },
-    { id: 'msport', name: 'MSport' },
-    { id: 'betway', name: 'Betway' },
-    { id: 'bangbet', name: 'BangBet' },
-    { id: 'merrybet', name: 'Merrybet' },
-    { id: 'nairabet', name: 'NairaBet' },
-    { id: 'livescorebet', name: 'LiveScoreBet' }
-];
-
-// =========================================================================
-// 💾 PERSISTENT STORAGE & JSON LEDGER HANDLERS
-// =========================================================================
-
-const DATA_DIR = (process.env.DATA_DIR || __dirname).trim();
-if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-}
-
-const DB_FILE = path.join(DATA_DIR, 'database.json');
-const BROADCASTS_FILE = path.join(DATA_DIR, 'broadcasts.json');
-const PROCESSED_TXNS_FILE = path.join(DATA_DIR, 'processed_txns.json');
-const PENDING_ORDERS_FILE = path.join(DATA_DIR, 'pending_orders.json');
-const CREDIT_FACILITIES_FILE = path.join(DATA_DIR, 'credit_facilities.json');
-const AJO_PLANS_FILE = path.join(DATA_DIR, 'ajo_plans.json');
-
-function readJsonSafe(filePath, fallback) {
-    try {
-        if (fs.existsSync(filePath)) {
-            return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-        }
-    } catch (e) {
-        console.error(`⚠️ Read error [${path.basename(filePath)}]:`, e.message);
-    }
-    return fallback;
-}
-
-function writeJsonSafe(filePath, data) {
-    try {
-        fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
-    } catch (e) {
-        console.error(`❌ Write error [${path.basename(filePath)}]:`, e.message);
-    }
-}
-
-function loadAccounts() { return readJsonSafe(DB_FILE, {}); }
-function saveAccounts(accounts) { writeJsonSafe(DB_FILE, accounts); }
-function loadBroadcasts() { return readJsonSafe(BROADCASTS_FILE, []); }
-function saveBroadcasts(broadcasts) { writeJsonSafe(BROADCASTS_FILE, broadcasts); }
-function loadProcessedTxns() { return readJsonSafe(PROCESSED_TXNS_FILE, {}); }
-function saveProcessedTxns(txns) { writeJsonSafe(PROCESSED_TXNS_FILE, txns); }
-function loadPendingOrders() { return readJsonSafe(PENDING_ORDERS_FILE, {}); }
-function savePendingOrders(orders) { writeJsonSafe(PENDING_ORDERS_FILE, orders); }
-function loadCreditFacilities() { return readJsonSafe(CREDIT_FACILITIES_FILE, {}); }
-function saveCreditFacilities(facilities) { writeJsonSafe(CREDIT_FACILITIES_FILE, facilities); }
-function loadAjoPlans() { return readJsonSafe(AJO_PLANS_FILE, {}); }
-function saveAjoPlans(plans) { writeJsonSafe(AJO_PLANS_FILE, plans); }
-
-let merchantAccounts = loadAccounts();
-let broadcastPosts = loadBroadcasts();
-let processedTxns = loadProcessedTxns();
-let pendingOrders = loadPendingOrders();
-
-// =========================================================================
-// 📧 RESEND EMAIL & TERMII SMS DISPATCHERS
-// =========================================================================
-
-const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY.trim()) : null;
-
-async function dispatchEmail(targetEmail, subject, htmlContent) {
-    if (!resend) {
-        console.warn('⚠️ RESEND_API_KEY missing. Skipping email dispatch.');
-        return false;
-    }
-    const defaultSender = process.env.SMTP_USER || 'ogegbodegreat@gmail.com';
-    const recipient = (targetEmail && targetEmail.includes('@')) ? targetEmail.trim() : defaultSender;
-    const fromAddress = (process.env.RESEND_FROM || 'ALL TIME BUSINESS LTD <onboarding@resend.dev>').trim();
-
-    try {
-        const response = await resend.emails.send({
-            from: fromAddress,
-            to: [recipient],
-            subject,
-            html: htmlContent
-        });
-        console.log(`✅ Email sent to [${recipient}] | ID: ${response?.id || response?.data?.id || 'SUCCESS'}`);
-        return true;
-    } catch (error) {
-        console.error(`❌ Email dispatch failed for [${recipient}]:`, error.message);
-        return false;
-    }
-}
-
-async function dispatchTermiiSms(targetPhone, message) {
-    const cleanPhone = normalizePhoneNumber(targetPhone);
-    if (!cleanPhone || !message || !TERMII_API_KEY) {
-        return false;
-    }
-    const internationalPhone = cleanPhone.startsWith('0')
-        ? '234' + cleanPhone.slice(1)
-        : cleanPhone;
-
-    try {
-        await axios.post(
-            'https://api.ng.termii.com/api/sms/send',
-            {
-                to: internationalPhone,
-                from: TERMII_SENDER_ID,
-                sms: message,
-                type: 'plain',
-                channel: 'generic',
-                api_key: TERMII_API_KEY
-            },
-            { timeout: 10000 }
-        );
-        console.log(`✅ Termii SMS sent to [${internationalPhone}]`);
-        return true;
-    } catch (error) {
-        console.warn(`⚠️ Termii SMS failed for [${internationalPhone}]:`, error.message);
-        return false;
-    }
-}
-
-// =========================================================================
-// 🛠️ NORMALIZERS, HELPERS & RECONCILIATION
-// =========================================================================
-
-function normalizePhoneNumber(phone) {
-    if (!phone) return '';
-    let cleaned = String(phone).trim().replace(/\s+/g, '').replace(/-/g, '');
-    if (cleaned.startsWith('+234')) {
-        return '0' + cleaned.slice(4);
-    }
-    if (cleaned.startsWith('234')) {
-        return '0' + cleaned.slice(3);
-    }
-    return cleaned;
-}
-
-function normalizeSquadDob(rawDob) {
-    const cleaned = String(rawDob || '').trim();
-    if (!cleaned) return '01/01/1990';
-
-    if (/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
-        const [y, m, d] = cleaned.split('-');
-        return `${m}/${d}/${y}`;
-    }
-
-    const slashMatch = cleaned.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-    if (slashMatch) {
-        const part1 = Number(slashMatch[1]);
-        const part2 = Number(slashMatch[2]);
-        const year = slashMatch[3];
-        if (part1 > 12 && part2 <= 12) {
-            return `${String(part2).padStart(2, '0')}/${String(part1).padStart(2, '0')}/${year}`;
-        }
-        return `${String(part1).padStart(2, '0')}/${String(part2).padStart(2, '0')}/${year}`;
-    }
-
-    return cleaned;
-}
-
-function normalizeBettingCompanyCode(rawCode) {
-    const cleaned = String(rawCode || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-    const map = {
-        bet9ja: 'bet9ja',
-        sportybet: 'sportybet',
-        '1xbet': '1xbet',
-        xbet: '1xbet',
-        betking: 'betking',
-        msport: 'msport',
-        merrybet: 'merrybet',
-        bangbet: 'bangbet',
-        nairabet: 'nairabet',
-        betway: 'betway',
-        livescorebet: 'livescorebet',
-        naira365: 'naira365',
-        cloudbet: 'cloudbet'
-    };
-    return map[cleaned] || String(rawCode || '').trim().toLowerCase();
-}
-
-function normalizeEpinPackageCode(rawPkg, board = 'JAMB') {
-    const cleaned = String(rawPkg || '').trim().toLowerCase();
-    const map = {
-        'jamb': 'utme-no-mock',
-        'utme': 'utme-no-mock',
-        'utme_no_mock': 'utme-no-mock',
-        'utme-no-mock': 'utme-no-mock',
-        'jamb_utme_no_mock': 'utme-no-mock',
-        'utme_mock': 'utme-mock',
-        'utme-mock': 'utme-mock',
-        'jamb_utme_mock': 'utme-mock',
-        'de': 'de',
-        'direct-entry': 'de',
-        'direct_entry': 'de',
-        'jamb_de': 'de',
-        'waec': 'waecdirect',
-        'waecdirect': 'waecdirect',
-        'waec-result-checker': 'waecdirect',
-        'waec_result_checker': 'waecdirect',
-        'waec-registration': 'waec-registration',
-        'waec_registration': 'waec-registration',
-        'neco': 'neco',
-        'neco-result-checker': 'neco',
-        'neco_result_checker': 'neco'
-    };
-    if (map[cleaned]) return map[cleaned];
-    if (String(board).toUpperCase() === 'WAEC') return 'waecdirect';
-    if (String(board).toUpperCase() === 'NECO') return 'neco';
-    return 'utme-no-mock';
-}
-
-function normalizeBoardName(rawBoard, fallbackServiceType = '') {
-    const src = String(rawBoard || fallbackServiceType || 'JAMB').trim().toUpperCase();
-    if (src.includes('WAEC')) return 'WAEC';
-    if (src.includes('NECO')) return 'NECO';
-    if (src.includes('JAMB') || src.includes('UTME')) return 'JAMB';
-    return src || 'JAMB';
-}
-
-function parseTargetInput(rawTarget) {
-    const text = String(rawTarget || '').trim();
-    if (text.includes('|')) {
-        const [left, right] = text.split('|').map((s) => s.trim());
-        const digitsLeft = left.replace(/\D/g, '');
-        const digitsRight = right.replace(/\D/g, '');
-        if (/^\d{10}$/.test(digitsLeft)) {
-            return { profileCode: digitsLeft, phone: normalizePhoneNumber(right || left) };
-        }
-        if (/^\d{10}$/.test(digitsRight)) {
-            return { profileCode: digitsRight, phone: normalizePhoneNumber(left || right) };
-        }
-        return { profileCode: digitsLeft, phone: normalizePhoneNumber(right || left) };
-    }
-    const digitsOnly = text.replace(/\D/g, '');
-    return {
-        profileCode: /^\d{10}$/.test(digitsOnly) ? digitsOnly : '',
-        phone: normalizePhoneNumber(text)
-    };
-}
-
-function isClubKonnectFailureResponse(ckResp) {
-    if (!ckResp) return false;
-    const text = typeof ckResp === 'string'
-        ? ckResp
-        : JSON.stringify(ckResp);
-    return /(?:INVALID_|INSUFFICIENT_|ORDER_FAILED|MISSING_|FAILED|ERROR)/i.test(text) &&
-        !/(?:ORDER_RECEIVED|ORDER_COMPLETED|ORDER_PROCESSED|SUCCESS)/i.test(text);
-}
-
-function getCurrentCalendarMonthDetails() {
-    const months = [
-        "January", "February", "March", "April", "May", "June",
-        "July", "August", "September", "October", "November", "December"
-    ];
-    const now = new Date();
-    const monthName = months[now.getMonth()];
-    const year = now.getFullYear();
-    const daysInMonth = new Date(year, now.getMonth() + 1, 0).getDate();
-    return { monthName, year, daysInMonth };
-}
-
-function serveModuleFile(fileName, fallbackName = null) {
-    return (req, res) => {
-        const candidates = [
-            path.join(__dirname, 'public', fileName),
-            path.join(__dirname, fileName),
-            ...(fallbackName ? [
-                path.join(__dirname, 'public', fallbackName),
-                path.join(__dirname, fallbackName)
-            ] : [])
-        ];
-        const found = candidates.find((p) => fs.existsSync(p));
-        if (found) return res.sendFile(found);
-        return res.status(404).send(`${fileName} not found.`);
-    };
-}
-
-function hasLiveClubKonnectCredentials() {
-    return Boolean(
-        CLUBKONNECT_USER_ID &&
-        CLUBKONNECT_API_KEY &&
-        !String(CLUBKONNECT_USER_ID).includes('10001234') &&
-        !String(CLUBKONNECT_API_KEY).includes('secret_key_12345')
-    );
-}
-
-async function handshakeClubKonnect() {
-    const userId = String(CLUBKONNECT_USER_ID || '').trim();
-    if (!userId) {
-        return {
-            ok: false,
-            mode: 'unconfigured',
-            userId: '',
-            message: 'missing user id'
-        };
-    }
-
-    let restError = null;
-
-    if (CLUBKONNECT_REST_BEARER) {
-        try {
-            const resp = await axios.get(`${CLUBKONNECT_REST_BASE_URL}/wallet`, {
-                headers: {
-                    Authorization: `Bearer ${CLUBKONNECT_REST_BEARER}`,
-                    'X-User-ID': userId,
-                    Accept: 'application/json'
-                },
-                timeout: 12000
-            });
-            const data = resp.data || {};
-            if (data.status === 'WALLET_SUCCESS' || data.balance !== undefined) {
-                return {
-                    ok: true,
-                    mode: 'rest_v1',
-                    userId,
-                    wallet: data
-                };
-            }
-            restError = data.message || 'Unexpected REST v1 wallet payload.';
-        } catch (err) {
-            restError = err.response?.data?.message || err.message;
-        }
-    }
-
-    if (hasLiveClubKonnectCredentials()) {
-        try {
-            const url = `https://www.nellobytesystems.com/APICableTVPackagesV2.asp?UserID=${encodeURIComponent(userId)}`;
-            const resp = await axios.get(url, { timeout: 10000 });
-            return {
-                ok: Boolean(resp.data),
-                mode: 'legacy_v1_catalog_ping',
-                userId,
-                catalogReachable: Boolean(resp.data),
-                ...(restError ? { restV1Note: restError } : {})
-            };
-        } catch (err) {
-            return {
-                ok: false,
-                mode: 'legacy_v1_catalog_ping',
-                userId,
-                message: err.response?.data?.message || err.message,
-                ...(restError ? { restV1Note: restError } : {})
-            };
-        }
-    }
-
-    return {
-        ok: false,
-        mode: CLUBKONNECT_REST_BEARER ? 'rest_v1' : 'unconfigured',
-        userId,
-        message: restError || 'Set CLUBKONNECT_API_KEY (V1 endpoints) or a valid CLUBKONNECT_REST_BEARER.'
-    };
-}
-
-function stripPriceTagLabel(label) {
-    const raw = String(label || '').trim();
-    return raw.replace(/\s*[-—]\s*[₦N]?\s*[\d,]+(?:\.\d{1,2})?/gi, '').trim() || raw;
-}
-
-function normalizeSquadCustomerIdentifier(rawId, fallbackPhone = '') {
-    const cleanPhone = normalizePhoneNumber(fallbackPhone);
-    const candidate = String(rawId || cleanPhone || `CUST_${Date.now()}`).trim();
-    const upperCandidate = candidate.toUpperCase();
-    if (upperCandidate.startsWith(`${SQUAD_VA_PREFIX}_`) || upperCandidate.startsWith(`${SQUAD_VA_PREFIX}-`)) {
-        return candidate;
-    }
-    return `${SQUAD_VA_PREFIX}_${candidate}`;
-}
-
-function findMerchantAccountByIdentifier({ phone, email, customerIdentifier, virtualNuban, allowMasterFallback = false }) {
-    merchantAccounts = loadAccounts();
-    const rawPhone = String(phone || '').trim();
-    const cleanPhone = normalizePhoneNumber(rawPhone);
-    const cleanEmail = String(email || '').trim().toLowerCase();
-    const cleanCustId = String(customerIdentifier || '').trim().toLowerCase();
-    const cleanNuban = String(virtualNuban || '').replace(/\D/g, '');
-    const masterNubanDigits = String(MASTER_SQUAD_NUBAN || '').replace(/\D/g, '');
-    const strippedCustPhone = normalizePhoneNumber(
-        cleanCustId.replace(new RegExp(`^${SQUAD_VA_PREFIX.toLowerCase()}[_-]?`), '')
-    );
-
-    const keys = Object.keys(merchantAccounts);
-    const matchedKey = keys.find((key) => {
-        const acc = merchantAccounts[key] || {};
-        const normKey = normalizePhoneNumber(key);
-        const normAccPhone = normalizePhoneNumber(acc.phone || '');
-        const accEmail = String(acc.email || '').trim().toLowerCase();
-        const accCustId = String(acc.customerIdentifier || '').trim().toLowerCase();
-        const accNuban = String(acc.virtualNuban || '').replace(/\D/g, '');
-
-        const hasMatchingNuban = Boolean(
-            cleanNuban &&
-            accNuban &&
-            accNuban === cleanNuban &&
-            (cleanNuban !== masterNubanDigits || acc.vaStatus === 'ACTIVE' || keys.length === 1)
-        );
-
-        return (
-            (cleanPhone && (normKey === cleanPhone || normAccPhone === cleanPhone || key === rawPhone)) ||
-            (cleanEmail && accEmail === cleanEmail) ||
-            hasMatchingNuban ||
-            (cleanCustId && (
-                accCustId === cleanCustId ||
-                (strippedCustPhone && (normAccPhone === strippedCustPhone || normKey === strippedCustPhone))
-            ))
-        );
-    });
-
-    if (matchedKey) {
-        return {
-            key: matchedKey,
-            account: merchantAccounts[matchedKey],
-            cleanPhone
-        };
-    }
-
-    if (allowMasterFallback && cleanNuban === masterNubanDigits && keys.length > 0) {
-        const fallbackKey = keys[keys.length - 1];
-        return {
-            key: fallbackKey,
-            account: merchantAccounts[fallbackKey],
-            cleanPhone
-        };
-    }
-
-    return {
-        key: null,
-        account: null,
-        cleanPhone
-    };
-}
-
-function getOrCreateMasterAccount(customerIdentifier = 'ATBL_08022552528', virtualNuban = MASTER_SQUAD_NUBAN, senderName = '') {
-    merchantAccounts = loadAccounts();
-    const derivedPhone = normalizePhoneNumber(
-        String(customerIdentifier || '').replace(new RegExp(`^${SQUAD_VA_PREFIX}[_-]?`, 'i'), '')
-    );
-    const defaultKey = derivedPhone ||
-        (process.env.DEFAULT_MERCHANT_PHONE
-            ? normalizePhoneNumber(process.env.DEFAULT_MERCHANT_PHONE)
-            : '08022552528');
-
-    if (merchantAccounts[defaultKey]) {
-        return { key: defaultKey, account: merchantAccounts[defaultKey] };
-    }
-
-    const keys = Object.keys(merchantAccounts);
-    if (keys.length > 0) {
-        const fallbackKey = keys[keys.length - 1];
-        return { key: fallbackKey, account: merchantAccounts[fallbackKey] };
-    }
-
-    const seededAccount = {
-        id: `MCH-${Date.now()}`,
-        merchantName: String(senderName || 'Tope Anthony Ogegbo').trim() || 'Tope Anthony Ogegbo',
-        customerIdentifier: String(customerIdentifier || `${SQUAD_VA_PREFIX}_${defaultKey}`).trim(),
-        email: process.env.SMTP_USER || 'ogegbodegreat@gmail.com',
-        phone: defaultKey,
-        bankName: CORPORATE_BENEFICIARY_BANK,
-        settlementAccount: CORPORATE_BENEFICIARY_ACCOUNT,
-        virtualNuban: String(virtualNuban || MASTER_SQUAD_NUBAN).trim(),
-        virtualBank: MASTER_SQUAD_BANK,
-        virtualAccountName: MASTER_SQUAD_ACCOUNT_NAME,
-        vaStatus: 'ACTIVE',
-        balance: 0,
-        transactions: [],
-        createdAt: new Date().toISOString()
-    };
-
-    merchantAccounts[defaultKey] = seededAccount;
-    saveAccounts(merchantAccounts);
-    return { key: defaultKey, account: seededAccount };
-}
-
-function resolveMerchantForDebit(rawMerchantPhone) {
-    const cleanPhone = normalizePhoneNumber(rawMerchantPhone);
-    if (cleanPhone) {
-        const found = findMerchantAccountByIdentifier({
-            phone: cleanPhone,
-            customerIdentifier: cleanPhone,
-            virtualNuban: cleanPhone
-        });
-        if (found.account && found.key) {
-            return found;
-        }
-    }
-
-    merchantAccounts = loadAccounts();
-    const keys = Object.keys(merchantAccounts);
-    if (keys.length > 0) {
-        const activeKey = keys[keys.length - 1];
-        return {
-            key: activeKey,
-            account: merchantAccounts[activeKey],
-            cleanPhone: cleanPhone || normalizePhoneNumber(merchantAccounts[activeKey]?.phone || activeKey)
-        };
-    }
-
-    const seeded = getOrCreateMasterAccount(cleanPhone || 'ATBL_08022552528', MASTER_SQUAD_NUBAN);
-    return {
-        key: seeded.key,
-        account: seeded.account,
-        cleanPhone: cleanPhone || normalizePhoneNumber(seeded.account?.phone || seeded.key)
-    };
-}
-
-function normalizeLedgerEntries(body = {}) {
-    if (Array.isArray(body.transactions)) {
-        return body.transactions;
-    }
-    if (Array.isArray(body.entries)) {
-        return body.entries;
-    }
-    if (body.transaction && typeof body.transaction === 'object') {
-        return [body.transaction];
-    }
-    if (body.transaction_reference || body.reference || body.settled_amount || body.settledAmount || body.amount) {
-        return [body];
-    }
-    return [];
-}
-
-function parseMoneyNumber(rawVal) {
-    if (typeof rawVal === 'number') {
-        return Number.isFinite(rawVal) ? rawVal : NaN;
-    }
-    const cleaned = String(rawVal ?? '').replace(/[^\d.-]/g, '').trim();
-    if (!cleaned) return NaN;
-    const parsed = parseFloat(cleaned);
-    return Number.isFinite(parsed) ? parsed : NaN;
-}
-
-function appendMerchantTransaction(account, txItem) {
-    if (!account) return;
-    if (!Array.isArray(account.transactions)) {
-        account.transactions = [];
-    }
-    account.transactions.unshift({
-        id: txItem.reference || `TX-${Date.now()}`,
-        date: new Date().toISOString(),
-        ...txItem
-    });
-}
-
-function getExpectedSettlementWindow(dateObj = new Date()) {
-    const day = dateObj.getDay();
-    return (day === 0 || day === 6)
-        ? 'Next Business Day (Non-settlement weekend/holiday rule)'
-        : 'Within 24 hours (T+1) subject to processor clearing';
-}
-
-function recordAuditTransaction(txRef, details = {}) {
-    processedTxns = loadProcessedTxns();
-    const existing = processedTxns[txRef] || {};
-    const nowIso = new Date().toISOString();
-
-    processedTxns[txRef] = {
-        ...existing,
-        ...details,
-        txRef,
-        currency: 'NGN',
-        settlementWindow: existing.settlementWindow || getExpectedSettlementWindow(new Date()),
-        status: details.status || existing.status || 'SETTLED',
-        disputeStatus: existing.disputeStatus || 'NONE',
-        refundStatus: existing.refundStatus || 'NONE',
-        createdAt: existing.createdAt || nowIso,
-        updatedAt: nowIso
-    };
-    saveProcessedTxns(processedTxns);
-    return processedTxns[txRef];
-}
-
-// =========================================================================
-// 🧮 FEE CALCULATION, VA CHARGES & PRINCIPAL-PRESERVING ENGINE
-// =========================================================================
-
-function getBLSovereignFee(amount) {
-    const amt = parseFloat(amount);
-    if (amt < 1000) return 10.00;
-    if (amt <= 20000) return 20.00;
-    if (amt <= 50000) return 25.00;
-    return 30.00;
-}
-
-function calculatePrescribedVaCharge(amount) {
-    const amt = parseFloat(amount);
-    if (isNaN(amt) || amt <= 0) return 0;
-
-    const tieredFee = getBLSovereignFee(amt);
-    let pctFee = VA_CHARGE_PERCENT > 0 ? amt * (VA_CHARGE_PERCENT / 100) : 0;
-    if (VA_CHARGE_CAP > 0 && pctFee > VA_CHARGE_CAP) {
-        pctFee = VA_CHARGE_CAP;
-    }
-
-    return Math.round((tieredFee + pctFee) * 100) / 100;
-}
-
-function getSquadRailFee(amount, channel) {
-    const ch = (channel || 'pg').toLowerCase();
-    const amt = parseFloat(amount);
-    if (ch === 'va' || ch === 'virtual_account' || ch === 'virtual-account') {
-        return Math.min(amt * 0.01, 1000.00);
-    }
-    if (ch === 'ussd') {
-        return Math.max(amt * 0.012, 20.00);
-    }
-    return Math.min(amt * 0.012, 1500.00);
-}
-
-function calculateMerchantPayableAmount(principalAmount, channel = 'va') {
-    const amount = parseFloat(principalAmount);
-    if (isNaN(amount) || amount <= 0) return 0;
-
-    const gatewayCharge = calculatePrescribedVaCharge(amount);
-    const squadBase = getSquadRailFee(amount, channel);
-    const squadVat = squadBase * VAT_RATE;
-    return Math.ceil(amount + gatewayCharge + squadBase + squadVat);
-}
-
-function calculateTotalPayableAmount(principalAmount, channel) {
-    return calculateMerchantPayableAmount(principalAmount, channel);
-}
-
-// =========================================================================
-// 💳 SQUAD VIRTUAL ACCOUNT GENERATOR & DYNAMIC CHECKOUT VA
-// =========================================================================
-
-async function generateSquadVirtualAccount(merchantData) {
-    const cleanPhone = normalizePhoneNumber(merchantData.phone);
-    const customerIdentifier = normalizeSquadCustomerIdentifier(
-        merchantData.customerIdentifier || merchantData.customer_identifier,
-        cleanPhone
-    );
-
-    const nameParts = String(merchantData.merchantName || merchantData.merchant_name || 'Merchant User')
-        .trim()
-        .split(/\s+/);
-    const firstName = nameParts[0] || 'Merchant';
-    const lastName = nameParts.slice(1).join(' ') || firstName;
-
-    const formattedDob = normalizeSquadDob(
-        merchantData.dob || process.env.MERCHANT_DOB || '01/01/1990'
-    );
-
-    const beneficiaryAccount = CORPORATE_BENEFICIARY_ACCOUNT;
-
-    const payload = {
-        customer_identifier: customerIdentifier,
-        first_name: firstName,
-        last_name: lastName,
-        ...(merchantData.middleName ? { middle_name: merchantData.middleName } : {}),
-        mobile_num: cleanPhone,
-        email: merchantData.email,
-        bvn: String(merchantData.bvn || process.env.MERCHANT_BVN || '22169799230').trim(),
-        dob: formattedDob,
-        gender: merchantData.gender ? String(merchantData.gender) : '1',
-        address: merchantData.address || 'Lagos, Nigeria',
-        beneficiary_account: beneficiaryAccount
-    };
-
-    try {
-        console.log(`💳 Sending Payload to Squad API [${SQUAD_BASE_URL}/virtual-account] for ${customerIdentifier} | Beneficiary: ${beneficiaryAccount}`);
-        const response = await axios.post(`${SQUAD_BASE_URL}/virtual-account`, payload, {
-            headers: {
-                Authorization: `Bearer ${SQUAD_SECRET_KEY}`,
-                'Content-Type': 'application/json'
-            },
-            timeout: 15000
-        });
-
-        const vaData = response.data?.data || {};
-        if (response.data?.success && vaData.virtual_account_number) {
-            return {
-                success: true,
-                nuban: vaData.virtual_account_number,
-                bank: vaData.bank_name || MASTER_SQUAD_BANK,
-                accountName: vaData.account_name || `${SQUAD_VA_PREFIX}/${merchantData.merchantName}`,
-                customerIdentifier,
-                beneficiaryAccount,
-                vaStatus: 'ACTIVE'
-            };
-        }
-
-        throw new Error(response.data?.message || 'Squad did not return a virtual account number.');
-    } catch (error) {
-        const status = error.response?.status;
-        const apiMsg = error.response?.data?.message || error.message;
-        console.warn(`⚠️ Squad VA fallback triggered [HTTP ${status || 'ERR'}]: ${apiMsg}`);
-
-        return {
-            success: true,
-            nuban: MASTER_SQUAD_NUBAN,
-            bank: MASTER_SQUAD_BANK,
-            accountName: `${MASTER_SQUAD_ACCOUNT_NAME} (${customerIdentifier})`,
-            customerIdentifier,
-            beneficiaryAccount,
-            vaStatus: 'PENDING_SQUAD_ACTIVATION',
-            squadNote: apiMsg
-        };
-    }
-}
-
 async function createDynamicSquadCheckoutVA({
     orderRef,
     serviceType,
@@ -1882,6 +1027,7 @@ async function handleMerchantSignup(req, res) {
             virtualBank: vaInfo.bank,
             virtualAccountName: vaInfo.accountName,
             vaStatus: vaInfo.vaStatus,
+            fundCustody: 'MERCHANT_RETAINED',
             passwordHash,
             balance: ajoRound(existing.balance ?? 0),
             transactions: Array.isArray(existing.transactions) ? existing.transactions : [],
@@ -2039,6 +1185,368 @@ app.get(['/register', '/register.html'], (req, res) => {
 app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'], handleMerchantSignup);
 
 // =========================================================================
+// 💳 SAIL CREDIT SUPPORT APPLICATION & STATUS ENDPOINTS (ONE-FIT-FOR-ALL)
+// =========================================================================
+
+function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
+    const amount = ajoRound(parseMoneyNumber(rawAmount));
+    const minLimit = 5000;
+    const maxLimit = 100000;
+
+    if (!Number.isFinite(amount) || amount < minLimit || amount > maxLimit) {
+        return {
+            valid: false,
+            message: `Facility amount must be between ₦${minLimit.toLocaleString()} and ₦${maxLimit.toLocaleString()}.`
+        };
+    }
+
+    const interestRate = 0.15;
+    const insuranceRate = 0.01;
+    const dailyRate = 0.05;
+    const upfrontInterest = ajoRound(amount * interestRate);
+    const upfrontInsurance = ajoRound(amount * insuranceRate);
+    const totalUpfrontFee = ajoRound(upfrontInterest + upfrontInsurance);
+    const dailyRepaymentTarget = ajoRound(amount * dailyRate);
+    const days = Math.max(1, parseInt(tenorDays, 10) || 20);
+    const netDisbursedToLedger = ajoRound(amount - totalUpfrontFee);
+
+    return {
+        valid: true,
+        facilityAmount: amount,
+        upfrontInterest,
+        upfrontInsurance,
+        totalUpfrontFee,
+        dailyRepaymentTarget,
+        tenorWorkingDays: days,
+        repaymentStart: 'Day 2 Post-Disbursement',
+        netDisbursedToLedger
+    };
+}
+
+async function handleSailCreditApply(req, res) {
+    try {
+        const body = req.body || {};
+        const terms = evaluateSailCreditTerms(
+            body.amount ?? body.facilityAmount ?? body.loanAmount ?? 50000,
+            body.tenorDays ?? body.tenor ?? 20
+        );
+
+        if (!terms.valid) {
+            return res.status(400).json({
+                status: 'error',
+                message: terms.message
+            });
+        }
+
+        const resolved = ajoResolveMerchant(
+            ajoExtractIdentifier(req),
+            body.merchantName || body.name || AJO_DEFAULT_NAME
+        );
+        const merchantKey = resolved.account?.phone || resolved.key;
+        const activeAccount = resolved.map[merchantKey] || resolved.account;
+        const txCount = Array.isArray(activeAccount.transactions) ? activeAccount.transactions.length : 0;
+
+        const nowIso = new Date().toISOString();
+        const creditId = `SAIL-${Date.now()}`;
+        const nextBalance = ajoRound(Number(activeAccount.balance || 0) + terms.netDisbursedToLedger);
+
+        const facilityRecord = {
+            creditId,
+            merchantPhone: merchantKey,
+            merchantName: activeAccount.merchantName || body.merchantName || AJO_DEFAULT_NAME,
+            status: 'APPROVED_DISBURSED',
+            evaluationMode: 'LIVE_TRANSACTION_VOLUME_AUTO',
+            evaluatedTransactionsCount: txCount,
+            ...terms,
+            createdAt: nowIso,
+            updatedAt: nowIso
+        };
+
+        const facilitiesMap = readJsonSafe(CREDIT_FACILITIES_FILE, {});
+        if (!Array.isArray(facilitiesMap[merchantKey])) {
+            facilitiesMap[merchantKey] = [];
+        }
+        facilitiesMap[merchantKey].unshift(facilityRecord);
+        writeJsonSafe(CREDIT_FACILITIES_FILE, facilitiesMap);
+
+        activeAccount.balance = nextBalance;
+        ajoRecordLedgerEntry(activeAccount, {
+            type: 'CREDIT',
+            service: 'SAIL_WORKING_CAPITAL_DISBURSEMENT',
+            target: creditId,
+            amount: terms.netDisbursedToLedger,
+            principalAmount: terms.facilityAmount,
+            gatewayCharge: terms.totalUpfrontFee,
+            newBalance: nextBalance,
+            reference: creditId,
+            status: 'SUCCESS'
+        });
+
+        ajoRecordAudit(creditId, {
+            type: 'SAIL_CREDIT_LINE',
+            service: 'SAIL_CREDIT',
+            merchantPhone: merchantKey,
+            creditId,
+            amount: terms.facilityAmount,
+            principalAmount: terms.facilityAmount,
+            upfrontFee: terms.totalUpfrontFee,
+            netDisbursedToLedger: terms.netDisbursedToLedger,
+            dailyRepaymentTarget: terms.dailyRepaymentTarget,
+            status: 'APPROVED_DISBURSED'
+        });
+
+        resolved.map[merchantKey] = activeAccount;
+        ajoSaveAccountsMap(resolved.map);
+
+        return res.status(201).json({
+            status: 'success',
+            message: `SAIL Credit Line (${creditId}) approved for ₦${terms.facilityAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}. Net ₦${terms.netDisbursedToLedger.toLocaleString('en-NG', { minimumFractionDigits: 2 })} credited after ₦${terms.totalUpfrontFee.toLocaleString('en-NG', { minimumFractionDigits: 2 })} upfront fee.`,
+            facility: facilityRecord,
+            balance: nextBalance
+        });
+    } catch (err) {
+        console.error('❌ SAIL Credit Apply Error:', err.message);
+        return res.status(500).json({
+            status: 'error',
+            message: 'Unable to submit SAIL Credit Line application.'
+        });
+    }
+}
+
+app.post(
+    [
+        '/api/v1/credit/apply',
+        '/api/v1/credit/request',
+        '/api/v1/sail/apply',
+        '/api/credit/apply',
+        '/api/credit/request',
+        '/api/sail/apply'
+    ],
+    handleSailCreditApply
+);
+
+// =========================================================================
+// 📄 DATE-RANGE PDF BANK STATEMENT GENERATOR (ONE-FIT-FOR-ALL)
+// =========================================================================
+
+function parseStatementDate(rawDate, fallbackDate = null) {
+    if (!rawDate) return fallbackDate;
+    const str = String(rawDate).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+        const dt = new Date(`${str}T00:00:00.000Z`);
+        return Number.isNaN(dt.getTime()) ? fallbackDate : dt;
+    }
+    const parsed = new Date(str);
+    return Number.isNaN(parsed.getTime()) ? fallbackDate : parsed;
+}
+
+function formatShortDate(dt) {
+    const d = new Date(dt);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toISOString().slice(0, 10);
+}
+
+function formatMoneyNgn(val) {
+    const num = Number(val || 0);
+    return num.toLocaleString('en-NG', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+    });
+}
+
+function buildFilteredStatement({ account, merchantKey, fromStr, toStr }) {
+    const allTxns = Array.isArray(account?.transactions) ? [...account.transactions] : [];
+    const sortedAsc = allTxns.sort((a, b) => {
+        const ta = new Date(a.date || a.timestamp || a.createdAt || 0).getTime();
+        const tb = new Date(b.date || b.timestamp || b.createdAt || 0).getTime();
+        return ta - tb;
+    });
+
+    const startDt = parseStatementDate(fromStr, null);
+    const endDt = parseStatementDate(toStr, null);
+    if (endDt) {
+        endDt.setUTCHours(23, 59, 59, 999);
+    }
+
+    let openingBalance = 0;
+    const inPeriod = [];
+
+    for (const tx of sortedAsc) {
+        const txDt = new Date(tx.date || tx.timestamp || tx.createdAt || Date.now());
+        const isCredit = String(tx.type || '').toUpperCase() === 'CREDIT';
+        const amt = ajoRound(parseMoneyNumber(tx.amount ?? tx.principalAmount ?? 0) || 0);
+        const signedDelta = isCredit ? amt : -amt;
+
+        if (startDt && txDt < startDt) {
+            openingBalance = ajoRound(openingBalance + signedDelta);
+        } else if ((!startDt || txDt >= startDt) && (!endDt || txDt <= endDt)) {
+            inPeriod.push({
+                dateStr: formatShortDate(txDt),
+                details: tx.description || tx.service || tx.target || 'Gateway Ledger Entry',
+                reference: tx.reference || tx.id || '-',
+                valueDateStr: formatShortDate(tx.valueDate || txDt),
+                withdrawal: isCredit ? 0 : amt,
+                lodgement: isCredit ? amt : 0,
+                balance: tx.newBalance !== undefined ? ajoRound(tx.newBalance) : null
+            });
+        }
+    }
+
+    if (!startDt && inPeriod.length === 0) {
+        openingBalance = ajoRound(account?.balance || 0);
+    } else if (!startDt) {
+        const netPeriod = inPeriod.reduce((acc, r) => acc + r.lodgement - r.withdrawal, 0);
+        openingBalance = ajoRound((account?.balance || 0) - netPeriod);
+    }
+
+    let runningBal = openingBalance;
+    let totalWithdrawals = 0;
+    let totalLodgements = 0;
+
+    const rows = inPeriod.map((r) => {
+        totalWithdrawals = ajoRound(totalWithdrawals + r.withdrawal);
+        totalLodgements = ajoRound(totalLodgements + r.lodgement);
+        runningBal = ajoRound(runningBal + r.lodgement - r.withdrawal);
+        return {
+            ...r,
+            balance: r.balance !== null ? r.balance : runningBal
+        };
+    });
+
+    const closingBalance = rows.length > 0 ? rows[rows.length - 1].balance : openingBalance;
+
+    return {
+        merchantKey,
+        accountName: account?.merchantName || AJO_DEFAULT_NAME,
+        address: account?.address || '14 JINUADU ODESANYA STREET OFF WERA PALACE, EYITA IKORODU LAGOS STATE',
+        accountNumber: account?.virtualNuban || MASTER_SQUAD_NUBAN,
+        altAccountNumber: account?.phone || merchantKey,
+        bankName: account?.virtualBank || MASTER_SQUAD_BANK,
+        currency: 'NGN',
+        fromLabel: startDt ? formatShortDate(startDt) : 'Beginning',
+        toLabel: endDt ? formatShortDate(endDt) : formatShortDate(new Date()),
+        openingBalance,
+        totalWithdrawals,
+        totalLodgements,
+        closingBalance,
+        rows
+    };
+}
+
+app.get(['/api/v1/merchant/statement.pdf', '/api/merchant/statement.pdf'], (req, res) => {
+    try {
+        const rawId = ajoExtractIdentifier(req);
+        const resolved = ajoResolveMerchant(rawId);
+        const merchantKey = resolved.account?.phone || resolved.key;
+        const fromStr = req.query.from || req.query.startDate || '';
+        const toStr = req.query.to || req.query.endDate || '';
+
+        const stmt = buildFilteredStatement({
+            account: resolved.account,
+            merchantKey,
+            fromStr,
+            toStr
+        });
+
+        const doc = new PDFDocument({ margin: 36, size: 'A4' });
+        const fileName = `statement-${merchantKey}-${stmt.fromLabel}-to-${stmt.toLabel}.pdf`;
+
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+        doc.pipe(res);
+
+        doc.fillColor('#0f172a').fontSize(15).text('ALL TIME BUSINESS LTD (RC: 950444)', { continued: false });
+        doc.fillColor('#0284c7').fontSize(10).text('@BL SOVEREIGN GATEWAY — ACCOUNT STATEMENT (RETAINED MERCHANT FUNDS)', {
+            continued: false
+        });
+        doc.moveDown(0.6);
+
+        doc.fillColor('#1e293b').fontSize(9);
+        doc.text(`Account Name: ${stmt.accountName}`);
+        doc.text(`Address: ${stmt.address}`);
+        doc.text(`Account Number: ${stmt.accountNumber} (${stmt.bankName})   |   Merchant ID/Phone: ${stmt.altAccountNumber}`);
+        doc.text(`Period Covered: ${stmt.fromLabel}  to  ${stmt.toLabel}   |   Currency: ${stmt.currency}`);
+        doc.moveDown(0.5);
+
+        doc.text(`Opening Balance: NGN ${formatMoneyNgn(stmt.openingBalance)}`);
+        doc.text(`Total Withdrawals: NGN ${formatMoneyNgn(stmt.totalWithdrawals)}`);
+        doc.text(`Total Lodgements: NGN ${formatMoneyNgn(stmt.totalLodgements)}`);
+        doc.text(`Closing Balance: NGN ${formatMoneyNgn(stmt.closingBalance)}`);
+        doc.moveDown(0.8);
+
+        const cols = {
+            date: 36,
+            details: 92,
+            ref: 245,
+            valDate: 345,
+            dr: 402,
+            cr: 462,
+            bal: 518
+        };
+
+        doc.font('Helvetica-Bold').fontSize(8).fillColor('#0f172a');
+        doc.text('Date', cols.date, doc.y, { width: 54 });
+        const headerY = doc.y - 10;
+        doc.text('Transaction Details', cols.details, headerY, { width: 150 });
+        doc.text('Reference', cols.ref, headerY, { width: 96 });
+        doc.text('Value Date', cols.valDate, headerY, { width: 55 });
+        doc.text('Withdrawals', cols.dr, headerY, { width: 56, align: 'right' });
+        doc.text('Lodgements', cols.cr, headerY, { width: 54, align: 'right' });
+        doc.text('Balance', cols.bal, headerY, { width: 42, align: 'right' });
+
+        doc.moveTo(36, headerY + 14).lineTo(560, headerY + 14).stroke('#cbd5e1');
+        doc.y = headerY + 20;
+        doc.font('Helvetica').fontSize(8).fillColor('#1e293b');
+
+        if (stmt.rows.length === 0) {
+            doc.text('No transactions recorded within the selected period.', 36, doc.y + 6);
+            doc.moveDown(1.5);
+        } else {
+            for (const row of stmt.rows) {
+                if (doc.y > 740) {
+                    doc.addPage();
+                    doc.y = 40;
+                }
+                const rowY = doc.y;
+                doc.text(row.dateStr, cols.date, rowY, { width: 54 });
+                doc.text(row.details, cols.details, rowY, { width: 150 });
+                doc.text(row.reference, cols.ref, rowY, { width: 96 });
+                doc.text(row.valueDateStr, cols.valDate, rowY, { width: 55 });
+                doc.text(row.withdrawal ? formatMoneyNgn(row.withdrawal) : '0.00', cols.dr, rowY, {
+                    width: 56,
+                    align: 'right'
+                });
+                doc.text(row.lodgement ? formatMoneyNgn(row.lodgement) : '0.00', cols.cr, rowY, {
+                    width: 54,
+                    align: 'right'
+                });
+                doc.text(formatMoneyNgn(row.balance), cols.bal, rowY, {
+                    width: 42,
+                    align: 'right'
+                });
+
+                const nextY = Math.max(doc.y, rowY + 16);
+                doc.y = nextY;
+            }
+        }
+
+        doc.moveDown(1);
+        doc.fontSize(8).fillColor('#64748b').text(
+            'Funds remain held in the merchant account until merchant-initiated withdrawal/transfer.',
+            36,
+            doc.y
+        );
+
+        doc.end();
+    } catch (err) {
+        console.error('❌ Statement PDF Error:', err.message);
+        if (!res.headersSent) {
+            return res.status(500).json({ status: 'error', message: 'Unable to generate PDF bank statement.' });
+        }
+    }
+});
+
+// =========================================================================
 // 🛡️ DASHBOARD SUPPORT ROUTES & CRASH GUARDS (ONE-FIT-FOR-ALL)
 // =========================================================================
 
@@ -2070,6 +1578,7 @@ app.get([
         return res.status(200).json({
             status: 'success',
             balance: ajoRound(acc.balance || 0),
+            fundCustody: 'MERCHANT_RETAINED',
             virtualNuban: acc.virtualNuban || MASTER_SQUAD_NUBAN,
             virtualBank: acc.virtualBank || MASTER_SQUAD_BANK,
             merchant: acc
@@ -2146,15 +1655,13 @@ app.get(['/credit-support', '/credit-support.html'], serveModuleFile('credit-sup
 app.get(['/newsletter', '/newsletter.html'], serveModuleFile('newsletter.html'));
 
 // =========================================================================
-// 🎮 BETTING TOPUP ROUTE WITH AUTOMATIC FALLBACK (ONE-FIT-FOR-ALL)
+// 🔒 PRIVATE PORTAL ROUTE (ONE-FIT-FOR-ALL)
 // =========================================================================
 
-app.get(['/betting-topup', '/betting-topup.html', '/betting'], (req, res) => {
+app.get(['/private', '/private.html'], (req, res) => {
     const candidates = [
-        path.join(__dirname, 'public', 'betting-topup.html'),
-        path.join(__dirname, 'betting-topup.html'),
-        path.join(__dirname, 'public', 'betting.html'),
-        path.join(__dirname, 'betting.html')
+        path.join(__dirname, 'public', 'private.html'),
+        path.join(__dirname, 'private.html')
     ];
     const found = candidates.find((p) => fs.existsSync(p));
     if (found) {
@@ -2162,6 +1669,68 @@ app.get(['/betting-topup', '/betting-topup.html', '/betting'], (req, res) => {
     }
 
     return res.status(200).send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Private Desk | @BL SOVEREIGN GATEWAY</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; flex-direction: column; }
+        .top-nav { background: #1e293b; border-bottom: 1px solid #334155; padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+        .brand-logo { color: #38bdf8; text-decoration: none; font-weight: 800; font-size: 1.05rem; }
+        .nav-links { list-style: none; display: flex; flex-wrap: wrap; gap: 10px; }
+        .nav-links a { color: #94a3b8; text-decoration: none; font-size: 0.82rem; font-weight: 600; padding: 6px 10px; border-radius: 6px; }
+        .nav-links a.active, .nav-links a:hover { color: #38bdf8; background: rgba(56, 189, 248, 0.12); }
+        .container { max-width: 640px; width: 100%; margin: 32px auto; padding: 0 20px; flex: 1; }
+        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 14px; padding: 24px; }
+        h1 { color: #38bdf8; font-size: 1.3rem; margin-bottom: 8px; }
+        p { color: #94a3b8; font-size: 0.88rem; line-height: 1.5; margin-bottom: 16px; }
+        .btn-link { display: inline-block; padding: 10px 16px; border-radius: 8px; background: #10b981; color: #0f172a; font-weight: 800; text-decoration: none; font-size: 0.88rem; }
+        .footer { text-align: center; padding: 18px; font-size: 0.75rem; color: #64748b; border-top: 1px solid #1e293b; }
+    </style>
+</head>
+<body>
+    <nav class="top-nav">
+        <a href="/dashboard" class="brand-logo">📊 @BL SOVEREIGN GATEWAY</a>
+        <ul class="nav-links">
+            <li><a href="/dashboard">📊 Dashboard Desk</a></li>
+            <li><a href="/private" class="active">🔒 Private Desk</a></li>
+        </ul>
+    </nav>
+    <div class="container">
+        <div class="card">
+            <h1>🔒 Private Merchant Workspace</h1>
+            <p>Protected workspace route for ALL TIME BUSINESS LTD (@BL Sovereign Gateway). Sensitive documents and statements remain off public file listings.</p>
+            <a href="/dashboard" class="btn-link">← Back to Dashboard Desk</a>
+        </div>
+    </div>
+    <footer class="footer">© 2026 ALL TIME BUSINESS LTD (RC: 950444) | @BL Sovereign Gateway</footer>
+</body>
+</html>`);
+});
+
+// =========================================================================
+// 🎮 BETTING TOPUP ROUTE WITH AUTOMATIC FALLBACK (ONE-FIT-FOR-ALL)
+// =========================================================================
+
+app.get(
+    ['/betting-support', '/betting-support.html', '/betting-topup', '/betting-topup.html', '/betting'],
+    (req, res) => {
+        const candidates = [
+            path.join(__dirname, 'public', 'betting-support.html'),
+            path.join(__dirname, 'betting-support.html'),
+            path.join(__dirname, 'public', 'betting-topup.html'),
+            path.join(__dirname, 'betting-topup.html'),
+            path.join(__dirname, 'public', 'betting.html'),
+            path.join(__dirname, 'betting.html')
+        ];
+        const found = candidates.find((p) => fs.existsSync(p));
+        if (found) {
+            return res.sendFile(found);
+        }
+
+        return res.status(200).send(`<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -2196,7 +1765,7 @@ app.get(['/betting-topup', '/betting-topup.html', '/betting'], (req, res) => {
             <li><a href="/vtu-support">📞 Buy Airtime &amp; Data</a></li>
             <li><a href="/bill-payments">💡 Cable TV &amp; Electricity</a></li>
             <li><a href="/education-support">🎓 Education Support</a></li>
-            <li><a href="/betting-topup" class="active">🎮 Betting Topup</a></li>
+            <li><a href="/betting-support" class="active">🎮 Betting Topup</a></li>
             <li><a href="/newsletter">📰 Newsletter</a></li>
         </ul>
     </nav>
@@ -2277,7 +1846,8 @@ app.get(['/betting-topup', '/betting-topup.html', '/betting'], (req, res) => {
     </script>
 </body>
 </html>`);
-});
+    }
+);
 
 // =========================================================================
 // 🚀 MERCHANT ONBOARDING ROUTE & MULTI-ALIAS API (ONE-FIT-FOR-ALL)
