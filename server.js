@@ -1719,6 +1719,83 @@ app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (r
 });
 
 // =========================================================================
+// 🎮 BETTING TOPUP API HANDLER (ONE-FIT-FOR-ALL)
+// =========================================================================
+
+app.post(['/api/v1/betting/topup', '/api/betting/topup'], (req, res) => {
+    try {
+        const body = req.body || {};
+        const bookmakerCode = normalizeBettingCompanyCode(body.bookmaker || body.company || body.service || 'sportybet');
+        const customerId = String(body.customerId || body.customer_id || body.userId || body.target || '').trim();
+        const amount = ajoRound(parseMoneyNumber(body.amount));
+
+        if (!customerId) {
+            return res.status(400).json({ status: 'error', message: 'Betting User ID / Customer ID is required.' });
+        }
+        if (!Number.isFinite(amount) || amount < 100) {
+            return res.status(400).json({ status: 'error', message: 'Amount must be at least ₦100.00.' });
+        }
+
+        const resolved = ajoResolveMerchant(ajoExtractIdentifier(req));
+        const merchantKey = resolved.account?.phone || resolved.key;
+        const activeAccount = resolved.map[merchantKey] || resolved.account;
+        const currentBal = ajoRound(activeAccount.balance || 0);
+        const gatewayCharge = calculatePrescribedVaCharge(amount);
+        const totalDebit = ajoRound(amount + gatewayCharge);
+
+        if (currentBal < totalDebit) {
+            return res.status(400).json({
+                status: 'error',
+                message: `Insufficient Gateway Ledger balance (₦${currentBal.toLocaleString('en-NG', { minimumFractionDigits: 2 })}) for ₦${totalDebit.toLocaleString('en-NG', { minimumFractionDigits: 2 })} including ₦${gatewayCharge.toFixed(2)} gateway fee.`
+            });
+        }
+
+        const nextBalance = ajoRound(currentBal - totalDebit);
+        const txRef = `BET-${bookmakerCode.toUpperCase()}-${Date.now()}`;
+        const bookmakerName = BETTING_BOOKMAKERS.find((b) => b.id === bookmakerCode)?.name || bookmakerCode.toUpperCase();
+
+        activeAccount.balance = nextBalance;
+        ajoRecordLedgerEntry(activeAccount, {
+            type: 'DEBIT',
+            service: `BETTING_TOPUP_${bookmakerCode.toUpperCase()}`,
+            target: `${bookmakerName}:${customerId}`,
+            amount: totalDebit,
+            principalAmount: amount,
+            gatewayCharge,
+            newBalance: nextBalance,
+            reference: txRef,
+            status: 'SUCCESS'
+        });
+
+        ajoRecordAudit(txRef, {
+            type: 'BETTING_TOPUP',
+            service: 'BETTING_TOPUP',
+            bookmaker: bookmakerCode,
+            customerId,
+            merchantPhone: merchantKey,
+            amount,
+            principalAmount: amount,
+            gatewayCharge,
+            totalDebit,
+            status: 'SUCCESS'
+        });
+
+        resolved.map[merchantKey] = activeAccount;
+        ajoSaveAccountsMap(resolved.map);
+
+        return res.status(200).json({
+            status: 'success',
+            message: `Funded ${bookmakerName} (${customerId}) with ₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Ref: ${txRef}).`,
+            reference: txRef,
+            balance: nextBalance
+        });
+    } catch (err) {
+        console.error('❌ Betting Topup Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to process betting topup.' });
+    }
+});
+
+// =========================================================================
 // 🛡️ DASHBOARD SUPPORT ROUTES & CRASH GUARDS (ONE-FIT-FOR-ALL)
 // =========================================================================
 
@@ -1822,9 +1899,142 @@ app.get(['/login', '/login.html'], serveModuleFile('login.html'));
 app.get(['/vtu-support', '/vtu-support.html'], serveModuleFile('vtu-support.html'));
 app.get(['/bill-payments', '/bill-payments.html'], serveModuleFile('bill-payments.html'));
 app.get(['/education-support', '/education-support.html'], serveModuleFile('education-support.html'));
-app.get(['/betting-topup', '/betting-topup.html'], serveModuleFile('betting-topup.html'));
 app.get(['/credit-support', '/credit-support.html'], serveModuleFile('credit-support.html'));
 app.get(['/newsletter', '/newsletter.html'], serveModuleFile('newsletter.html'));
+
+// =========================================================================
+// 🎮 BETTING TOPUP ROUTE WITH AUTOMATIC FALLBACK (ONE-FIT-FOR-ALL)
+// =========================================================================
+
+app.get(['/betting-topup', '/betting-topup.html', '/betting'], (req, res) => {
+    const candidates = [
+        path.join(__dirname, 'public', 'betting-topup.html'),
+        path.join(__dirname, 'betting-topup.html'),
+        path.join(__dirname, 'public', 'betting.html'),
+        path.join(__dirname, 'betting.html')
+    ];
+    const found = candidates.find((p) => fs.existsSync(p));
+    if (found) {
+        return res.sendFile(found);
+    }
+
+    return res.status(200).send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Betting Topup | @BL SOVEREIGN GATEWAY</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; flex-direction: column; }
+        .top-nav { background: #1e293b; border-bottom: 1px solid #334155; padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+        .brand-logo { color: #38bdf8; text-decoration: none; font-weight: 800; font-size: 1.05rem; }
+        .nav-links { list-style: none; display: flex; flex-wrap: wrap; gap: 10px; }
+        .nav-links a { color: #94a3b8; text-decoration: none; font-size: 0.82rem; font-weight: 600; padding: 6px 10px; border-radius: 6px; }
+        .nav-links a.active, .nav-links a:hover { color: #38bdf8; background: rgba(56, 189, 248, 0.12); }
+        .container { max-width: 680px; width: 100%; margin: 32px auto; padding: 0 20px; flex: 1; }
+        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 14px; padding: 24px; }
+        h1 { color: #38bdf8; font-size: 1.3rem; margin-bottom: 8px; }
+        p.sub { color: #94a3b8; font-size: 0.85rem; margin-bottom: 18px; }
+        .form-group { margin-bottom: 14px; }
+        label { display: block; color: #cbd5e1; font-size: 0.82rem; font-weight: 600; margin-bottom: 6px; }
+        select, input { width: 100%; padding: 10px 12px; border-radius: 8px; background: #0f172a; border: 1px solid #334155; color: #fff; font-size: 0.9rem; }
+        .btn-submit { width: 100%; padding: 12px; border: none; border-radius: 8px; background: #10b981; color: #0f172a; font-weight: 800; font-size: 0.92rem; cursor: pointer; }
+        .btn-submit:hover { background: #059669; color: #fff; }
+        #bettingStatus { margin-top: 14px; font-size: 0.85rem; color: #38bdf8; min-height: 20px; }
+        .footer { text-align: center; padding: 18px; font-size: 0.75rem; color: #64748b; border-top: 1px solid #1e293b; }
+    </style>
+</head>
+<body>
+    <nav class="top-nav">
+        <a href="/dashboard" class="brand-logo">📊 @BL SOVEREIGN GATEWAY</a>
+        <ul class="nav-links">
+            <li><a href="/dashboard">📊 Dashboard Desk</a></li>
+            <li><a href="/vtu-support">📞 Buy Airtime &amp; Data</a></li>
+            <li><a href="/bill-payments">💡 Cable TV &amp; Electricity</a></li>
+            <li><a href="/education-support">🎓 Education Support</a></li>
+            <li><a href="/betting-topup" class="active">🎮 Betting Topup</a></li>
+            <li><a href="/newsletter">📰 Newsletter</a></li>
+        </ul>
+    </nav>
+
+    <div class="container">
+        <div class="card">
+            <h1>🎮 Betting Wallet Topup</h1>
+            <p class="sub">Instant betting wallet funding via @BL Sovereign Gateway (ALL TIME BUSINESS LTD).</p>
+            <form id="bettingTopupForm" onsubmit="submitBettingTopup(event)">
+                <div class="form-group">
+                    <label for="bookmakerSelect">Bookmaker</label>
+                    <select id="bookmakerSelect" required>
+                        <option value="sportybet">SportyBet</option>
+                        <option value="bet9ja">Bet9ja</option>
+                        <option value="1xbet">1xBet</option>
+                        <option value="betking">BetKing</option>
+                        <option value="msport">MSport</option>
+                        <option value="betway">Betway</option>
+                        <option value="bangbet">BangBet</option>
+                        <option value="merrybet">Merrybet</option>
+                        <option value="nairabet">NairaBet</option>
+                        <option value="livescorebet">LiveScoreBet</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="bettingCustomerId">Betting User ID / Customer ID</label>
+                    <input type="text" id="bettingCustomerId" placeholder="Enter your bookmaker User ID" required>
+                </div>
+                <div class="form-group">
+                    <label for="bettingAmount">Amount (₦)</label>
+                    <input type="number" id="bettingAmount" min="100" step="50" value="1000" required>
+                </div>
+                <button type="submit" class="btn-submit">⚡ Fund Betting Wallet</button>
+            </form>
+            <div id="bettingStatus"></div>
+        </div>
+    </div>
+
+    <footer class="footer">© 2026 ALL TIME BUSINESS LTD (RC: 950444) | @BL Sovereign Gateway</footer>
+
+    <script>
+        async function submitBettingTopup(e) {
+            e.preventDefault();
+            const statusEl = document.getElementById('bettingStatus');
+            const bookmaker = document.getElementById('bookmakerSelect').value;
+            const customerId = document.getElementById('bettingCustomerId').value.trim();
+            const amount = Number(document.getElementById('bettingAmount').value);
+            const phone = localStorage.getItem('merchantPhone') || '08022552528';
+
+            statusEl.style.color = '#f59e0b';
+            statusEl.textContent = 'Processing betting topup request...';
+
+            const endpoints = ['/api/v1/betting/topup', '/api/betting/topup'];
+            for (const url of endpoints) {
+                try {
+                    const res = await fetch(url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ bookmaker, customerId, amount, phone, merchantPhone: phone })
+                    });
+                    const data = await res.json().catch(() => null);
+                    if (res.ok && data) {
+                        statusEl.style.color = '#10b981';
+                        statusEl.textContent = data.message || 'Betting topup processed.';
+                        return;
+                    }
+                    if (data && data.message) {
+                        statusEl.style.color = '#f87171';
+                        statusEl.textContent = data.message;
+                        return;
+                    }
+                } catch (_) {}
+            }
+
+            statusEl.style.color = '#f87171';
+            statusEl.textContent = 'Betting topup API endpoint is not yet connected on the server.';
+        }
+    </script>
+</body>
+</html>`);
+});
 
 app.listen(PORT, () => {
     console.log(`🏺 @BL SOVEREIGN GATEWAY server running on port ${PORT}`);
