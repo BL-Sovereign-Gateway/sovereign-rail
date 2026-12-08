@@ -1887,6 +1887,7 @@ async function handleMerchantSignup(req, res) {
         ).trim();
         const email = String(body.email || '').trim();
         const rawPassword = String(body.password || body.pin || '').trim();
+        const forceZeroBalance = Boolean(body.resetZeroBalance || body.zeroBalance);
 
         if (!merchantName || cleanPhone.length < 10) {
             return res.status(400).json({
@@ -1935,8 +1936,9 @@ async function handleMerchantSignup(req, res) {
             ? bcrypt.hashSync(rawPassword, 8)
             : (existing.passwordHash || null);
 
-        // Enforce ₦0.00 starting ledger balance on brand-new onboarding so no phantom funds leak
-        const initialBalance = isExistingMerchant ? ajoRound(existing.balance ?? 0) : 0;
+        const initialBalance = (!isExistingMerchant || forceZeroBalance)
+            ? 0
+            : ajoRound(existing.balance ?? 0);
 
         const merchantRecord = {
             id: existing.id || `MCH-${Date.now()}`,
@@ -1959,7 +1961,7 @@ async function handleMerchantSignup(req, res) {
             fundCustody: 'MERCHANT_RETAINED',
             passwordHash,
             balance: initialBalance,
-            transactions: Array.isArray(existing.transactions) ? existing.transactions : [],
+            transactions: forceZeroBalance ? [] : (Array.isArray(existing.transactions) ? existing.transactions : []),
             createdAt: existing.createdAt || new Date().toISOString(),
             updatedAt: new Date().toISOString()
         };
@@ -1969,7 +1971,7 @@ async function handleMerchantSignup(req, res) {
 
         return res.status(201).json({
             status: 'success',
-            message: `Merchant onboarded for ${merchantName} with ₦0.00 starting ledger balance.`,
+            message: `Merchant onboarded for ${merchantName} with ₦${formatMoneyNgn(initialBalance)} ledger balance.`,
             merchant: merchantRecord
         });
     } catch (err) {
@@ -1982,6 +1984,38 @@ async function handleMerchantSignup(req, res) {
 }
 
 app.post(['/api/v1/auth/signup', '/api/auth/signup'], handleMerchantSignup);
+
+app.post(['/api/v1/merchant/reset-zero', '/api/merchant/reset-zero'], (req, res) => {
+    try {
+        const rawId = ajoExtractIdentifier(req);
+        const resolved = ajoResolveMerchant(rawId);
+        const merchantKey = resolved.account?.phone || resolved.key;
+        const activeAccount = resolved.map[merchantKey] || resolved.account;
+
+        activeAccount.balance = 0;
+        activeAccount.transactions = [];
+        activeAccount.updatedAt = new Date().toISOString();
+
+        resolved.map[merchantKey] = activeAccount;
+        ajoSaveAccountsMap(resolved.map);
+
+        const facilitiesMap = loadCreditFacilities();
+        if (facilitiesMap[merchantKey]) {
+            delete facilitiesMap[merchantKey];
+            saveCreditFacilities(facilitiesMap);
+        }
+
+        return res.status(200).json({
+            status: 'success',
+            message: `Reset ledger balance to ₦0.00 and cleared unapproved credit records for ${merchantKey}.`,
+            balance: 0,
+            merchant: activeAccount
+        });
+    } catch (err) {
+        console.error('❌ Reset Zero Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to reset merchant balance to zero.' });
+    }
+});
 
 // =========================================================================
 // 📝 MERCHANT REGISTRATION ROUTE & API (ONE-FIT-FOR-ALL)
@@ -2083,7 +2117,7 @@ app.get(['/register', '/register.html'], (req, res) => {
                     const res = await fetch(url, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ merchantName, phone, email, pin, transactionPin: pin })
+                        body: JSON.stringify({ merchantName, phone, email, pin, transactionPin: pin, resetZeroBalance: true })
                     });
                     const data = await res.json().catch(() => null);
                     if (res.ok && data?.merchant) {
@@ -2114,7 +2148,7 @@ app.get(['/register', '/register.html'], (req, res) => {
 app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'], handleMerchantSignup);
 
 // =========================================================================
-// 💳 SAIL CREDIT SUPPORT APPLICATION & STATUS ENDPOINTS (ONE-FIT-FOR-ALL)
+// 💳 SAIL CREDIT SUPPORT APPLICATION & STATUS ENDPOINTS (EXPLICIT APPROVAL ONLY)
 // =========================================================================
 
 function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
@@ -2177,61 +2211,68 @@ async function handleSailCreditApply(req, res) {
 
         const nowIso = new Date().toISOString();
         const creditId = `SAIL-${Date.now()}`;
-        const nextBalance = ajoRound(Number(activeAccount.balance || 0) + terms.netDisbursedToLedger);
+        const explicitApproval = Boolean(body.approve === true || body.approved === true || body.disburse === true);
+        const initialStatus = explicitApproval ? 'APPROVED_DISBURSED' : 'PENDING_REVIEW';
 
         const facilityRecord = {
             creditId,
             merchantPhone: merchantKey,
             merchantName: activeAccount.merchantName || body.merchantName || AJO_DEFAULT_NAME,
-            status: 'APPROVED_DISBURSED',
-            evaluationMode: 'LIVE_TRANSACTION_VOLUME_AUTO',
+            status: initialStatus,
+            evaluationMode: 'MANUAL_APPROVAL_REQUIRED',
             evaluatedTransactionsCount: txCount,
             ...terms,
+            disbursedAmount: explicitApproval ? terms.netDisbursedToLedger : 0,
             createdAt: nowIso,
             updatedAt: nowIso
         };
 
-        const facilitiesMap = readJsonSafe(CREDIT_FACILITIES_FILE, {});
+        const facilitiesMap = loadCreditFacilities();
         if (!Array.isArray(facilitiesMap[merchantKey])) {
             facilitiesMap[merchantKey] = [];
         }
         facilitiesMap[merchantKey].unshift(facilityRecord);
-        writeJsonSafe(CREDIT_FACILITIES_FILE, facilitiesMap);
+        saveCreditFacilities(facilitiesMap);
 
-        activeAccount.balance = nextBalance;
-        ajoRecordLedgerEntry(activeAccount, {
-            type: 'CREDIT',
-            service: 'SAIL_WORKING_CAPITAL_DISBURSEMENT',
-            target: creditId,
-            amount: terms.netDisbursedToLedger,
-            principalAmount: terms.facilityAmount,
-            gatewayCharge: terms.totalUpfrontFee,
-            newBalance: nextBalance,
-            reference: creditId,
-            status: 'SUCCESS'
-        });
+        if (explicitApproval) {
+            const nextBalance = ajoRound(Number(activeAccount.balance || 0) + terms.netDisbursedToLedger);
+            activeAccount.balance = nextBalance;
+            ajoRecordLedgerEntry(activeAccount, {
+                type: 'CREDIT',
+                service: 'SAIL_WORKING_CAPITAL_DISBURSEMENT',
+                target: creditId,
+                amount: terms.netDisbursedToLedger,
+                principalAmount: terms.facilityAmount,
+                gatewayCharge: terms.totalUpfrontFee,
+                newBalance: nextBalance,
+                reference: creditId,
+                status: 'SUCCESS'
+            });
 
-        ajoRecordAudit(creditId, {
-            type: 'SAIL_CREDIT_LINE',
-            service: 'SAIL_CREDIT',
-            merchantPhone: merchantKey,
-            creditId,
-            amount: terms.facilityAmount,
-            principalAmount: terms.facilityAmount,
-            upfrontFee: terms.totalUpfrontFee,
-            netDisbursedToLedger: terms.netDisbursedToLedger,
-            dailyRepaymentTarget: terms.dailyRepaymentTarget,
-            status: 'APPROVED_DISBURSED'
-        });
+            ajoRecordAudit(creditId, {
+                type: 'SAIL_CREDIT_LINE',
+                service: 'SAIL_CREDIT',
+                merchantPhone: merchantKey,
+                creditId,
+                amount: terms.facilityAmount,
+                principalAmount: terms.facilityAmount,
+                upfrontFee: terms.totalUpfrontFee,
+                netDisbursedToLedger: terms.netDisbursedToLedger,
+                dailyRepaymentTarget: terms.dailyRepaymentTarget,
+                status: 'APPROVED_DISBURSED'
+            });
 
-        resolved.map[merchantKey] = activeAccount;
-        ajoSaveAccountsMap(resolved.map);
+            resolved.map[merchantKey] = activeAccount;
+            ajoSaveAccountsMap(resolved.map);
+        }
 
         return res.status(201).json({
             status: 'success',
-            message: `SAIL Credit Line (${creditId}) approved for ₦${terms.facilityAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}. Net ₦${terms.netDisbursedToLedger.toLocaleString('en-NG', { minimumFractionDigits: 2 })} credited after ₦${terms.totalUpfrontFee.toLocaleString('en-NG', { minimumFractionDigits: 2 })} upfront fee.`,
+            message: explicitApproval
+                ? `SAIL Credit Line (${creditId}) approved and disbursed.`
+                : `SAIL Credit Line request (${creditId}) logged as PENDING_REVIEW. Awaiting explicit approval before disbursement.`,
             facility: facilityRecord,
-            balance: nextBalance
+            balance: ajoRound(activeAccount.balance || 0)
         });
     } catch (err) {
         console.error('❌ SAIL Credit Apply Error:', err.message);
@@ -2567,14 +2608,16 @@ app.get([
     try {
         const rawId = ajoExtractIdentifier(req);
         const cleanPhone = ajoNormalizePhone(rawId);
-        const facilities = readJsonSafe(CREDIT_FACILITIES_FILE, {});
+        const facilities = loadCreditFacilities();
         const rawEntry = facilities[cleanPhone];
         const list = Array.isArray(rawEntry)
             ? rawEntry
             : (rawEntry && typeof rawEntry === 'object' ? [rawEntry] : []);
+        const latest = list[0] || null;
         return res.status(200).json({
             status: 'success',
-            latest: list[0] || null
+            creditStatus: latest ? latest.status : 'NONE',
+            latest
         });
     } catch (err) {
         console.error('❌ Credit Status Error:', err.message);
