@@ -315,15 +315,15 @@
     <div class="hud-grid">
         <div class="hud-card">
             <div class="hud-title">Daily Site Visits</div>
-            <div class="hud-value" id="statVisits">1,428</div>
+            <div class="hud-value" id="statVisits">0</div>
         </div>
         <div class="hud-card">
             <div class="hud-title">Merchants Onboarded</div>
-            <div class="hud-value success" id="statMerchantsCount">3</div>
+            <div class="hud-value success" id="statMerchantsCount">0</div>
         </div>
         <div class="hud-card">
             <div class="hud-title">Daily Tx Volume</div>
-            <div class="hud-value" id="statVolume">₦4.82M</div>
+            <div class="hud-value" id="statVolume">₦0.00</div>
         </div>
         <div class="hud-card">
             <div class="hud-title">Security Threat Status</div>
@@ -342,25 +342,25 @@
                     <option value="monthly" selected>📅 Monthly View</option>
                     <option value="cumulative">📊 All-Time Cumulative</option>
                 </select>
-                <small style="color:#10b981; font-size:0.75rem; font-weight:700;">Total: <span id="totalRevenueHeader">₦148,250.00</span></small>
+                <small style="color:#10b981; font-size:0.75rem; font-weight:700;">Total: <span id="totalRevenueHeader">₦0.00</span></small>
             </div>
         </div>
         <div class="rev-grid">
             <div class="rev-card">
                 <div class="rev-title">Gateway Commissions</div>
-                <div class="rev-amount" id="revCommissions">₦68,400.00</div>
+                <div class="rev-amount" id="revCommissions">₦0.00</div>
             </div>
             <div class="rev-card">
                 <div class="rev-title">Ajo Thrift Earnings</div>
-                <div class="rev-amount" id="revAjo">₦42,100.00</div>
+                <div class="rev-amount" id="revAjo">₦0.00</div>
             </div>
             <div class="rev-card">
                 <div class="rev-title">SMS Pin / Broadcasts</div>
-                <div class="rev-amount" id="revSms">₦14,250.00</div>
+                <div class="rev-amount" id="revSms">₦0.00</div>
             </div>
             <div class="rev-card">
                 <div class="rev-title">Utility & Bills Spread</div>
-                <div class="rev-amount" id="revUtility">₦23,500.00</div>
+                <div class="rev-amount" id="revUtility">₦0.00</div>
             </div>
         </div>
     </div>
@@ -466,83 +466,194 @@
     © 2026 ALL TIME BUSINESS LTD (RC: 950444) | @BL Sovereign Gateway Admin Systems
 </footer>
 
-<!-- MASTER PUBLISHER, DIRECTORY & CREDIT SCRIPT -->
+<!-- MASTER PUBLISHER, DIRECTORY & CREDIT SCRIPT (ZERO-START + REAL-TIME SYNC) -->
 <script>
-    // DEFAULT ONBOARDED MERCHANTS DIRECTORY
-    let merchantDirectory = [
-        {
-            name: "Tope Ogegbo",
-            phone: "08022552528",
-            email: "tope.ogegbo@alltimebusiness.com.ng",
-            nuban: "5000759098 (GTBank)",
-            settlement: "2417626017 (Zenith Bank Plc)",
-            balance: 248500.00,
-            isLocked: false
-        },
-        {
-            name: "ALL TIME BUSINESS LTD",
-            phone: "08033001122",
-            email: "info@alltimebusiness.com.ng",
-            nuban: "5000881122 (GTBank)",
-            settlement: "1012233445 (Access Bank)",
-            balance: 1850000.00,
-            isLocked: false
-        },
-        {
-            name: "REAL SCHOOLS, EYITA",
-            phone: "08055443322",
-            email: "realschools@eyita.edu.ng",
-            nuban: "5000994433 (GTBank)",
-            settlement: "0011223344 (First Bank)",
-            balance: 62000.00,
-            isLocked: false
-        }
-    ];
+    const LIVE_STATE_KEY = 'blGatewayLivePrivateState_v1';
 
-    // CREDIT SUPPORT APPLICATIONS DIRECTORY
-    let creditSupportRequests = [
-        {
-            id: 1,
-            name: "Tope Ogegbo",
-            phone: "08022552528",
-            amount: 150000.00,
-            purpose: "Ikorodu Corridor Terminal Liquidity Top-up",
-            status: "PENDING"
-        },
-        {
-            id: 2,
-            name: "Adeola Transport Services",
-            phone: "08031122334",
-            amount: 300000.00,
-            purpose: "Mile 12 / Ketu BRT Agency Expansion",
-            status: "PENDING"
-        }
-    ];
+    let merchantDirectory = [];
+    let creditSupportRequests = [];
 
-    // REVENUE DATASETS FOR DAILY, WEEKLY, MONTHLY & CUMULATIVE VIEWS
-    const revenueDatasets = {
-        daily: { comms: 4200.00, ajo: 2500.00, sms: 850.00, utility: 1450.00 },
-        weekly: { comms: 18500.00, ajo: 11200.00, sms: 3600.00, utility: 6100.00 },
-        monthly: { comms: 68400.00, ajo: 42100.00, sms: 14250.00, utility: 23500.00 },
-        cumulative: { comms: 245000.00, ajo: 158000.00, sms: 52000.00, utility: 89000.00 }
+    let liveMetrics = {
+        visits: 0,
+        dailyVolume: 0,
+        threats: 0
     };
 
-    function initAdminDashboard() {
+    const revenueDatasets = {
+        daily: { comms: 0, ajo: 0, sms: 0, utility: 0 },
+        weekly: { comms: 0, ajo: 0, sms: 0, utility: 0 },
+        monthly: { comms: 0, ajo: 0, sms: 0, utility: 0 },
+        cumulative: { comms: 0, ajo: 0, sms: 0, utility: 0 }
+    };
+
+    function fmtNgn(num) {
+        return '₦' + Number(num || 0).toLocaleString('en-NG', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        });
+    }
+
+    function fmtCompactVolume(num) {
+        const val = Number(num || 0);
+        if (val >= 1000000) return '₦' + (val / 1000000).toFixed(2) + 'M';
+        return fmtNgn(val);
+    }
+
+    function saveLiveSnapshot() {
+        try {
+            localStorage.setItem(LIVE_STATE_KEY, JSON.stringify({
+                merchantDirectory,
+                creditSupportRequests,
+                liveMetrics,
+                revenueDatasets,
+                updatedAt: new Date().toISOString()
+            }));
+        } catch (_) {}
+    }
+
+    function loadLiveSnapshot() {
+        try {
+            const raw = localStorage.getItem(LIVE_STATE_KEY);
+            if (!raw) return;
+            const snap = JSON.parse(raw);
+            if (Array.isArray(snap.merchantDirectory)) merchantDirectory = snap.merchantDirectory;
+            if (Array.isArray(snap.creditSupportRequests)) creditSupportRequests = snap.creditSupportRequests;
+            if (snap.liveMetrics && typeof snap.liveMetrics === 'object') {
+                liveMetrics = { ...liveMetrics, ...snap.liveMetrics };
+            }
+            if (snap.revenueDatasets && typeof snap.revenueDatasets === 'object') {
+                ['daily', 'weekly', 'monthly', 'cumulative'].forEach((k) => {
+                    if (snap.revenueDatasets[k]) {
+                        revenueDatasets[k] = { ...revenueDatasets[k], ...snap.revenueDatasets[k] };
+                    }
+                });
+            }
+        } catch (_) {}
+    }
+
+    function recomputeLiveAccrualsFromAccounts(accounts) {
+        const list = Array.isArray(accounts) ? accounts : [];
+        let totalVolume = 0;
+        let comms = 0;
+        let ajo = 0;
+        let sms = 0;
+        let utility = 0;
+
+        list.forEach((acc) => {
+            const txns = Array.isArray(acc.transactions) ? acc.transactions : [];
+            txns.forEach((tx) => {
+                const amt = Math.abs(Number(tx.amount ?? tx.principalAmount ?? 0) || 0);
+                const fee = Math.abs(Number(tx.gatewayCharge ?? tx.penaltyAmount ?? 0) || 0);
+                const svc = String(tx.service || '').toUpperCase();
+                totalVolume += amt;
+                if (svc.includes('AJO')) {
+                    ajo += fee || amt * 0.05;
+                } else if (svc.includes('SMS') || svc.includes('BROADCAST')) {
+                    sms += fee || 6;
+                } else if (svc.includes('BILL') || svc.includes('UTILITY') || svc.includes('VTU') || svc.includes('BETTING')) {
+                    utility += fee;
+                } else {
+                    comms += fee;
+                }
+            });
+        });
+
+        liveMetrics.dailyVolume = Number(totalVolume.toFixed(2));
+        revenueDatasets.daily = {
+            comms: Number(comms.toFixed(2)),
+            ajo: Number(ajo.toFixed(2)),
+            sms: Number(sms.toFixed(2)),
+            utility: Number(utility.toFixed(2))
+        };
+        revenueDatasets.weekly = { ...revenueDatasets.daily };
+        revenueDatasets.monthly = { ...revenueDatasets.daily };
+        revenueDatasets.cumulative = { ...revenueDatasets.daily };
+    }
+
+    async function syncLiveBackendState() {
+        try {
+            const ledgerRes = await fetch('/api/v1/debug/ledger', { cache: 'no-store' });
+            const ledgerData = await ledgerRes.json().catch(() => null);
+            if (ledgerRes.ok && ledgerData && Array.isArray(ledgerData.accounts)) {
+                const mapped = ledgerData.accounts.map((acc) => {
+                    const prev = merchantDirectory.find((m) => m.phone === acc.phone);
+                    return {
+                        name: acc.merchantName || acc.name || 'Merchant Account',
+                        phone: acc.phone || acc.key || '',
+                        email: acc.email || '',
+                        nuban: `${acc.virtualNuban || '5000759098'} (${acc.virtualBank || 'GTBank'})`,
+                        settlement: `${acc.settlementAccount || '3006003043'} (${acc.bankName || 'GTBank'})`,
+                        balance: Number(acc.balance || 0),
+                        isLocked: prev ? Boolean(prev.isLocked) : Boolean(acc.isLocked)
+                    };
+                });
+                merchantDirectory = mapped;
+                recomputeLiveAccrualsFromAccounts(ledgerData.accounts);
+            }
+        } catch (_) {}
+
+        try {
+            const activePhone = localStorage.getItem('merchantPhone') || (merchantDirectory[0] && merchantDirectory[0].phone) || '';
+            if (activePhone) {
+                const credRes = await fetch('/api/v1/credit/status?phone=' + encodeURIComponent(activePhone), { cache: 'no-store' });
+                const credData = await credRes.json().catch(() => null);
+                if (credRes.ok && credData && credData.latest) {
+                    const f = credData.latest;
+                    const row = {
+                        id: f.creditId || Date.now(),
+                        name: f.merchantName || 'Merchant',
+                        phone: f.merchantPhone || activePhone,
+                        amount: Number(f.facilityAmount || f.amount || 0),
+                        purpose: f.purpose || 'SAIL Credit Support Line',
+                        status: f.status || 'PENDING_REVIEW'
+                    };
+                    const existingIdx = creditSupportRequests.findIndex((r) => String(r.id) === String(row.id));
+                    if (existingIdx >= 0) {
+                        creditSupportRequests[existingIdx] = row;
+                    } else {
+                        creditSupportRequests.unshift(row);
+                    }
+                }
+            }
+        } catch (_) {}
+
+        saveLiveSnapshot();
+        renderHudStats();
         renderMerchantDirectory();
         renderCreditRequests();
         updateRevenuePeriod();
     }
 
+    function renderHudStats() {
+        document.getElementById('statVisits').textContent = Number(liveMetrics.visits || 0).toLocaleString('en-NG');
+        document.getElementById('statMerchantsCount').textContent = String(merchantDirectory.length);
+        document.getElementById('statVolume').textContent = fmtCompactVolume(liveMetrics.dailyVolume);
+        document.getElementById('statThreat').textContent = `${Number(liveMetrics.threats || 0)} Threats`;
+    }
+
+    function initAdminDashboard() {
+        loadLiveSnapshot();
+        renderHudStats();
+        renderMerchantDirectory();
+        renderCreditRequests();
+        updateRevenuePeriod();
+        syncLiveBackendState();
+
+        setInterval(() => {
+            syncLiveBackendState();
+        }, 4000);
+    }
+
     function updateRevenuePeriod() {
         const period = document.getElementById('revPeriodSelect').value;
         const data = revenueDatasets[period] || revenueDatasets.monthly;
-        const total = data.comms + data.ajo + data.sms + data.utility;
+        const total = Number(data.comms || 0) + Number(data.ajo || 0) + Number(data.sms || 0) + Number(data.utility || 0);
 
-        document.getElementById('revCommissions').textContent = `₦${data.comms.toLocaleString('en-NG', {minimumFractionDigits:2})}`;
-        document.getElementById('revAjo').textContent = `₦${data.ajo.toLocaleString('en-NG', {minimumFractionDigits:2})}`;
-        document.getElementById('revSms').textContent = `₦${data.sms.toLocaleString('en-NG', {minimumFractionDigits:2})}`;
-        document.getElementById('revUtility').textContent = `₦${data.utility.toLocaleString('en-NG', {minimumFractionDigits:2})}`;
-        document.getElementById('totalRevenueHeader').textContent = `₦${total.toLocaleString('en-NG', {minimumFractionDigits:2})}`;
+        document.getElementById('revCommissions').textContent = fmtNgn(data.comms);
+        document.getElementById('revAjo').textContent = fmtNgn(data.ajo);
+        document.getElementById('revSms').textContent = fmtNgn(data.sms);
+        document.getElementById('revUtility').textContent = fmtNgn(data.utility);
+        document.getElementById('totalRevenueHeader').textContent = fmtNgn(total);
     }
 
     function renderMerchantDirectory() {
@@ -550,27 +661,27 @@
         if (rawSession) {
             try {
                 const active = JSON.parse(rawSession);
-                if (active.phone) {
+                if (active && active.phone) {
                     const idx = merchantDirectory.findIndex(m => m.phone === active.phone);
                     if (idx !== -1) {
-                        merchantDirectory[idx].balance = parseFloat(active.balance || merchantDirectory[idx].balance);
-                        merchantDirectory[idx].isLocked = active.isLocked || false;
+                        merchantDirectory[idx].balance = parseFloat(active.balance ?? merchantDirectory[idx].balance ?? 0);
+                        merchantDirectory[idx].isLocked = Boolean(active.isLocked ?? merchantDirectory[idx].isLocked);
                     } else {
                         merchantDirectory.push({
-                            name: active.merchantName || 'New Onboarded Merchant',
+                            name: active.merchantName || 'Onboarded Merchant',
                             phone: active.phone,
                             email: active.email || `${active.phone}@gateway.com.ng`,
-                            nuban: `${active.virtualNuban || '5000759098'} (GTBank)`,
-                            settlement: `${active.settlementAccount || '2417626017'} (${active.bankName || 'Zenith Bank'})`,
+                            nuban: `${active.virtualNuban || '5000759098'} (${active.virtualBank || 'GTBank'})`,
+                            settlement: `${active.settlementAccount || '3006003043'} (${active.bankName || 'GTBank'})`,
                             balance: parseFloat(active.balance || 0),
-                            isLocked: active.isLocked || false
+                            isLocked: Boolean(active.isLocked)
                         });
                     }
                 }
             } catch(e) {}
         }
 
-        document.getElementById('statMerchantsCount').textContent = merchantDirectory.length;
+        renderHudStats();
         const tbody = document.getElementById('merchantTableBody');
         tbody.innerHTML = '';
 
@@ -578,7 +689,7 @@
             const tr = document.createElement('tr');
             const statusClass = m.isLocked ? 'status-pill locked' : 'status-pill active';
             const statusText = m.isLocked ? 'LOCKED' : 'ACTIVE';
-            const actionBtn = m.isLocked 
+            const actionBtn = m.isLocked
                 ? `<button class="btn-mini-act btn-mini-unlock" onclick="quickToggleLock('${m.phone}', false)">Unlock</button>`
                 : `<button class="btn-mini-act btn-mini-lock" onclick="quickToggleLock('${m.phone}', true)">Lock</button>`;
 
@@ -588,7 +699,7 @@
                 <td>${m.email}</td>
                 <td><span style="color:#38bdf8; font-weight:700;">${m.nuban}</span></td>
                 <td>${m.settlement}</td>
-                <td><strong style="color:#10b981;">₦${m.balance.toLocaleString('en-NG', {minimumFractionDigits:2})}</strong></td>
+                <td><strong style="color:#10b981;">${fmtNgn(m.balance)}</strong></td>
                 <td><span class="${statusClass}">${statusText}</span></td>
                 <td>${actionBtn}</td>
             `;
@@ -603,21 +714,21 @@
         creditSupportRequests.forEach(req => {
             const tr = document.createElement('tr');
             let statusPillClass = 'status-pill pending';
-            if (req.status === 'APPROVED') statusPillClass = 'status-pill approved';
+            if (req.status === 'APPROVED' || req.status === 'APPROVED_DISBURSED') statusPillClass = 'status-pill approved';
             if (req.status === 'REJECTED') statusPillClass = 'status-pill rejected';
 
             let actionButtons = `
-                <button class="btn-mini-act btn-mini-approve" onclick="updateCreditStatus(${req.id}, 'APPROVED')">Approve</button>
-                <button class="btn-mini-act btn-mini-reject" onclick="updateCreditStatus(${req.id}, 'REJECTED')">Reject</button>
+                <button class="btn-mini-act btn-mini-approve" onclick="updateCreditStatus('${req.id}', 'APPROVED')">Approve</button>
+                <button class="btn-mini-act btn-mini-reject" onclick="updateCreditStatus('${req.id}', 'REJECTED')">Reject</button>
             `;
-            if (req.status !== 'PENDING') {
+            if (req.status !== 'PENDING' && req.status !== 'PENDING_REVIEW') {
                 actionButtons = `<span style="font-size:0.75rem; color:#94a3b8; font-weight:600;">Processed</span>`;
             }
 
             tr.innerHTML = `
                 <td><strong>${req.name}</strong></td>
                 <td>${req.phone}</td>
-                <td><strong style="color:#38bdf8;">₦${req.amount.toLocaleString('en-NG', {minimumFractionDigits:2})}</strong></td>
+                <td><strong style="color:#38bdf8;">${fmtNgn(req.amount)}</strong></td>
                 <td>${req.purpose}</td>
                 <td><span class="${statusPillClass}">${req.status}</span></td>
                 <td>${actionButtons}</td>
@@ -627,9 +738,10 @@
     }
 
     function updateCreditStatus(id, newStatus) {
-        const req = creditSupportRequests.find(r => r.id === id);
+        const req = creditSupportRequests.find(r => String(r.id) === String(id));
         if (req) {
             req.status = newStatus;
+            saveLiveSnapshot();
             renderCreditRequests();
             alert(`✅ Credit support request for ${req.name} has been marked as ${newStatus}.`);
         }
@@ -650,6 +762,7 @@
             } catch(e) {}
         }
 
+        saveLiveSnapshot();
         renderMerchantDirectory();
         alert(`🛡️ Account status for ${phone} updated to ${shouldLock ? 'RESTRICTED / LOCKED' : 'ACTIVE'}.`);
     }
@@ -728,6 +841,10 @@
             });
             localStorage.setItem('publishedGatewayArticles', JSON.stringify(existingArticles));
 
+            liveMetrics.visits = Number(liveMetrics.visits || 0) + 1;
+            saveLiveSnapshot();
+            renderHudStats();
+
             alert('🎉 Success! Your article is now live on the public newsletter feed.');
             window.location.href = '/newsletter';
 
@@ -748,6 +865,18 @@
         if (!confirm('Are you sure you want to dispatch mass SMS at ₦6.00/SMS?')) {
             return;
         }
+
+        const recipientCount = merchantDirectory.length;
+        const smsCharge = Number((recipientCount * 6).toFixed(2));
+        revenueDatasets.daily.sms = Number((revenueDatasets.daily.sms + smsCharge).toFixed(2));
+        revenueDatasets.weekly.sms = Number((revenueDatasets.weekly.sms + smsCharge).toFixed(2));
+        revenueDatasets.monthly.sms = Number((revenueDatasets.monthly.sms + smsCharge).toFixed(2));
+        revenueDatasets.cumulative.sms = Number((revenueDatasets.cumulative.sms + smsCharge).toFixed(2));
+        liveMetrics.dailyVolume = Number((liveMetrics.dailyVolume + smsCharge).toFixed(2));
+
+        saveLiveSnapshot();
+        renderHudStats();
+        updateRevenuePeriod();
 
         alert('✅ Success! Mass SMS broadcast successfully dispatched to all registered merchant phones.');
         document.getElementById('smsContent').value = '';
