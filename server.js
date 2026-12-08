@@ -46,7 +46,7 @@ app.use((req, res, next) => {
 });
 
 // =========================================================================
-// 🔑 ENVIRONMENT VARIABLES & GATEWAY CREDENTIALS
+// ENVIRONMENT VARIABLES & GATEWAY CREDENTIALS
 // =========================================================================
 
 const SQUAD_SECRET_KEY = (process.env.SQUAD_SECRET_KEY || 'sandbox_sk_bb1ac0d875d528a9c353252737d522d9df7f667740c49130').trim();
@@ -167,7 +167,7 @@ const BETTING_BOOKMAKERS = [
 ];
 
 // =========================================================================
-// 💾 PERSISTENT STORAGE & JSON LEDGER HANDLERS
+// PERSISTENT STORAGE & JSON LEDGER HANDLERS
 // =========================================================================
 
 const DATA_DIR = (process.env.DATA_DIR || __dirname).trim();
@@ -220,7 +220,7 @@ let processedTxns = loadProcessedTxns();
 let pendingOrders = loadPendingOrders();
 
 // =========================================================================
-// 📧 RESEND EMAIL & TERMII SMS DISPATCHERS
+// RESEND EMAIL & TERMII SMS DISPATCHERS
 // =========================================================================
 
 const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY.trim()) : null;
@@ -280,7 +280,7 @@ async function dispatchTermiiSms(targetPhone, message) {
 }
 
 // =========================================================================
-// 🛠️ NORMALIZERS, HELPERS & RECONCILIATION
+// NORMALIZERS, HELPERS & RECONCILIATION
 // =========================================================================
 
 function normalizePhoneNumber(phone) {
@@ -621,7 +621,7 @@ function getOrCreateMasterAccount(customerIdentifier = 'ATBL_08022552528', virtu
         virtualNuban: String(virtualNuban || MASTER_SQUAD_NUBAN).trim(),
         virtualBank: MASTER_SQUAD_BANK,
         virtualAccountName: MASTER_SQUAD_ACCOUNT_NAME,
-        vaStatus: 'ACTIVE',
+        vaStatus: 'FALLBACK_MASTER_VA',
         fundCustody: 'MERCHANT_RETAINED',
         balance: 0,
         transactions: [],
@@ -734,7 +734,7 @@ function recordAuditTransaction(txRef, details = {}) {
 }
 
 // =========================================================================
-// 🧮 FEE CALCULATION, VA CHARGES & PRINCIPAL-PRESERVING ENGINE
+// FEE CALCULATION, VA CHARGES & PRINCIPAL-PRESERVING ENGINE
 // =========================================================================
 
 function getBLSovereignFee(amount) {
@@ -785,7 +785,7 @@ function calculateTotalPayableAmount(principalAmount, channel) {
 }
 
 // =========================================================================
-// 💳 SQUAD VIRTUAL ACCOUNT GENERATOR & DYNAMIC CHECKOUT VA
+// SQUAD VIRTUAL ACCOUNT GENERATOR & DYNAMIC CHECKOUT VA
 // =========================================================================
 
 async function generateSquadVirtualAccount(merchantData) {
@@ -857,7 +857,7 @@ async function generateSquadVirtualAccount(merchantData) {
             accountName: `${MASTER_SQUAD_ACCOUNT_NAME} (${customerIdentifier})`,
             customerIdentifier,
             beneficiaryAccount,
-            vaStatus: 'PENDING_SQUAD_ACTIVATION',
+            vaStatus: 'FALLBACK_MASTER_VA',
             squadNote: apiMsg
         };
     }
@@ -927,8 +927,8 @@ async function createDynamicSquadCheckoutVA({
 }
 
 // =========================================================================
-// 🏺 AJO EXPRESS THRIFT DESK (ONE-FIT-FOR-ALL: T&C, DAY-1 GATEWAY, 5% PENALTY,
-//    AUTO-MARKING CALENDAR, STATEMENT & ACTUAL PAYOUT)
+// AJO EXPRESS THRIFT DESK (ONE-FIT-FOR-ALL: T&C, DAY-1 GATEWAY, 5% PENALTY,
+// AUTO-MARKING CALENDAR, STATEMENT & ACTUAL PAYOUT)
 // =========================================================================
 
 const AJO_DATA_DIR = typeof DATA_DIR !== 'undefined' ? DATA_DIR : __dirname;
@@ -1729,7 +1729,7 @@ app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (r
 });
 
 // =========================================================================
-// 🎮 BETTING TOPUP API HANDLER (GATEWAY WALLET + DYNAMIC 15-MIN NUBAN)
+// BETTING TOPUP API HANDLER (GATEWAY WALLET + DYNAMIC 15-MIN NUBAN)
 // =========================================================================
 
 app.post(['/api/v1/betting/topup', '/api/betting/topup'], async (req, res) => {
@@ -1866,7 +1866,7 @@ app.post(['/api/v1/betting/topup', '/api/betting/topup'], async (req, res) => {
 });
 
 // =========================================================================
-// 🏦 BANKS & AUTH SIGNUP ENDPOINTS FOR REGISTER.HTML (ZERO FRESH BALANCE)
+// BANKS & AUTH SIGNUP ENDPOINTS FOR REGISTER.HTML (ZERO FRESH BALANCE)
 // =========================================================================
 
 app.get(['/api/v1/banks', '/api/banks'], (req, res) => {
@@ -1909,7 +1909,7 @@ async function handleMerchantSignup(req, res) {
             bank: existing.virtualBank || MASTER_SQUAD_BANK,
             accountName: existing.virtualAccountName || MASTER_SQUAD_ACCOUNT_NAME,
             customerIdentifier,
-            vaStatus: existing.vaStatus || 'ACTIVE'
+            vaStatus: existing.vaStatus || 'FALLBACK_MASTER_VA'
         };
 
         if (typeof generateSquadVirtualAccount === 'function') {
@@ -1958,6 +1958,7 @@ async function handleMerchantSignup(req, res) {
             virtualBank: vaInfo.bank,
             virtualAccountName: vaInfo.accountName,
             vaStatus: vaInfo.vaStatus,
+            ...(vaInfo.squadNote ? { squadNote: vaInfo.squadNote } : {}),
             fundCustody: 'MERCHANT_RETAINED',
             passwordHash,
             balance: initialBalance,
@@ -2018,7 +2019,7 @@ app.post(['/api/v1/merchant/reset-zero', '/api/merchant/reset-zero'], (req, res)
 });
 
 // =========================================================================
-// 📝 MERCHANT REGISTRATION ROUTE & API (ONE-FIT-FOR-ALL)
+// MERCHANT REGISTRATION ROUTE & API (ONE-FIT-FOR-ALL)
 // =========================================================================
 
 app.get(['/register', '/register.html'], (req, res) => {
@@ -2148,7 +2149,7 @@ app.get(['/register', '/register.html'], (req, res) => {
 app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'], handleMerchantSignup);
 
 // =========================================================================
-// 💳 SAIL CREDIT SUPPORT APPLICATION & STATUS ENDPOINTS (EXPLICIT APPROVAL ONLY)
+// SAIL CREDIT SUPPORT APPLICATION & STATUS ENDPOINTS (EXPLICIT APPROVAL ONLY)
 // =========================================================================
 
 function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
@@ -2296,7 +2297,7 @@ app.post(
 );
 
 // =========================================================================
-// 📄 DATE-RANGE PDF BANK STATEMENT GENERATOR (ONE-FIT-FOR-ALL)
+// DATE-RANGE PDF BANK STATEMENT GENERATOR (ONE-FIT-FOR-ALL)
 // =========================================================================
 
 function parseStatementDate(rawDate, fallbackDate = null) {
@@ -2557,7 +2558,7 @@ app.get(['/api/v1/merchant/statement.pdf', '/api/merchant/statement.pdf'], (req,
 });
 
 // =========================================================================
-// 🛡️ DASHBOARD SUPPORT ROUTES & CRASH GUARDS (ONE-FIT-FOR-ALL)
+// DASHBOARD SUPPORT ROUTES & CRASH GUARDS (ONE-FIT-FOR-ALL)
 // =========================================================================
 
 app.get(['/api/v1/ajo/current-month', '/api/ajo/current-month'], (req, res) => {
@@ -2591,6 +2592,7 @@ app.get([
             fundCustody: 'MERCHANT_RETAINED',
             virtualNuban: acc.virtualNuban || MASTER_SQUAD_NUBAN,
             virtualBank: acc.virtualBank || MASTER_SQUAD_BANK,
+            vaStatus: acc.vaStatus || 'FALLBACK_MASTER_VA',
             merchant: acc
         });
     } catch (err) {
@@ -2655,7 +2657,7 @@ if (!process.listenerCount('unhandledRejection')) {
 }
 
 // =========================================================================
-// 🌐 DASHBOARD & PORTAL PAGE ROUTES (ONE-FIT-FOR-ALL)
+// DASHBOARD & PORTAL PAGE ROUTES (ONE-FIT-FOR-ALL)
 // =========================================================================
 
 app.get(['/', '/dashboard', '/dashboard.html'], serveModuleFile('dashboard.html', 'index.html'));
@@ -2667,7 +2669,7 @@ app.get(['/credit-support', '/credit-support.html'], serveModuleFile('credit-sup
 app.get(['/newsletter', '/newsletter.html'], serveModuleFile('newsletter.html'));
 
 // =========================================================================
-// 🔒 PRIVATE PORTAL ROUTE (ONE-FIT-FOR-ALL)
+// PRIVATE PORTAL ROUTE (ONE-FIT-FOR-ALL)
 // =========================================================================
 
 app.get(['/private', '/private.html'], (req, res) => {
@@ -2723,7 +2725,7 @@ app.get(['/private', '/private.html'], (req, res) => {
 });
 
 // =========================================================================
-// 🎮 BETTING TOPUP ROUTE WITH AUTOMATIC FALLBACK (ONE-FIT-FOR-ALL)
+// BETTING TOPUP ROUTE WITH AUTOMATIC FALLBACK (ONE-FIT-FOR-ALL)
 // =========================================================================
 
 app.get(
@@ -2936,7 +2938,7 @@ app.get(
 );
 
 // =========================================================================
-// 🚀 MERCHANT ONBOARDING ROUTE & MULTI-ALIAS API (ONE-FIT-FOR-ALL)
+// MERCHANT ONBOARDING ROUTE & MULTI-ALIAS API (ONE-FIT-FOR-ALL)
 // =========================================================================
 
 app.get(['/onboarding', '/onboarding.html'], (req, res) => {
