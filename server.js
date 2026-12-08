@@ -2219,6 +2219,7 @@ async function handleSailCreditApply(req, res) {
             creditId,
             merchantPhone: merchantKey,
             merchantName: activeAccount.merchantName || body.merchantName || AJO_DEFAULT_NAME,
+            purpose: String(body.purpose || body.corridor || `SAIL Credit Line (${terms.tenorWorkingDays}d)`).trim(),
             status: initialStatus,
             evaluationMode: 'MANUAL_APPROVAL_REQUIRED',
             evaluatedTransactionsCount: txCount,
@@ -2295,6 +2296,155 @@ app.post(
     ],
     handleSailCreditApply
 );
+
+// =========================================================================
+// 🤝 ADMIN CREDIT QUEUE & APPROVAL / REJECTION HANDLERS
+// =========================================================================
+
+app.get(['/api/v1/credit/applications', '/api/v1/credit/requests', '/api/credit/applications'], (req, res) => {
+    try {
+        const facilitiesMap = loadCreditFacilities();
+        const rows = [];
+
+        Object.keys(facilitiesMap || {}).forEach((phoneKey) => {
+            const rawList = facilitiesMap[phoneKey];
+            const items = Array.isArray(rawList) ? rawList : (rawList && typeof rawList === 'object' ? [rawList] : []);
+            items.forEach((item) => {
+                if (item && typeof item === 'object') {
+                    rows.push({
+                        ...item,
+                        merchantPhone: item.merchantPhone || phoneKey
+                    });
+                }
+            });
+        });
+
+        rows.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+
+        return res.status(200).json({
+            status: 'success',
+            applications: rows
+        });
+    } catch (err) {
+        console.error('❌ Credit Applications List Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to load credit applications.' });
+    }
+});
+
+app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/review'], (req, res) => {
+    try {
+        const body = req.body || {};
+        const rawDecision = String(body.decision || body.status || body.action || '').trim().toUpperCase();
+        const decision = (rawDecision === 'APPROVE' || rawDecision === 'APPROVED' || rawDecision === 'APPROVED_DISBURSED')
+            ? 'APPROVED_DISBURSED'
+            : ((rawDecision === 'REJECT' || rawDecision === 'REJECTED') ? 'REJECTED' : '');
+
+        if (!decision) {
+            return res.status(400).json({ status: 'error', message: 'Decision must be APPROVED or REJECTED.' });
+        }
+
+        const creditId = String(body.creditId || body.id || '').trim();
+        const cleanPhone = ajoNormalizePhone(body.merchantPhone || body.phone || '');
+        const facilitiesMap = loadCreditFacilities();
+
+        let targetPhone = cleanPhone;
+        let targetList = targetPhone && Array.isArray(facilitiesMap[targetPhone]) ? facilitiesMap[targetPhone] : null;
+
+        if (!targetList) {
+            for (const key of Object.keys(facilitiesMap)) {
+                const arr = Array.isArray(facilitiesMap[key]) ? facilitiesMap[key] : [];
+                if (arr.some((f) => String(f.creditId) === creditId)) {
+                    targetPhone = key;
+                    targetList = arr;
+                    break;
+                }
+            }
+        }
+
+        if (!targetList || !targetList.length) {
+            return res.status(404).json({ status: 'error', message: 'Credit application not found.' });
+        }
+
+        const facility = creditId
+            ? (targetList.find((f) => String(f.creditId) === creditId) || targetList[0])
+            : targetList[0];
+
+        if (facility.status === 'APPROVED_DISBURSED' || facility.status === 'REJECTED') {
+            return res.status(400).json({
+                status: 'error',
+                message: `Application ${facility.creditId} is already ${facility.status}.`
+            });
+        }
+
+        const nowIso = new Date().toISOString();
+        facility.status = decision;
+        facility.reviewedAt = nowIso;
+        facility.updatedAt = nowIso;
+
+        const resolved = ajoResolveMerchant(targetPhone, facility.merchantName);
+        const merchantKey = resolved.account?.phone || resolved.key || targetPhone;
+        const activeAccount = resolved.map[merchantKey] || resolved.account;
+
+        if (decision === 'APPROVED_DISBURSED') {
+            const payoutAmt = ajoRound(
+                facility.netDisbursedToLedger ?? facility.facilityAmount ?? facility.amount ?? 0
+            );
+            const nextBalance = ajoRound(Number(activeAccount.balance || 0) + payoutAmt);
+
+            facility.disbursedAmount = payoutAmt;
+            activeAccount.balance = nextBalance;
+
+            ajoRecordLedgerEntry(activeAccount, {
+                type: 'CREDIT',
+                service: 'SAIL_WORKING_CAPITAL_DISBURSEMENT',
+                target: facility.creditId,
+                amount: payoutAmt,
+                principalAmount: ajoRound(facility.facilityAmount || payoutAmt),
+                gatewayCharge: ajoRound(facility.totalUpfrontFee || 0),
+                newBalance: nextBalance,
+                reference: facility.creditId,
+                status: 'SUCCESS'
+            });
+
+            ajoRecordAudit(facility.creditId, {
+                type: 'SAIL_CREDIT_LINE',
+                service: 'SAIL_CREDIT',
+                merchantPhone: merchantKey,
+                creditId: facility.creditId,
+                amount: payoutAmt,
+                principalAmount: ajoRound(facility.facilityAmount || payoutAmt),
+                disbursedAmount: payoutAmt,
+                credited: true,
+                status: 'APPROVED_DISBURSED'
+            });
+
+            resolved.map[merchantKey] = activeAccount;
+            ajoSaveAccountsMap(resolved.map);
+        } else {
+            facility.disbursedAmount = 0;
+            ajoRecordAudit(facility.creditId, {
+                type: 'SAIL_CREDIT_LINE',
+                service: 'SAIL_CREDIT',
+                merchantPhone: merchantKey,
+                creditId: facility.creditId,
+                amount: ajoRound(facility.facilityAmount || facility.amount || 0),
+                status: 'REJECTED'
+            });
+        }
+
+        saveCreditFacilities(facilitiesMap);
+
+        return res.status(200).json({
+            status: 'success',
+            message: `Credit request ${facility.creditId} marked as ${decision === 'APPROVED_DISBURSED' ? 'APPROVED' : 'REJECTED'}.`,
+            facility,
+            balance: ajoRound(activeAccount.balance || 0)
+        });
+    } catch (err) {
+        console.error('❌ Credit Review Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to update credit application status.' });
+    }
+});
 
 // =========================================================================
 // DATE-RANGE PDF BANK STATEMENT GENERATOR (ONE-FIT-FOR-ALL)
@@ -2700,7 +2850,7 @@ app.get(['/private', '/private.html'], (req, res) => {
         .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 14px; padding: 24px; }
         h1 { color: #38bdf8; font-size: 1.3rem; margin-bottom: 8px; }
         p { color: #94a3b8; font-size: 0.88rem; line-height: 1.5; margin-bottom: 16px; }
-        .btn-link { display: inline-block; padding: 10px 16px; border-radius: 8px; background: #10b981; color: #0f172a; font-weight: 800; text-decoration: none; font-size: 0.88rem; }
+        .btn-link { display: inline-block; padding: 10px 16px; border: none; border-radius: 8px; background: #10b981; color: #0f172a; font-weight: 800; text-decoration: none; font-size: 0.88rem; }
         .footer { text-align: center; padding: 18px; font-size: 0.75rem; color: #64748b; border-top: 1px solid #1e293b; }
     </style>
 </head>
