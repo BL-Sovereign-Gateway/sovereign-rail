@@ -118,43 +118,50 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = document.getElementById('btnSubmit');
     btn.disabled = true; btn.textContent = 'Processing...';
-    const sel = document.getElementById('bookmakerSelect');
-    const providerId = sel.value;
-    const providerName = sel.options[sel.selectedIndex]?.textContent || providerId;
-    const userId = document.getElementById('userId').value.trim();
-    const amount = parseFloat(document.getElementById('amount').value);
-    const txRef = 'BLSG-BET-' + Date.now();
-    const m = getMerchant();
-    if (selectedPayMethod === 'WALLET') {
-        if (!m.phone) {
-            showModal('<div style="text-align:center;color:#ef4444;font-weight:700;">Please sign in first or select Dynamic 15-Min NUBAN.</div>');
-            btn.disabled = false; btn.textContent = 'Proceed to Fund Wallet'; return;
-        }
-        const r = await fetch('/api/v1/bills/purchase', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ category: 'BETTING', merchantPhone: m.phone, bettingCompany: providerId, providerCode: providerId, customerId: userId, bettingId: userId, amount, reference: txRef })
-        });
-        const d = await r.json();
-        if (r.ok && d.status === 'success') {
-            if (typeof d.newBalance !== 'undefined') { m.balance = d.newBalance; saveMerchant(m); }
-            await refreshWallet();
-            showModal('<p style="color:#10b981;font-weight:800;">✅ BETTING WALLET FUNDED</p><p>Ref: <b>' + (d.orderRef || txRef) + '</b></p><p>Platform: ' + providerName + '</p><p>Account ID: ' + userId + '</p><p>Amount: ₦' + amount.toLocaleString('en-NG', { minimumFractionDigits: 2 }) + '</p>');
+    try {
+        const sel = document.getElementById('bookmakerSelect');
+        const providerId = sel.value;
+        const providerName = sel.options[sel.selectedIndex]?.textContent || providerId;
+        const userId = document.getElementById('userId').value.trim();
+        const amount = parseFloat(document.getElementById('amount').value);
+        const txRef = 'BLSG-BET-' + Date.now();
+        const m = getMerchant();
+        if (selectedPayMethod === 'WALLET') {
+            if (!m.phone) {
+                showModal('<div style="text-align:center;color:#ef4444;font-weight:700;">Please sign in first or select Dynamic 15-Min NUBAN.</div>');
+                return;
+            }
+            const r = await fetch('/api/v1/bills/purchase', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ category: 'BETTING', merchantPhone: m.phone, bettingCompany: providerId, providerCode: providerId, customerId: userId, bettingId: userId, amount, reference: txRef })
+            });
+            const d = await r.json().catch(() => ({}));
+            if (r.ok && d.status === 'success') {
+                if (typeof d.newBalance !== 'undefined') { m.balance = d.newBalance; saveMerchant(m); }
+                await refreshWallet();
+                showModal('<p style="color:#10b981;font-weight:800;">✅ BETTING WALLET FUNDED</p><p>Ref: <b>' + (d.orderRef || txRef) + '</b></p><p>Platform: ' + providerName + '</p><p>Account ID: ' + userId + '</p><p>Amount: ₦' + amount.toLocaleString('en-NG', { minimumFractionDigits: 2 }) + '</p>');
+            } else {
+                await refreshWallet();
+                showModal('<p style="color:#ef4444;font-weight:800;">❌ TRANSACTION DECLINED</p><p>' + (d.message || 'Insufficient wallet balance.') + '</p>');
+            }
         } else {
-            await refreshWallet();
-            showModal('<p style="color:#ef4444;font-weight:800;">❌ TRANSACTION DECLINED</p><p>' + (d.message || 'Insufficient wallet balance.') + '</p>');
+            const r = await fetch('/api/v1/checkout/dynamic-account', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ serviceType: 'Betting Topup (' + providerName + ')', targetInput: userId, amount, email: m.email || 'checkout@alltimebusiness.com.ng', channel: 'va' })
+            });
+            const d = await r.json().catch(() => ({}));
+            if (r.ok && d.status === 'success' && d.checkout) {
+                const c = d.checkout;
+                showModal('<div style="text-align:center;"><h3 style="color:#38bdf8;">⏱️ 15-Min Dynamic Checkout NUBAN</h3><p style="font-size:1.3rem;font-weight:800;color:#f59e0b;margin:8px 0;">' + c.virtualNuban + '</p><p style="font-size:0.8rem;color:#94a3b8;">' + c.virtualBank + ' (' + c.accountName + ')</p><p style="color:#10b981;font-weight:700;margin-top:6px;">₦' + Number(c.expectedAmount).toLocaleString('en-NG') + '</p><p style="font-size:0.75rem;color:#38bdf8;margin-top:6px;">Ref: ' + d.orderRef + '</p></div>');
+            } else {
+                showModal('<p style="color:#ef4444;font-weight:800;">❌ UNABLE TO GENERATE NUBAN</p><p>' + (d.message || 'Dynamic account service unavailable.') + '</p>');
+            }
         }
-    } else {
-        const r = await fetch('/api/v1/checkout/dynamic-account', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ serviceType: 'Betting Topup (' + providerName + ')', targetInput: userId, amount, email: m.email || 'checkout@alltimebusiness.com.ng', channel: 'va' })
-        });
-        const d = await r.json();
-        if (r.ok && d.status === 'success') {
-            const c = d.checkout;
-            showModal('<div style="text-align:center;"><h3 style="color:#38bdf8;">⏱️ 15-Min Dynamic Checkout NUBAN</h3><p style="font-size:1.3rem;font-weight:800;color:#f59e0b;margin:8px 0;">' + c.virtualNuban + '</p><p style="font-size:0.8rem;color:#94a3b8;">' + c.virtualBank + ' (' + c.accountName + ')</p><p style="color:#10b981;font-weight:700;margin-top:6px;">₦' + Number(c.expectedAmount).toLocaleString('en-NG') + '</p><p style="font-size:0.75rem;color:#38bdf8;margin-top:6px;">Ref: ' + d.orderRef + '</p></div>');
-        }
+    } catch (err) {
+        showModal('<p style="color:#ef4444;font-weight:800;">❌ NETWORK ERROR</p><p>' + (err.message || 'Unable to reach gateway.') + '</p>');
+    } finally {
+        btn.disabled = false; btn.textContent = 'Proceed to Fund Wallet';
     }
-    btn.disabled = false; btn.textContent = 'Proceed to Fund Wallet';
 });
 window.onload = refreshWallet;
 </script>
