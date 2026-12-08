@@ -1813,6 +1813,19 @@ if (!process.listenerCount('unhandledRejection')) {
     });
 }
 
+// =========================================================================
+// 🌐 DASHBOARD & PORTAL PAGE ROUTES (ONE-FIT-FOR-ALL)
+// =========================================================================
+
+app.get(['/', '/dashboard', '/dashboard.html'], serveModuleFile('dashboard.html', 'index.html'));
+app.get(['/login', '/login.html'], serveModuleFile('login.html'));
+app.get(['/vtu-support', '/vtu-support.html'], serveModuleFile('vtu-support.html'));
+app.get(['/bill-payments', '/bill-payments.html'], serveModuleFile('bill-payments.html'));
+app.get(['/education-support', '/education-support.html'], serveModuleFile('education-support.html'));
+app.get(['/betting-topup', '/betting-topup.html'], serveModuleFile('betting-topup.html'));
+app.get(['/credit-support', '/credit-support.html'], serveModuleFile('credit-support.html'));
+app.get(['/newsletter', '/newsletter.html'], serveModuleFile('newsletter.html'));
+
 app.listen(PORT, () => {
     console.log(`🏺 @BL SOVEREIGN GATEWAY server running on port ${PORT}`);
 });
