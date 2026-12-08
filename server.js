@@ -17,7 +17,13 @@ const fs = require('fs');
 const axios = require('axios');
 const bcrypt = require('bcryptjs');
 const { Resend } = require('resend');
-const PDFDocument = require('pdfkit');
+
+let PDFDocument = null;
+try {
+    PDFDocument = require('pdfkit');
+} catch (_) {
+    console.warn('⚠️ pdfkit not installed; /api/v1/merchant/statement.pdf will use fallback mode.');
+}
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -2292,6 +2298,42 @@ function buildFilteredStatement({ account, merchantKey, fromStr, toStr }) {
     };
 }
 
+function buildMinimalFallbackPdfBuffer(stmt) {
+    const escapePdf = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+    const lines = [
+        'ALL TIME BUSINESS LTD (RC: 950444) - @BL SOVEREIGN GATEWAY STATEMENT',
+        `Account: ${stmt.accountName} (${stmt.accountNumber}) | Period: ${stmt.fromLabel} to ${stmt.toLabel}`,
+        `Opening: NGN ${formatMoneyNgn(stmt.openingBalance)} | Withdrawals: NGN ${formatMoneyNgn(stmt.totalWithdrawals)}`,
+        `Lodgements: NGN ${formatMoneyNgn(stmt.totalLodgements)} | Closing: NGN ${formatMoneyNgn(stmt.closingBalance)}`,
+        `Transactions in period: ${stmt.rows.length} (Install pdfkit for full multi-row table layout)`
+    ];
+    const textOps = lines
+        .map((line, idx) => `BT /F1 10 Tf 40 ${760 - idx * 20} Td (${escapePdf(line)}) Tj ET`)
+        .join('\n');
+
+    const objects = [
+        '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+        '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+        '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj',
+        `4 0 obj << /Length ${Buffer.byteLength(textOps, 'utf8')} >> stream\n${textOps}\nendstream endobj`,
+        '5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj'
+    ];
+
+    let pdf = '%PDF-1.4\n';
+    const offsets = [0];
+    for (const obj of objects) {
+        offsets.push(Buffer.byteLength(pdf, 'utf8'));
+        pdf += `${obj}\n`;
+    }
+    const xrefOffset = Buffer.byteLength(pdf, 'utf8');
+    pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+    for (let i = 1; i < offsets.length; i += 1) {
+        pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+    }
+    pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+    return Buffer.from(pdf, 'utf8');
+}
+
 app.get(['/api/v1/merchant/statement.pdf', '/api/merchant/statement.pdf'], (req, res) => {
     try {
         const rawId = ajoExtractIdentifier(req);
@@ -2307,11 +2349,15 @@ app.get(['/api/v1/merchant/statement.pdf', '/api/merchant/statement.pdf'], (req,
             toStr
         });
 
-        const doc = new PDFDocument({ margin: 36, size: 'A4' });
         const fileName = `statement-${merchantKey}-${stmt.fromLabel}-to-${stmt.toLabel}.pdf`;
-
         res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+
+        if (!PDFDocument) {
+            return res.status(200).send(buildMinimalFallbackPdfBuffer(stmt));
+        }
+
+        const doc = new PDFDocument({ margin: 36, size: 'A4' });
         doc.pipe(res);
 
         doc.fillColor('#0f172a').fontSize(15).text('ALL TIME BUSINESS LTD (RC: 950444)', { continued: false });
