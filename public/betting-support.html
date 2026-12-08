@@ -1,5 +1,7 @@
-app.get('/betting-topup', (req, res) => {
+app.get(['/betting-topup', '/betting-topup.html', '/betting', '/betting.html'], (req, res) => {
     const candidates = [
+        path.join(__dirname, 'public', 'betting.html'),
+        path.join(__dirname, 'betting.html'),
         path.join(__dirname, 'public', 'betting-topup.html'),
         path.join(__dirname, 'betting-topup.html')
     ];
