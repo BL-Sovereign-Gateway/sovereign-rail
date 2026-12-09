@@ -293,12 +293,20 @@ function roundMoney(val) {
     return Number.isFinite(num) ? Math.round(num * 100) / 100 : 0;
 }
 
-function parseMoneyNumber(rawVal) {
+function parseFlexibleNairaAmount(rawVal) {
     if (typeof rawVal === 'number') return Number.isFinite(rawVal) ? rawVal : NaN;
-    const cleaned = String(rawVal ?? '').replace(/[^\d.-]/g, '').trim();
-    if (!cleaned) return NaN;
-    const parsed = parseFloat(cleaned);
-    return Number.isFinite(parsed) ? parsed : NaN;
+    if (rawVal === null || rawVal === undefined) return NaN;
+    const str = String(rawVal)
+        .replace(/[₦,\s]/g, '')
+        .replace(/[^\d.-]/g, '')
+        .trim();
+    if (!str || str === '-' || str === '.') return NaN;
+    const num = Number(str);
+    return Number.isFinite(num) ? num : NaN;
+}
+
+function parseMoneyNumber(rawVal) {
+    return parseFlexibleNairaAmount(rawVal);
 }
 
 function formatMoneyNgn(val) {
@@ -2266,7 +2274,7 @@ app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'
 // =========================================================================
 
 function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
-    const amount = roundMoney(parseMoneyNumber(rawAmount));
+    const amount = roundMoney(parseFlexibleNairaAmount(rawAmount));
     const minLimit = 5000;
     const maxLimit = 100000;
 
