@@ -191,7 +191,12 @@ const EPIN_PRICES = {
 // PERSISTENT STORAGE & JSON LEDGER HANDLERS
 // =========================================================================
 
-const DATA_DIR = (process.env.DATA_DIR || __dirname).trim();
+const DATA_DIR = (
+    process.env.RAILWAY_VOLUME_MOUNT_PATH ||
+    process.env.DATA_DIR ||
+    __dirname
+).trim();
+
 if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
 }
@@ -558,8 +563,64 @@ function calculateTotalPayableAmount(principalAmount, channel = 'va') {
 }
 
 // =========================================================================
-// WALLET FUNDING & HARDENED WEBHOOK RECONCILIATION (SINGULAR + PLURAL)
+// WALLET FUNDING & HARDENED WEBHOOK RECONCILIATION (RETAINED UNTIL SPENT)
 // =========================================================================
+
+function ensureMerchantForCredit({ phone, email, customerIdentifier, virtualNuban }) {
+    const found = findMerchantAccountByIdentifier({
+        phone,
+        email,
+        customerIdentifier,
+        virtualNuban
+    });
+
+    if (found.account && found.key) {
+        return found;
+    }
+
+    const cleanNuban = String(virtualNuban || '').replace(/\D/g, '');
+    const cleanPhone = normalizePhoneNumber(phone || '');
+    const cleanCust = String(customerIdentifier || '').trim();
+
+    if (!cleanNuban && !cleanPhone && !cleanCust && !email) {
+        return found;
+    }
+
+    const recordKey = cleanPhone || cleanNuban || cleanCust || String(email).trim().toLowerCase();
+    const accountsMap = found.map || loadAccounts();
+    const custId = normalizeSquadCustomerIdentifier(cleanCust || recordKey, cleanPhone || recordKey);
+    const nowIso = new Date().toISOString();
+
+    const createdAccount = {
+        id: `MCH-${Date.now()}`,
+        merchantName: 'ALL TIME BUSINESS LTD',
+        customerIdentifier: custId,
+        email: String(email || '').trim(),
+        phone: cleanPhone || recordKey,
+        bankName: CORPORATE_BENEFICIARY_BANK,
+        settlementAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+        virtualNuban: cleanNuban || buildDedicatedFallbackNuban(cleanPhone, custId),
+        virtualBank: MASTER_SQUAD_BANK,
+        virtualAccountName: `ALL TIME BUSINESS LTD (${custId})`,
+        vaStatus: cleanNuban ? 'LINKED_VA' : 'PROVISIONED_LOCAL',
+        fundCustody: 'MERCHANT_RETAINED',
+        passwordHash: null,
+        balance: 0,
+        transactions: [],
+        createdAt: nowIso,
+        updatedAt: nowIso
+    };
+
+    accountsMap[recordKey] = createdAccount;
+    saveAccounts(accountsMap);
+
+    return {
+        key: recordKey,
+        account: createdAccount,
+        map: accountsMap,
+        cleanPhone: cleanPhone || recordKey
+    };
+}
 
 function creditMerchantWallet({
     phone,
@@ -569,14 +630,14 @@ function creditMerchantWallet({
     amount,
     reference,
     service = 'WALLET_FUNDING',
-    description = 'Gateway Ledger Wallet Credit - Retained Until Deployed'
+    description = 'Gateway Ledger Wallet Credit - Retained Until Used'
 }) {
     const amt = roundMoney(parseMoneyNumber(amount));
     if (!Number.isFinite(amt) || amt <= 0) {
         return { ok: false, statusCode: 400, message: 'Funding amount must be greater than ₦0.00.' };
     }
 
-    const found = findMerchantAccountByIdentifier({
+    const found = ensureMerchantForCredit({
         phone,
         email,
         customerIdentifier,
@@ -607,6 +668,9 @@ function creditMerchantWallet({
 
     const merchantKey = found.key;
     const activeAccount = found.map[merchantKey] || found.account;
+    if (virtualNuban && !activeAccount.virtualNuban) {
+        activeAccount.virtualNuban = String(virtualNuban).replace(/\D/g, '');
+    }
     const nextBalance = roundMoney(Number(activeAccount.balance || 0) + amt);
 
     activeAccount.balance = nextBalance;
@@ -649,7 +713,7 @@ function creditMerchantWallet({
         reference: txRef,
         balance: nextBalance,
         merchant: activeAccount,
-        message: `Credited ₦${formatMoneyNgn(amt)} to ${activeAccount.merchantName || merchantKey} Gateway Ledger (Ref: ${txRef}). Retained until you deploy.`
+        message: `Credited ₦${formatMoneyNgn(amt)} to ${activeAccount.merchantName || merchantKey} Gateway Ledger (Ref: ${txRef}). Retained until used.`
     };
 }
 
@@ -671,7 +735,7 @@ app.post(
                 amount: body.amount,
                 reference: body.reference || body.txRef,
                 service: body.service || 'DIRECT_WALLET_FUNDING',
-                description: body.description || 'Gateway Ledger Top-Up - Retained Until Deployed'
+                description: body.description || 'Gateway Ledger Top-Up - Retained Until Used'
             });
 
             if (!result.ok) {
