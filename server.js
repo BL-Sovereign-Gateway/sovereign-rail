@@ -526,7 +526,7 @@ function calculateTotalPayableAmount(principalAmount, channel = 'va') {
 }
 
 // =========================================================================
-// WALLET FUNDING & HARDENED WEBHOOK RECONCILIATION
+// WALLET FUNDING & HARDENED WEBHOOK RECONCILIATION (SINGULAR + PLURAL)
 // =========================================================================
 
 function creditMerchantWallet({
@@ -666,89 +666,97 @@ app.post(
     }
 );
 
-app.post(['/api/v1/webhooks/squad', '/api/webhooks/squad'], (req, res) => {
-    try {
-        const body = req.body || {};
-        const data = body.data || body;
+app.post(
+    [
+        '/api/v1/webhook/squad',
+        '/api/webhook/squad',
+        '/api/v1/webhooks/squad',
+        '/api/webhooks/squad'
+    ],
+    (req, res) => {
+        try {
+            const body = req.body || {};
+            const data = body.data || body;
 
-        const rawAmt =
-            data.amount ??
-            data.transaction_amount ??
-            data.settled_amount ??
-            body.amount ??
-            body.transaction_amount;
+            const rawAmt =
+                data.amount ??
+                data.transaction_amount ??
+                data.settled_amount ??
+                body.amount ??
+                body.transaction_amount;
 
-        const parsedAmt = parseMoneyNumber(rawAmt);
-        const eventName = String(body.Event || body.event || '').toLowerCase();
-        const looksLikeKobo =
-            body.isKobo === true ||
-            ((eventName.includes('charge') || eventName.includes('transfer') || eventName.includes('va')) &&
-                Number.isFinite(parsedAmt) &&
-                parsedAmt >= 10000 &&
-                !String(rawAmt).includes('.'));
+            const parsedAmt = parseMoneyNumber(rawAmt);
+            const eventName = String(body.Event || body.event || '').toLowerCase();
+            const looksLikeKobo =
+                body.isKobo === true ||
+                ((eventName.includes('charge') || eventName.includes('transfer') || eventName.includes('va')) &&
+                    Number.isFinite(parsedAmt) &&
+                    parsedAmt >= 10000 &&
+                    !String(rawAmt).includes('.'));
 
-        const amountNgn = Number.isFinite(parsedAmt)
-            ? roundMoney(looksLikeKobo ? parsedAmt / 100 : parsedAmt)
-            : NaN;
+            const amountNgn = Number.isFinite(parsedAmt)
+                ? roundMoney(looksLikeKobo ? parsedAmt / 100 : parsedAmt)
+                : NaN;
 
-        const txRef = String(
-            data.transaction_ref ||
-            data.reference ||
-            data.gateway_ref ||
-            body.transaction_ref ||
-            body.reference ||
-            `SQD-${Date.now()}`
-        ).trim();
+            const txRef = String(
+                data.transaction_ref ||
+                data.reference ||
+                data.gateway_ref ||
+                body.transaction_ref ||
+                body.reference ||
+                `SQD-${Date.now()}`
+            ).trim();
 
-        const virtualNuban = String(
-            data.virtual_account_number ||
-            data.account_number ||
-            data.destination_account ||
-            body.virtualNuban ||
-            body.nuban ||
-            ''
-        ).trim();
+            const virtualNuban = String(
+                data.virtual_account_number ||
+                data.account_number ||
+                data.destination_account ||
+                body.virtualNuban ||
+                body.nuban ||
+                ''
+            ).trim();
 
-        const customerIdentifier = String(
-            data.customer_identifier ||
-            data.customer?.customer_identifier ||
-            body.customerIdentifier ||
-            ''
-        ).trim();
+            const customerIdentifier = String(
+                data.customer_identifier ||
+                data.customer?.customer_identifier ||
+                body.customerIdentifier ||
+                ''
+            ).trim();
 
-        const email = data.email || data.customer?.email || body.email || '';
-        const phone = data.mobile_num || data.phone || data.customer?.phone || body.phone || body.merchantPhone || '';
+            const email = data.email || data.customer?.email || body.email || '';
+            const phone = data.mobile_num || data.phone || data.customer?.phone || body.phone || body.merchantPhone || '';
 
-        const result = creditMerchantWallet({
-            phone,
-            email,
-            customerIdentifier,
-            virtualNuban,
-            amount: amountNgn,
-            reference: txRef,
-            service: 'SQUAD_VA_SETTLEMENT',
-            description: `VA Inflow (${virtualNuban || customerIdentifier || 'Squad'}) - Retained in Ledger`
-        });
+            const result = creditMerchantWallet({
+                phone,
+                email,
+                customerIdentifier,
+                virtualNuban,
+                amount: amountNgn,
+                reference: txRef,
+                service: 'SQUAD_VA_SETTLEMENT',
+                description: `VA Inflow (${virtualNuban || customerIdentifier || 'Squad'}) - Retained in Ledger`
+            });
 
-        if (!result.ok) {
-            return res.status(result.statusCode || 400).json({
-                status: 'error',
+            if (!result.ok) {
+                return res.status(result.statusCode || 400).json({
+                    status: 'error',
+                    message: result.message
+                });
+            }
+
+            return res.status(200).json({
+                status: 'success',
+                reference: result.reference,
+                balance: result.balance,
+                fundCustody: 'MERCHANT_RETAINED',
                 message: result.message
             });
+        } catch (err) {
+            console.error('❌ Squad Webhook Error:', err.message);
+            return res.status(500).json({ status: 'error', message: 'Webhook processing failed.' });
         }
-
-        return res.status(200).json({
-            status: 'success',
-            reference: result.reference,
-            balance: result.balance,
-            fundCustody: 'MERCHANT_RETAINED',
-            message: result.message
-        });
-    } catch (err) {
-        console.error('❌ Squad Webhook Error:', err.message);
-        return res.status(500).json({ status: 'error', message: 'Webhook processing failed.' });
     }
-});
+);
 
 // =========================================================================
 // SQUAD VIRTUAL ACCOUNT GENERATOR & DYNAMIC CHECKOUT VA
@@ -1874,7 +1882,7 @@ app.post(['/api/v1/betting/topup', '/api/betting/topup'], async (req, res) => {
 });
 
 // =========================================================================
-// BANKS & ONE-OFF MERCHANT SIGNUP / PROFILE LOOKUP
+// BANKS, SIGNIN/LOGIN & ONE-OFF MERCHANT SIGNUP / PROFILE LOOKUP
 // =========================================================================
 
 app.get(['/api/v1/banks', '/api/banks'], (req, res) => {
@@ -1902,6 +1910,54 @@ app.get(['/api/v1/merchant/profile', '/api/merchant/profile'], (req, res) => {
         merchant: found.account
     });
 });
+
+app.post(
+    [
+        '/api/v1/auth/signin',
+        '/api/v1/auth/login',
+        '/api/auth/signin',
+        '/api/auth/login'
+    ],
+    (req, res) => {
+        try {
+            const body = req.body || {};
+            const found = findMerchantAccountByIdentifier({
+                phone: body.phone || body.mobile_num || body.identifier || '',
+                email: body.email || '',
+                customerIdentifier: body.customerIdentifier || body.customer_identifier || '',
+                virtualNuban: body.virtualNuban || body.nuban || ''
+            });
+
+            if (!found.account) {
+                return res.status(404).json({
+                    status: 'error',
+                    message: 'Merchant account not found. Please register first.'
+                });
+            }
+
+            const rawPassword = String(body.password || body.pin || '').trim();
+            if (rawPassword && found.account.passwordHash) {
+                const validPass = bcrypt.compareSync(rawPassword, found.account.passwordHash);
+                if (!validPass) {
+                    return res.status(401).json({
+                        status: 'error',
+                        message: 'Invalid credentials.'
+                    });
+                }
+            }
+
+            return res.status(200).json({
+                status: 'success',
+                message: 'Signed in successfully.',
+                merchant: found.account,
+                balance: roundMoney(found.account.balance || 0)
+            });
+        } catch (err) {
+            console.error('❌ Auth Signin Error:', err.message);
+            return res.status(500).json({ status: 'error', message: 'Unable to sign in.' });
+        }
+    }
+);
 
 async function handleMerchantSignup(req, res) {
     try {
