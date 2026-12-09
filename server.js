@@ -62,6 +62,10 @@ const TERMII_API_KEY = (process.env.TERMII_API_KEY || '').trim();
 const TERMII_SENDER_ID = (process.env.TERMII_SENDER_ID || 'OE Alert').trim();
 
 const CORPORATE_BENEFICIARY_ACCOUNT = (process.env.CORPORATE_BENEFICIARY_ACCOUNT || '3006003043').replace(/\D/g, '') || '3006003043';
+const MERCHANT_VA_BENEFICIARY_ACCOUNT = (
+    process.env.MERCHANT_VA_BENEFICIARY_ACCOUNT ||
+    CORPORATE_BENEFICIARY_ACCOUNT
+).replace(/\D/g, '') || CORPORATE_BENEFICIARY_ACCOUNT;
 const CORPORATE_BENEFICIARY_BANK = (process.env.CORPORATE_BENEFICIARY_BANK || 'Guaranty Trust Bank (GTBank)').trim();
 
 const MASTER_SQUAD_NUBAN = (process.env.MASTER_SQUAD_NUBAN || '5000759098').trim();
@@ -522,7 +526,7 @@ function calculateTotalPayableAmount(principalAmount, channel = 'va') {
 }
 
 // =========================================================================
-// WALLET FUNDING & WEBHOOK RECONCILIATION
+// WALLET FUNDING & HARDENED WEBHOOK RECONCILIATION
 // =========================================================================
 
 function creditMerchantWallet({
@@ -533,7 +537,7 @@ function creditMerchantWallet({
     amount,
     reference,
     service = 'WALLET_FUNDING',
-    description = 'Gateway Ledger Wallet Credit'
+    description = 'Gateway Ledger Wallet Credit - Retained Until Deployed'
 }) {
     const amt = roundMoney(parseMoneyNumber(amount));
     if (!Number.isFinite(amt) || amt <= 0) {
@@ -565,7 +569,7 @@ function creditMerchantWallet({
             reference: txRef,
             balance: roundMoney(found.account.balance || 0),
             merchant: found.account,
-            message: `Transaction ${txRef} already settled.`
+            message: `Transaction ${txRef} already settled in Gateway Ledger.`
         };
     }
 
@@ -574,6 +578,7 @@ function creditMerchantWallet({
     const nextBalance = roundMoney(Number(activeAccount.balance || 0) + amt);
 
     activeAccount.balance = nextBalance;
+    activeAccount.fundCustody = 'MERCHANT_RETAINED';
     activeAccount.updatedAt = new Date().toISOString();
 
     appendMerchantTransaction(activeAccount, {
@@ -586,6 +591,7 @@ function creditMerchantWallet({
         gatewayCharge: 0,
         newBalance: nextBalance,
         reference: txRef,
+        fundCustody: 'MERCHANT_RETAINED',
         status: 'SUCCESS'
     });
 
@@ -596,6 +602,7 @@ function creditMerchantWallet({
         virtualNuban: activeAccount.virtualNuban || '',
         amount: amt,
         principalAmount: amt,
+        fundCustody: 'MERCHANT_RETAINED',
         credited: true,
         status: 'SUCCESS'
     });
@@ -610,7 +617,7 @@ function creditMerchantWallet({
         reference: txRef,
         balance: nextBalance,
         merchant: activeAccount,
-        message: `Credited ₦${formatMoneyNgn(amt)} to ${activeAccount.merchantName || merchantKey} (Ref: ${txRef}).`
+        message: `Credited ₦${formatMoneyNgn(amt)} to ${activeAccount.merchantName || merchantKey} Gateway Ledger (Ref: ${txRef}). Retained until you deploy.`
     };
 }
 
@@ -632,7 +639,7 @@ app.post(
                 amount: body.amount,
                 reference: body.reference || body.txRef,
                 service: body.service || 'DIRECT_WALLET_FUNDING',
-                description: body.description || 'Gateway Ledger Top-Up'
+                description: body.description || 'Gateway Ledger Top-Up - Retained Until Deployed'
             });
 
             if (!result.ok) {
@@ -648,6 +655,7 @@ app.post(
                 reference: result.reference,
                 balance: result.balance,
                 newBalance: result.balance,
+                fundCustody: 'MERCHANT_RETAINED',
                 merchant: result.merchant,
                 message: result.message
             });
@@ -662,17 +670,31 @@ app.post(['/api/v1/webhooks/squad', '/api/webhooks/squad'], (req, res) => {
     try {
         const body = req.body || {};
         const data = body.data || body;
-        const rawAmountKobo = data.amount ?? body.amount;
-        const parsedAmt = parseMoneyNumber(rawAmountKobo);
+
+        const rawAmt =
+            data.amount ??
+            data.transaction_amount ??
+            data.settled_amount ??
+            body.amount ??
+            body.transaction_amount;
+
+        const parsedAmt = parseMoneyNumber(rawAmt);
+        const eventName = String(body.Event || body.event || '').toLowerCase();
+        const looksLikeKobo =
+            body.isKobo === true ||
+            ((eventName.includes('charge') || eventName.includes('transfer') || eventName.includes('va')) &&
+                Number.isFinite(parsedAmt) &&
+                parsedAmt >= 10000 &&
+                !String(rawAmt).includes('.'));
+
         const amountNgn = Number.isFinite(parsedAmt)
-            ? (String(body.currency || data.currency || 'NGN').toUpperCase() === 'NGN' && body.isKobo === true
-                ? roundMoney(parsedAmt / 100)
-                : roundMoney(parsedAmt))
+            ? roundMoney(looksLikeKobo ? parsedAmt / 100 : parsedAmt)
             : NaN;
 
         const txRef = String(
             data.transaction_ref ||
             data.reference ||
+            data.gateway_ref ||
             body.transaction_ref ||
             body.reference ||
             `SQD-${Date.now()}`
@@ -681,6 +703,7 @@ app.post(['/api/v1/webhooks/squad', '/api/webhooks/squad'], (req, res) => {
         const virtualNuban = String(
             data.virtual_account_number ||
             data.account_number ||
+            data.destination_account ||
             body.virtualNuban ||
             body.nuban ||
             ''
@@ -688,12 +711,13 @@ app.post(['/api/v1/webhooks/squad', '/api/webhooks/squad'], (req, res) => {
 
         const customerIdentifier = String(
             data.customer_identifier ||
+            data.customer?.customer_identifier ||
             body.customerIdentifier ||
             ''
         ).trim();
 
         const email = data.email || data.customer?.email || body.email || '';
-        const phone = data.mobile_num || data.phone || body.phone || body.merchantPhone || '';
+        const phone = data.mobile_num || data.phone || data.customer?.phone || body.phone || body.merchantPhone || '';
 
         const result = creditMerchantWallet({
             phone,
@@ -703,7 +727,7 @@ app.post(['/api/v1/webhooks/squad', '/api/webhooks/squad'], (req, res) => {
             amount: amountNgn,
             reference: txRef,
             service: 'SQUAD_VA_SETTLEMENT',
-            description: `Virtual Account Credit (${virtualNuban || customerIdentifier || 'Squad'})`
+            description: `VA Inflow (${virtualNuban || customerIdentifier || 'Squad'}) - Retained in Ledger`
         });
 
         if (!result.ok) {
@@ -717,6 +741,7 @@ app.post(['/api/v1/webhooks/squad', '/api/webhooks/squad'], (req, res) => {
             status: 'success',
             reference: result.reference,
             balance: result.balance,
+            fundCustody: 'MERCHANT_RETAINED',
             message: result.message
         });
     } catch (err) {
@@ -742,6 +767,10 @@ async function generateMerchantVirtualAccount(merchantData) {
     const firstName = nameParts[0] || 'Merchant';
     const lastName = nameParts.slice(1).join(' ') || firstName;
     const formattedDob = normalizeSquadDob(merchantData.dob || process.env.MERCHANT_DOB || '01/01/1990');
+    const beneficiaryAcct = String(
+        merchantData.beneficiaryAccount ||
+        MERCHANT_VA_BENEFICIARY_ACCOUNT
+    ).replace(/\D/g, '') || CORPORATE_BENEFICIARY_ACCOUNT;
 
     const payload = {
         customer_identifier: customerIdentifier,
@@ -754,7 +783,7 @@ async function generateMerchantVirtualAccount(merchantData) {
         dob: formattedDob,
         gender: merchantData.gender ? String(merchantData.gender) : '1',
         address: merchantData.address || 'Lagos, Nigeria',
-        beneficiary_account: CORPORATE_BENEFICIARY_ACCOUNT
+        beneficiary_account: beneficiaryAcct
     };
 
     try {
@@ -774,7 +803,7 @@ async function generateMerchantVirtualAccount(merchantData) {
                 bank: vaData.bank_name || MASTER_SQUAD_BANK,
                 accountName: vaData.account_name || `${SQUAD_VA_PREFIX}/${merchantData.merchantName}`,
                 customerIdentifier,
-                beneficiaryAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+                beneficiaryAccount: beneficiaryAcct,
                 vaStatus: 'ACTIVE'
             };
         }
@@ -788,7 +817,7 @@ async function generateMerchantVirtualAccount(merchantData) {
             bank: MASTER_SQUAD_BANK,
             accountName: `${merchantData.merchantName || 'Merchant'} (${customerIdentifier})`,
             customerIdentifier,
-            beneficiaryAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+            beneficiaryAccount: beneficiaryAcct,
             vaStatus: 'PROVISIONED_LOCAL',
             squadNote: error.response?.data?.message || error.message
         };
@@ -1709,7 +1738,7 @@ app.all(
                     amount: creditAmt,
                     reference: orderRef,
                     service: order.serviceType || 'DYNAMIC_NUBAN_CHECKOUT',
-                    description: `Settled Checkout Order ${orderRef}`
+                    description: `Settled Checkout Order ${orderRef} - Retained in Ledger`
                 });
 
                 order.status = fundRes.ok ? 'PAID' : 'SETTLEMENT_PENDING';
