@@ -155,6 +155,38 @@ const BETTING_BOOKMAKERS = [
     { id: 'livescorebet', name: 'LiveScoreBet' }
 ];
 
+const CABLE_PACKAGES = {
+    dstv: [
+        { code: 'dstv-padi', name: 'DStv Padi', amount: 3600 },
+        { code: 'dstv-yanga', name: 'DStv Yanga', amount: 5100 },
+        { code: 'dstv-confam', name: 'DStv Confam', amount: 9300 },
+        { code: 'dstv-compact', name: 'DStv Compact', amount: 15700 },
+        { code: 'dstv-compact-plus', name: 'DStv Compact Plus', amount: 25000 },
+        { code: 'dstv-premium', name: 'DStv Premium', amount: 37000 }
+    ],
+    gotv: [
+        { code: 'gotv-smallie', name: 'GOtv Smallie', amount: 1575 },
+        { code: 'gotv-jinja', name: 'GOtv Jinja', amount: 3300 },
+        { code: 'gotv-jolli', name: 'GOtv Jolli', amount: 4850 },
+        { code: 'gotv-max', name: 'GOtv Max', amount: 7200 },
+        { code: 'gotv-supa', name: 'GOtv Supa', amount: 9600 }
+    ],
+    startimes: [
+        { code: 'startimes-nova', name: 'Nova (1 Week)', amount: 1500 },
+        { code: 'startimes-basic', name: 'Basic (1 Month)', amount: 3700 },
+        { code: 'startimes-smart', name: 'Smart (1 Month)', amount: 4700 },
+        { code: 'startimes-classic', name: 'Classic (1 Month)', amount: 7400 },
+        { code: 'startimes-super', name: 'Super (1 Month)', amount: 9000 }
+    ]
+};
+
+const EPIN_PRICES = {
+    WAEC: 4500,
+    NECO: 1200,
+    JAMB: 6200,
+    NABTEB: 2500
+};
+
 // =========================================================================
 // PERSISTENT STORAGE & JSON LEDGER HANDLERS
 // =========================================================================
@@ -1528,8 +1560,42 @@ app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (r
 });
 
 // =========================================================================
-// BETTING TOPUP, BILLS PURCHASE & DYNAMIC CHECKOUT API HANDLERS
+// BETTING TOPUP, BILLS PURCHASE, CABLE PACKAGES, EPIN, NEWSLETTER & CHECKOUT
 // =========================================================================
+
+app.get(['/api/v1/bills/cable-packages', '/api/bills/cable-packages'], (req, res) => {
+    const provider = String(req.query.provider || req.query.service || 'dstv').trim().toLowerCase();
+    return res.status(200).json({
+        status: 'success',
+        provider,
+        packages: CABLE_PACKAGES[provider] || CABLE_PACKAGES.dstv
+    });
+});
+
+app.get(['/api/v1/epin/price', '/api/epin/price'], (req, res) => {
+    const exam = String(req.query.exam || req.query.type || req.query.service || 'WAEC').trim().toUpperCase();
+    const unitPrice = EPIN_PRICES[exam] || 4500;
+    return res.status(200).json({
+        status: 'success',
+        exam,
+        unitPrice,
+        price: unitPrice
+    });
+});
+
+app.get(['/api/v1/newsletter/feed', '/api/newsletter/feed'], (req, res) => {
+    return res.status(200).json({
+        status: 'success',
+        items: [
+            {
+                id: 'BLSG-NEWS-001',
+                title: '@BL SOVEREIGN GATEWAY — Virtual NUBAN & Ledger Settlement Active',
+                summary: 'Real-time merchant ledger tracking, SAIL Credit working capital, and AJO Express cycles.',
+                publishedAt: new Date().toISOString()
+            }
+        ]
+    });
+});
 
 async function processBettingWalletFunding({ merchantPhone, bookmakerCode, customerId, amount, reference }) {
     const cleanBookmaker = normalizeBettingCompanyCode(bookmakerCode || 'sportybet');
@@ -1993,16 +2059,17 @@ async function handleMerchantSignup(req, res) {
             body.customerIdentifier || body.customer_identifier || cleanPhone,
             cleanPhone
         );
+        const explicitVirtualNuban = String(body.virtualNuban || body.nuban || body.accountNumber || '').trim();
 
         let vaInfo = {
-            nuban: existing.virtualNuban || buildDedicatedFallbackNuban(cleanPhone, customerIdentifier),
-            bank: existing.virtualBank || MASTER_SQUAD_BANK,
+            nuban: explicitVirtualNuban || existing.virtualNuban || buildDedicatedFallbackNuban(cleanPhone, customerIdentifier),
+            bank: String(body.virtualBank || existing.virtualBank || MASTER_SQUAD_BANK).trim(),
             accountName: existing.virtualAccountName || `${merchantName} (${customerIdentifier})`,
             customerIdentifier,
             vaStatus: existing.vaStatus || 'PROVISIONED_LOCAL'
         };
 
-        if (!existing.virtualNuban) {
+        if (!explicitVirtualNuban && !existing.virtualNuban) {
             const generated = await generateMerchantVirtualAccount({
                 merchantName,
                 phone: cleanPhone,
