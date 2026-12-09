@@ -67,6 +67,8 @@ const MERCHANT_VA_BENEFICIARY_ACCOUNT = (
     CORPORATE_BENEFICIARY_ACCOUNT
 ).replace(/\D/g, '') || CORPORATE_BENEFICIARY_ACCOUNT;
 const CORPORATE_BENEFICIARY_BANK = (process.env.CORPORATE_BENEFICIARY_BANK || 'Guaranty Trust Bank (GTBank)').trim();
+const CORPORATE_MERCHANT_PHONE = (process.env.CORPORATE_MERCHANT_PHONE || '08022552528').trim();
+const CORPORATE_VIRTUAL_NUBAN = (process.env.CORPORATE_VIRTUAL_NUBAN || '5007913282').trim();
 
 const MASTER_SQUAD_NUBAN = (process.env.MASTER_SQUAD_NUBAN || '5000759098').trim();
 const MASTER_SQUAD_BANK = (process.env.MASTER_SQUAD_BANK || 'GTCO (Guaranty Trust Bank)').trim();
@@ -2270,7 +2272,7 @@ app.get(['/register', '/register.html'], (req, res) => {
 app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'], handleMerchantSignup);
 
 // =========================================================================
-// SAIL CREDIT FACILITY APPLICATION & REVIEW ENDPOINTS (EXACT REQUESTED AMOUNT)
+// SAIL CREDIT FACILITY APPLICATION, CORPORATE FEE SETTLEMENT & REVIEW
 // =========================================================================
 
 function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
@@ -2306,14 +2308,75 @@ function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
     };
 }
 
+function settleUpfrontFeeToCorporateWallet({
+    merchantKey,
+    merchantAccount,
+    accountsMap,
+    creditId,
+    terms
+}) {
+    const feeAmount = roundMoney(terms.totalUpfrontFee || 0);
+    if (feeAmount <= 0) {
+        return { ok: true, feeAmount: 0 };
+    }
+
+    const currentMerchantBal = roundMoney(merchantAccount.balance || 0);
+    if (currentMerchantBal < feeAmount) {
+        return {
+            ok: false,
+            message: `Fund merchant wallet with at least ₦${formatMoneyNgn(feeAmount)} before paying the total upfront fee (current balance: ₦${formatMoneyNgn(currentMerchantBal)}).`
+        };
+    }
+
+    const nextMerchantBal = roundMoney(currentMerchantBal - feeAmount);
+    merchantAccount.balance = nextMerchantBal;
+    appendMerchantTransaction(merchantAccount, {
+        type: 'DEBIT',
+        service: 'SAIL_UPFRONT_FEE_PAYMENT',
+        target: CORPORATE_BENEFICIARY_ACCOUNT,
+        description: `Upfront Interest (₦${formatMoneyNgn(terms.upfrontInterest)}) + Insurance (₦${formatMoneyNgn(terms.upfrontInsurance)}) for ${creditId}`,
+        amount: feeAmount,
+        principalAmount: feeAmount,
+        gatewayCharge: 0,
+        newBalance: nextMerchantBal,
+        reference: `${creditId}-FEE`,
+        status: 'SUCCESS'
+    });
+
+    accountsMap[merchantKey] = merchantAccount;
+    saveAccounts(accountsMap);
+
+    const corpCredit = creditMerchantWallet({
+        phone: CORPORATE_MERCHANT_PHONE,
+        virtualNuban: CORPORATE_VIRTUAL_NUBAN,
+        amount: feeAmount,
+        reference: `${creditId}-CORP-FEE`,
+        service: 'SAIL_CORPORATE_UPFRONT_FEE',
+        description: `Corporate Upfront Fee Settlement from ${merchantAccount.merchantName || merchantKey} (${creditId})`
+    });
+
+    return {
+        ok: corpCredit.ok,
+        message: corpCredit.message,
+        feeAmount,
+        merchantBalance: nextMerchantBal,
+        corporateBalance: corpCredit.balance
+    };
+}
+
 async function handleSailCreditApply(req, res) {
     try {
         const body = req.body || {};
         const rawRequested =
             body.requestedAmount ??
+            body.requested_amount ??
             body.amount ??
             body.facilityAmount ??
-            body.loanAmount;
+            body.facility_amount ??
+            body.loanAmount ??
+            body.loan_amount ??
+            body.principal ??
+            body.capital;
 
         const terms = evaluateSailCreditTerms(
             rawRequested,
@@ -2341,8 +2404,31 @@ async function handleSailCreditApply(req, res) {
         const nowIso = new Date().toISOString();
         const creditId = `SAIL-${Date.now()}`;
         const explicitApproval = Boolean(body.approve === true || body.approved === true || body.disburse === true);
-        const initialStatus = explicitApproval ? 'APPROVED_DISBURSED' : 'PENDING_REVIEW';
+        const payUpfrontFeeNow = Boolean(
+            body.payUpfrontFee === true ||
+            body.pay_upfront_fee === true ||
+            body.settleUpfrontFee === true ||
+            explicitApproval
+        );
 
+        let upfrontSettlement = null;
+        if (payUpfrontFeeNow) {
+            upfrontSettlement = settleUpfrontFeeToCorporateWallet({
+                merchantKey,
+                merchantAccount: activeAccount,
+                accountsMap: found.map,
+                creditId,
+                terms
+            });
+            if (!upfrontSettlement.ok) {
+                return res.status(400).json({
+                    status: 'error',
+                    message: upfrontSettlement.message
+                });
+            }
+        }
+
+        const initialStatus = explicitApproval ? 'APPROVED_DISBURSED' : 'PENDING_REVIEW';
         const facilityRecord = {
             creditId,
             merchantPhone: activeAccount.phone || merchantKey,
@@ -2351,6 +2437,8 @@ async function handleSailCreditApply(req, res) {
             status: initialStatus,
             evaluationMode: 'MANUAL_APPROVAL_REQUIRED',
             evaluatedTransactionsCount: txCount,
+            upfrontFeePaid: Boolean(upfrontSettlement && upfrontSettlement.ok),
+            corporateBeneficiaryAccount: CORPORATE_BENEFICIARY_ACCOUNT,
             ...terms,
             disbursedAmount: explicitApproval ? terms.netDisbursedToLedger : 0,
             createdAt: nowIso,
@@ -2365,9 +2453,11 @@ async function handleSailCreditApply(req, res) {
         saveCreditFacilities(facilitiesMap);
 
         if (explicitApproval) {
-            const nextBalance = roundMoney(Number(activeAccount.balance || 0) + terms.netDisbursedToLedger);
-            activeAccount.balance = nextBalance;
-            appendMerchantTransaction(activeAccount, {
+            const refreshedMap = loadAccounts();
+            const refreshedAccount = refreshedMap[merchantKey] || activeAccount;
+            const nextBalance = roundMoney(Number(refreshedAccount.balance || 0) + terms.netDisbursedToLedger);
+            refreshedAccount.balance = nextBalance;
+            appendMerchantTransaction(refreshedAccount, {
                 type: 'CREDIT',
                 service: 'SAIL_WORKING_CAPITAL_DISBURSEMENT',
                 target: creditId,
@@ -2382,7 +2472,7 @@ async function handleSailCreditApply(req, res) {
             recordAuditTransaction(creditId, {
                 type: 'SAIL_CREDIT_LINE',
                 service: 'SAIL_CREDIT',
-                merchantPhone: activeAccount.phone || merchantKey,
+                merchantPhone: refreshedAccount.phone || merchantKey,
                 creditId,
                 requestedAmount: terms.requestedAmount,
                 amount: terms.requestedAmount,
@@ -2393,18 +2483,31 @@ async function handleSailCreditApply(req, res) {
                 status: 'APPROVED_DISBURSED'
             });
 
-            found.map[merchantKey] = activeAccount;
-            saveAccounts(found.map);
+            refreshedMap[merchantKey] = refreshedAccount;
+            saveAccounts(refreshedMap);
+
+            return res.status(201).json({
+                status: 'success',
+                message: `SAIL Credit Line (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} approved and disbursed.`,
+                requestedAmount: terms.requestedAmount,
+                upfrontSettlement,
+                facility: facilityRecord,
+                balance: nextBalance
+            });
         }
+
+        const latestMap = loadAccounts();
+        const latestBal = roundMoney((latestMap[merchantKey] || activeAccount).balance || 0);
 
         return res.status(201).json({
             status: 'success',
-            message: explicitApproval
-                ? `SAIL Credit Line (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} approved and disbursed.`
+            message: upfrontSettlement && upfrontSettlement.ok
+                ? `SAIL Credit Line (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} logged as PENDING_REVIEW and ₦${formatMoneyNgn(terms.totalUpfrontFee)} upfront fee settled to corporate account.`
                 : `SAIL Credit Line request (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} logged as PENDING_REVIEW.`,
             requestedAmount: terms.requestedAmount,
+            upfrontSettlement,
             facility: facilityRecord,
-            balance: roundMoney(activeAccount.balance || 0)
+            balance: latestBal
         });
     } catch (err) {
         console.error('❌ SAIL Credit Apply Error:', err.message);
