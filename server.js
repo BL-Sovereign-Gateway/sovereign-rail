@@ -1673,6 +1673,62 @@ app.post(['/api/v1/checkout/dynamic-account', '/api/checkout/dynamic-account'], 
     }
 });
 
+app.all(
+    [
+        '/api/v1/checkout/status/:orderRef',
+        '/api/v1/checkout/confirm',
+        '/api/checkout/status/:orderRef',
+        '/api/checkout/confirm'
+    ],
+    (req, res) => {
+        try {
+            const body = req.body || {};
+            const orderRef = String(
+                req.params?.orderRef || body.orderRef || req.query?.orderRef || ''
+            ).trim();
+            if (!orderRef) {
+                return res.status(400).json({ status: 'error', message: 'orderRef is required.' });
+            }
+
+            const pendingOrders = loadPendingOrders();
+            const order = pendingOrders[orderRef];
+            if (!order) {
+                return res.status(404).json({ status: 'error', message: 'Order reference not found.' });
+            }
+
+            const shouldSettle =
+                req.method === 'POST' ||
+                String(req.query?.confirm || '').toLowerCase() === 'true' ||
+                Boolean(body.settled || body.paid || body.confirm);
+
+            if (shouldSettle && order.status !== 'PAID') {
+                const creditAmt = roundMoney(order.principalAmount || order.amount || 0);
+                const fundRes = creditMerchantWallet({
+                    phone: order.merchantPhone || body.phone,
+                    virtualNuban: order.virtualNuban || order.nuban,
+                    amount: creditAmt,
+                    reference: orderRef,
+                    service: order.serviceType || 'DYNAMIC_NUBAN_CHECKOUT',
+                    description: `Settled Checkout Order ${orderRef}`
+                });
+
+                order.status = fundRes.ok ? 'PAID' : 'SETTLEMENT_PENDING';
+                order.settledAt = new Date().toISOString();
+                pendingOrders[orderRef] = order;
+                savePendingOrders(pendingOrders);
+            }
+
+            return res.status(200).json({
+                status: 'success',
+                order
+            });
+        } catch (err) {
+            console.error('❌ Checkout Status/Confirm Error:', err.message);
+            return res.status(500).json({ status: 'error', message: 'Unable to process checkout order status.' });
+        }
+    }
+);
+
 app.post(['/api/v1/betting/topup', '/api/betting/topup'], async (req, res) => {
     try {
         const body = req.body || {};
@@ -2184,13 +2240,19 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
         }
 
         const creditId = String(body.creditId || body.id || '').trim();
-        const cleanPhone = normalizePhoneNumber(body.merchantPhone || body.phone || '');
+        const foundMerchant = findMerchantAccountByIdentifier({
+            phone: body.merchantPhone || body.phone,
+            email: body.email,
+            customerIdentifier: body.customerIdentifier,
+            virtualNuban: body.virtualNuban
+        });
+        const cleanPhone = foundMerchant.key || normalizePhoneNumber(body.merchantPhone || body.phone || '');
         const facilitiesMap = loadCreditFacilities();
 
         let targetPhone = cleanPhone;
         let targetList = targetPhone && Array.isArray(facilitiesMap[targetPhone]) ? facilitiesMap[targetPhone] : null;
 
-        if (!targetList) {
+        if (!targetList && creditId) {
             for (const key of Object.keys(facilitiesMap)) {
                 const arr = Array.isArray(facilitiesMap[key]) ? facilitiesMap[key] : [];
                 if (arr.some((f) => String(f.creditId) === creditId)) {
@@ -2646,6 +2708,15 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         console.error('❌ Debug Ledger Error:', err.message);
         return res.status(500).json({ status: 'error', message: 'Unable to read ledger debug data.' });
     }
+});
+
+app.get('/health', (req, res) => {
+    return res.status(200).json({
+        status: 'ok',
+        service: '@BL SOVEREIGN GATEWAY',
+        dataDir: DATA_DIR,
+        timestamp: new Date().toISOString()
+    });
 });
 
 // =========================================================================
