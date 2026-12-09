@@ -356,7 +356,6 @@ function normalizeSquadCustomerIdentifier(rawId, fallbackPhone = '') {
 function buildDedicatedFallbackNuban(cleanPhone, customerIdentifier) {
     const digits = String(cleanPhone || '').replace(/\D/g, '');
     if (digits.length >= 10) {
-        // Derive a deterministic 10-digit merchant-scoped reference distinct from corporate NUBAN
         const suffix = digits.slice(-8);
         const candidate = `90${suffix}`;
         if (candidate !== MASTER_SQUAD_NUBAN) return candidate;
@@ -421,11 +420,14 @@ function extractIdentifier(req) {
         req.query?.identifier ||
         req.query?.phone ||
         req.query?.email ||
+        req.query?.virtualNuban ||
         body.merchantPhone ||
         body.phone ||
         body.identifier ||
         body.customerIdentifier ||
         body.email ||
+        body.virtualNuban ||
+        body.nuban ||
         ''
     );
 }
@@ -518,6 +520,210 @@ function calculateTotalPayableAmount(principalAmount, channel = 'va') {
     const squadVat = squadBase * VAT_RATE;
     return Math.ceil(amount + gatewayCharge + squadBase + squadVat);
 }
+
+// =========================================================================
+// WALLET FUNDING & WEBHOOK RECONCILIATION
+// =========================================================================
+
+function creditMerchantWallet({
+    phone,
+    email,
+    customerIdentifier,
+    virtualNuban,
+    amount,
+    reference,
+    service = 'WALLET_FUNDING',
+    description = 'Gateway Ledger Wallet Credit'
+}) {
+    const amt = roundMoney(parseMoneyNumber(amount));
+    if (!Number.isFinite(amt) || amt <= 0) {
+        return { ok: false, statusCode: 400, message: 'Funding amount must be greater than ₦0.00.' };
+    }
+
+    const found = findMerchantAccountByIdentifier({
+        phone,
+        email,
+        customerIdentifier,
+        virtualNuban
+    });
+
+    if (!found.account || !found.key) {
+        return {
+            ok: false,
+            statusCode: 404,
+            message: 'Merchant account not found for wallet credit.'
+        };
+    }
+
+    const txRef = String(reference || `BLSG-FND-${Date.now()}`).trim();
+    const processedTxns = loadProcessedTxns();
+    if (processedTxns[txRef] && processedTxns[txRef].credited === true) {
+        return {
+            ok: true,
+            statusCode: 200,
+            duplicate: true,
+            reference: txRef,
+            balance: roundMoney(found.account.balance || 0),
+            merchant: found.account,
+            message: `Transaction ${txRef} already settled.`
+        };
+    }
+
+    const merchantKey = found.key;
+    const activeAccount = found.map[merchantKey] || found.account;
+    const nextBalance = roundMoney(Number(activeAccount.balance || 0) + amt);
+
+    activeAccount.balance = nextBalance;
+    activeAccount.updatedAt = new Date().toISOString();
+
+    appendMerchantTransaction(activeAccount, {
+        type: 'CREDIT',
+        service,
+        target: activeAccount.virtualNuban || merchantKey,
+        description,
+        amount: amt,
+        principalAmount: amt,
+        gatewayCharge: 0,
+        newBalance: nextBalance,
+        reference: txRef,
+        status: 'SUCCESS'
+    });
+
+    recordAuditTransaction(txRef, {
+        type: 'WALLET_CREDIT',
+        service,
+        merchantPhone: activeAccount.phone || merchantKey,
+        virtualNuban: activeAccount.virtualNuban || '',
+        amount: amt,
+        principalAmount: amt,
+        credited: true,
+        status: 'SUCCESS'
+    });
+
+    found.map[merchantKey] = activeAccount;
+    saveAccounts(found.map);
+
+    return {
+        ok: true,
+        statusCode: 200,
+        duplicate: false,
+        reference: txRef,
+        balance: nextBalance,
+        merchant: activeAccount,
+        message: `Credited ₦${formatMoneyNgn(amt)} to ${activeAccount.merchantName || merchantKey} (Ref: ${txRef}).`
+    };
+}
+
+app.post(
+    [
+        '/api/v1/wallet/fund',
+        '/api/v1/merchant/fund',
+        '/api/wallet/fund',
+        '/api/merchant/fund'
+    ],
+    (req, res) => {
+        try {
+            const body = req.body || {};
+            const result = creditMerchantWallet({
+                phone: body.merchantPhone || body.phone || extractIdentifier(req),
+                email: body.email,
+                customerIdentifier: body.customerIdentifier || body.customer_identifier,
+                virtualNuban: body.virtualNuban || body.nuban || body.accountNumber,
+                amount: body.amount,
+                reference: body.reference || body.txRef,
+                service: body.service || 'DIRECT_WALLET_FUNDING',
+                description: body.description || 'Gateway Ledger Top-Up'
+            });
+
+            if (!result.ok) {
+                return res.status(result.statusCode || 400).json({
+                    status: 'error',
+                    message: result.message
+                });
+            }
+
+            return res.status(200).json({
+                status: 'success',
+                duplicate: result.duplicate,
+                reference: result.reference,
+                balance: result.balance,
+                newBalance: result.balance,
+                merchant: result.merchant,
+                message: result.message
+            });
+        } catch (err) {
+            console.error('❌ Wallet Fund Error:', err.message);
+            return res.status(500).json({ status: 'error', message: 'Unable to credit merchant wallet.' });
+        }
+    }
+);
+
+app.post(['/api/v1/webhooks/squad', '/api/webhooks/squad'], (req, res) => {
+    try {
+        const body = req.body || {};
+        const data = body.data || body;
+        const rawAmountKobo = data.amount ?? body.amount;
+        const parsedAmt = parseMoneyNumber(rawAmountKobo);
+        const amountNgn = Number.isFinite(parsedAmt)
+            ? (String(body.currency || data.currency || 'NGN').toUpperCase() === 'NGN' && body.isKobo === true
+                ? roundMoney(parsedAmt / 100)
+                : roundMoney(parsedAmt))
+            : NaN;
+
+        const txRef = String(
+            data.transaction_ref ||
+            data.reference ||
+            body.transaction_ref ||
+            body.reference ||
+            `SQD-${Date.now()}`
+        ).trim();
+
+        const virtualNuban = String(
+            data.virtual_account_number ||
+            data.account_number ||
+            body.virtualNuban ||
+            body.nuban ||
+            ''
+        ).trim();
+
+        const customerIdentifier = String(
+            data.customer_identifier ||
+            body.customerIdentifier ||
+            ''
+        ).trim();
+
+        const email = data.email || data.customer?.email || body.email || '';
+        const phone = data.mobile_num || data.phone || body.phone || body.merchantPhone || '';
+
+        const result = creditMerchantWallet({
+            phone,
+            email,
+            customerIdentifier,
+            virtualNuban,
+            amount: amountNgn,
+            reference: txRef,
+            service: 'SQUAD_VA_SETTLEMENT',
+            description: `Virtual Account Credit (${virtualNuban || customerIdentifier || 'Squad'})`
+        });
+
+        if (!result.ok) {
+            return res.status(result.statusCode || 400).json({
+                status: 'error',
+                message: result.message
+            });
+        }
+
+        return res.status(200).json({
+            status: 'success',
+            reference: result.reference,
+            balance: result.balance,
+            message: result.message
+        });
+    } catch (err) {
+        console.error('❌ Squad Webhook Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Webhook processing failed.' });
+    }
+});
 
 // =========================================================================
 // SQUAD VIRTUAL ACCOUNT GENERATOR & DYNAMIC CHECKOUT VA
@@ -1305,7 +1511,7 @@ async function processBettingWalletFunding({ merchantPhone, bookmakerCode, custo
         return { ok: false, statusCode: 404, message: 'Merchant account not found. Please sign in first.' };
     }
 
-    const merchantKey = found.account.phone || found.key;
+    const merchantKey = found.key;
     const activeAccount = found.map[merchantKey] || found.account;
     const currentBal = roundMoney(activeAccount.balance || 0);
     const gatewayCharge = calculatePrescribedVaCharge(amt);
@@ -1341,7 +1547,7 @@ async function processBettingWalletFunding({ merchantPhone, bookmakerCode, custo
         service: 'BETTING_TOPUP',
         bookmaker: cleanBookmaker,
         customerId: cleanCustomerId,
-        merchantPhone: merchantKey,
+        merchantPhone: activeAccount.phone || merchantKey,
         amount: amt,
         principalAmount: amt,
         gatewayCharge,
@@ -1432,6 +1638,7 @@ app.post(['/api/v1/checkout/dynamic-account', '/api/checkout/dynamic-account'], 
             orderRef,
             serviceType,
             targetInput: body.targetInput || body.customerId || '',
+            merchantPhone: normalizePhoneNumber(body.mobileNum || body.phone || ''),
             principalAmount: amt,
             gatewayCharge,
             expectedAmount,
@@ -1554,7 +1761,7 @@ app.post(['/api/v1/betting/topup', '/api/betting/topup'], async (req, res) => {
         }
 
         const walletResult = await processBettingWalletFunding({
-            merchantPhone: found.account.phone || found.key,
+            merchantPhone: found.key,
             bookmakerCode,
             customerId,
             amount
@@ -1596,7 +1803,8 @@ app.get(['/api/v1/merchant/profile', '/api/merchant/profile'], (req, res) => {
     const found = findMerchantAccountByIdentifier({
         phone: extractIdentifier(req),
         email: req.query?.email,
-        customerIdentifier: req.query?.customerIdentifier
+        customerIdentifier: req.query?.customerIdentifier,
+        virtualNuban: req.query?.virtualNuban
     });
     if (!found.account) {
         return res.status(404).json({
@@ -1634,7 +1842,8 @@ async function handleMerchantSignup(req, res) {
         const existingMatch = findMerchantAccountByIdentifier({
             phone: cleanPhone,
             email,
-            customerIdentifier: body.customerIdentifier || body.customer_identifier
+            customerIdentifier: body.customerIdentifier || body.customer_identifier,
+            virtualNuban: body.virtualNuban || body.nuban
         });
         const recordKey = existingMatch.key || cleanPhone;
         const isExistingMerchant = Boolean(existingMatch.account);
@@ -1728,7 +1937,8 @@ app.post(['/api/v1/merchant/reset-zero', '/api/merchant/reset-zero'], (req, res)
         const found = findMerchantAccountByIdentifier({
             phone: extractIdentifier(req),
             email: req.body?.email,
-            customerIdentifier: req.body?.customerIdentifier
+            customerIdentifier: req.body?.customerIdentifier,
+            virtualNuban: req.body?.virtualNuban
         });
         if (!found.account || !found.key) {
             return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
@@ -1780,7 +1990,7 @@ app.get(['/register', '/register.html'], (req, res) => {
 app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'], handleMerchantSignup);
 
 // =========================================================================
-// SAIL CREDIT FACILITY APPLICATION & REVIEW ENDPOINTS
+// SAIL CREDIT FACILITY APPLICATION & REVIEW ENDPOINTS (EXACT REQUESTED AMOUNT)
 // =========================================================================
 
 function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
@@ -1804,6 +2014,7 @@ function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
 
     return {
         valid: true,
+        requestedAmount: amount,
         facilityAmount: amount,
         upfrontInterest,
         upfrontInsurance,
@@ -1818,8 +2029,14 @@ function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
 async function handleSailCreditApply(req, res) {
     try {
         const body = req.body || {};
+        const rawRequested =
+            body.requestedAmount ??
+            body.amount ??
+            body.facilityAmount ??
+            body.loanAmount;
+
         const terms = evaluateSailCreditTerms(
-            body.amount ?? body.facilityAmount ?? body.loanAmount ?? 50000,
+            rawRequested,
             body.tenorDays ?? body.tenor ?? 20
         );
 
@@ -1830,7 +2047,8 @@ async function handleSailCreditApply(req, res) {
         const found = findMerchantAccountByIdentifier({
             phone: extractIdentifier(req),
             email: body.email,
-            customerIdentifier: body.customerIdentifier
+            customerIdentifier: body.customerIdentifier,
+            virtualNuban: body.virtualNuban
         });
         if (!found.account || !found.key) {
             return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
@@ -1847,7 +2065,7 @@ async function handleSailCreditApply(req, res) {
 
         const facilityRecord = {
             creditId,
-            merchantPhone: merchantKey,
+            merchantPhone: activeAccount.phone || merchantKey,
             merchantName: activeAccount.merchantName || body.merchantName || '',
             purpose: String(body.purpose || body.corridor || `SAIL Credit Line (${terms.tenorWorkingDays}d)`).trim(),
             status: initialStatus,
@@ -1874,7 +2092,7 @@ async function handleSailCreditApply(req, res) {
                 service: 'SAIL_WORKING_CAPITAL_DISBURSEMENT',
                 target: creditId,
                 amount: terms.netDisbursedToLedger,
-                principalAmount: terms.facilityAmount,
+                principalAmount: terms.requestedAmount,
                 gatewayCharge: terms.totalUpfrontFee,
                 newBalance: nextBalance,
                 reference: creditId,
@@ -1884,10 +2102,11 @@ async function handleSailCreditApply(req, res) {
             recordAuditTransaction(creditId, {
                 type: 'SAIL_CREDIT_LINE',
                 service: 'SAIL_CREDIT',
-                merchantPhone: merchantKey,
+                merchantPhone: activeAccount.phone || merchantKey,
                 creditId,
-                amount: terms.facilityAmount,
-                principalAmount: terms.facilityAmount,
+                requestedAmount: terms.requestedAmount,
+                amount: terms.requestedAmount,
+                principalAmount: terms.requestedAmount,
                 upfrontFee: terms.totalUpfrontFee,
                 netDisbursedToLedger: terms.netDisbursedToLedger,
                 dailyRepaymentTarget: terms.dailyRepaymentTarget,
@@ -1901,8 +2120,9 @@ async function handleSailCreditApply(req, res) {
         return res.status(201).json({
             status: 'success',
             message: explicitApproval
-                ? `SAIL Credit Line (${creditId}) approved and disbursed.`
-                : `SAIL Credit Line request (${creditId}) logged as PENDING_REVIEW. Awaiting explicit approval before disbursement.`,
+                ? `SAIL Credit Line (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} approved and disbursed.`
+                : `SAIL Credit Line request (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} logged as PENDING_REVIEW.`,
+            requestedAmount: terms.requestedAmount,
             facility: facilityRecord,
             balance: roundMoney(activeAccount.balance || 0)
         });
@@ -1933,7 +2153,13 @@ app.get(['/api/v1/credit/applications', '/api/v1/credit/requests', '/api/credit/
             const items = Array.isArray(rawList) ? rawList : (rawList && typeof rawList === 'object' ? [rawList] : []);
             items.forEach((item) => {
                 if (item && typeof item === 'object') {
-                    rows.push({ ...item, merchantPhone: item.merchantPhone || phoneKey });
+                    const exactAmt = roundMoney(item.requestedAmount ?? item.facilityAmount ?? item.amount ?? 0);
+                    rows.push({
+                        ...item,
+                        requestedAmount: exactAmt,
+                        facilityAmount: exactAmt,
+                        merchantPhone: item.merchantPhone || phoneKey
+                    });
                 }
             });
         });
@@ -1990,6 +2216,10 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
             });
         }
 
+        const exactRequested = roundMoney(facility.requestedAmount ?? facility.facilityAmount ?? facility.amount ?? 0);
+        facility.requestedAmount = exactRequested;
+        facility.facilityAmount = exactRequested;
+
         const nowIso = new Date().toISOString();
         facility.status = decision;
         facility.reviewedAt = nowIso;
@@ -2001,7 +2231,7 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
 
         if (decision === 'APPROVED_DISBURSED' && found.account) {
             const payoutAmt = roundMoney(
-                facility.netDisbursedToLedger ?? facility.facilityAmount ?? facility.amount ?? 0
+                facility.netDisbursedToLedger ?? exactRequested
             );
             const nextBalance = roundMoney(Number(activeAccount.balance || 0) + payoutAmt);
 
@@ -2013,7 +2243,7 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
                 service: 'SAIL_WORKING_CAPITAL_DISBURSEMENT',
                 target: facility.creditId,
                 amount: payoutAmt,
-                principalAmount: roundMoney(facility.facilityAmount || payoutAmt),
+                principalAmount: exactRequested,
                 gatewayCharge: roundMoney(facility.totalUpfrontFee || 0),
                 newBalance: nextBalance,
                 reference: facility.creditId,
@@ -2023,10 +2253,11 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
             recordAuditTransaction(facility.creditId, {
                 type: 'SAIL_CREDIT_LINE',
                 service: 'SAIL_CREDIT',
-                merchantPhone: merchantKey,
+                merchantPhone: activeAccount.phone || merchantKey,
                 creditId: facility.creditId,
+                requestedAmount: exactRequested,
                 amount: payoutAmt,
-                principalAmount: roundMoney(facility.facilityAmount || payoutAmt),
+                principalAmount: exactRequested,
                 disbursedAmount: payoutAmt,
                 credited: true,
                 status: 'APPROVED_DISBURSED'
@@ -2039,9 +2270,10 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
             recordAuditTransaction(facility.creditId, {
                 type: 'SAIL_CREDIT_LINE',
                 service: 'SAIL_CREDIT',
-                merchantPhone: merchantKey,
+                merchantPhone: activeAccount.phone || merchantKey,
                 creditId: facility.creditId,
-                amount: roundMoney(facility.facilityAmount || facility.amount || 0),
+                requestedAmount: exactRequested,
+                amount: exactRequested,
                 status: decision
             });
         }
@@ -2050,7 +2282,7 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
 
         return res.status(200).json({
             status: 'success',
-            message: `Credit request ${facility.creditId} marked as ${decision === 'APPROVED_DISBURSED' ? 'APPROVED' : 'REJECTED'}.`,
+            message: `Credit request ${facility.creditId} for ₦${formatMoneyNgn(exactRequested)} marked as ${decision === 'APPROVED_DISBURSED' ? 'APPROVED' : 'REJECTED'}.`,
             facility,
             balance: roundMoney(activeAccount.balance || 0)
         });
@@ -2196,7 +2428,8 @@ app.get(['/api/v1/merchant/statement.pdf', '/api/merchant/statement.pdf'], (req,
         const found = findMerchantAccountByIdentifier({
             phone: extractIdentifier(req),
             email: req.query?.email,
-            customerIdentifier: req.query?.customerIdentifier
+            customerIdentifier: req.query?.customerIdentifier,
+            virtualNuban: req.query?.virtualNuban
         });
         if (!found.account || !found.key) {
             return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
@@ -2341,7 +2574,8 @@ app.get([
         const found = findMerchantAccountByIdentifier({
             phone: extractIdentifier(req),
             email: req.query?.email,
-            customerIdentifier: req.query?.customerIdentifier
+            customerIdentifier: req.query?.customerIdentifier,
+            virtualNuban: req.query?.virtualNuban
         });
         if (!found.account) {
             return res.status(404).json({
@@ -2372,16 +2606,26 @@ app.get([
     '/api/credit/status/:identifier'
 ], (req, res) => {
     try {
-        const cleanPhone = normalizePhoneNumber(extractIdentifier(req));
-        if (!cleanPhone) {
+        const found = findMerchantAccountByIdentifier({
+            phone: extractIdentifier(req),
+            email: req.query?.email,
+            customerIdentifier: req.query?.customerIdentifier,
+            virtualNuban: req.query?.virtualNuban
+        });
+        const key = found.key || normalizePhoneNumber(extractIdentifier(req));
+        if (!key) {
             return res.status(200).json({ status: 'success', creditStatus: 'NONE', latest: null });
         }
         const facilities = loadCreditFacilities();
-        const rawEntry = facilities[cleanPhone];
+        const rawEntry = facilities[key];
         const list = Array.isArray(rawEntry)
             ? rawEntry
             : (rawEntry && typeof rawEntry === 'object' ? [rawEntry] : []);
-        const latest = list[0] || null;
+        const latest = list[0] ? {
+            ...list[0],
+            requestedAmount: roundMoney(list[0].requestedAmount ?? list[0].facilityAmount ?? list[0].amount ?? 0),
+            facilityAmount: roundMoney(list[0].requestedAmount ?? list[0].facilityAmount ?? list[0].amount ?? 0)
+        } : null;
         return res.status(200).json({
             status: 'success',
             creditStatus: latest ? latest.status : 'NONE',
