@@ -342,7 +342,7 @@
                 <button class="eye-btn" onclick="toggleBalance('ledger')" aria-label="Toggle Gateway Ledger Balance">👁️</button>
             </div>
             <div class="balance-amount" id="ledgerBalance">₦••••••••</div>
-            <div class="balance-sub" id="virtualNubanDisplay">GTBank Virtual Account: 5000759098</div>
+            <div class="balance-sub" id="virtualNubanDisplay">GTBank Virtual Account: 5007913282</div>
         </div>
 
         <!-- SAIL CREDIT LINE CARD -->
@@ -535,11 +535,17 @@ function formatClinicalCreditStatus(latest) {
     if (!latest || typeof latest !== 'object') {
         return { amount: 0, statusLabel: 'Status: Awaiting Volume', latest: null };
     }
-    const principal = Number(latest.outstandingPrincipal ?? latest.principalAmount ?? 0);
+    const principal = Number(
+        latest.outstandingPrincipal ??
+        latest.requestedAmount ??
+        latest.facilityAmount ??
+        latest.principalAmount ??
+        0
+    );
     const safePrincipal = Number.isFinite(principal) ? principal : 0;
     const rawStatus = String(latest.status || '').toUpperCase();
 
-    if (rawStatus === 'ACTIVE' || rawStatus === 'DISBURSED') {
+    if (rawStatus === 'ACTIVE' || rawStatus === 'DISBURSED' || rawStatus === 'APPROVED_DISBURSED') {
         return {
             amount: safePrincipal,
             statusLabel: `Status: Active Facility (${formatNaira(latest.dailyRepaymentTarget || 0)}/day)`,
@@ -599,7 +605,7 @@ async function syncGatewayLedgerBalance(options = {}) {
         localStorage.getItem('merchantPhone') || merchant.phone || merchant.customerIdentifier || ''
     );
     let resolvedBalance = null;
-    let resolvedNuban = merchant.virtualNuban || '5000759098';
+    let resolvedNuban = merchant.virtualNuban || '5007913282';
     let resolvedBank = merchant.virtualBank || 'GTBank / Squad';
     let serverMerchant = null;
 
@@ -684,7 +690,7 @@ async function initSession() {
         merchant = {
             phone: '08022552528',
             merchantName: 'Tope Ogegbo',
-            virtualNuban: '5000759098',
+            virtualNuban: '5007913282',
             balance: 0
         };
         saveMerchantSession(merchant);
@@ -699,7 +705,7 @@ async function initSession() {
     }
 
     document.getElementById('merchantGreeting').textContent = `Hi, ${merchant.merchantName || 'Tope Ogegbo'}`;
-    document.getElementById('virtualNubanDisplay').textContent = `GTBank Virtual Account: ${merchant.virtualNuban || '5000759098'}`;
+    document.getElementById('virtualNubanDisplay').textContent = `GTBank Virtual Account: ${merchant.virtualNuban || '5007913282'}`;
     refreshLedgerDisplay();
     refreshCreditDisplay();
 
@@ -783,9 +789,9 @@ async function openFundModal() {
     modalBody.innerHTML = `
         <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #10b981; text-align:left; font-size:0.82rem; color:#cbd5e1; margin-bottom:12px;">
             <p style="color:#10b981; font-weight:800; margin-bottom:6px;">💳 DEDICATED GTBANK VIRTUAL ACCOUNT:</p>
-            <p style="font-family:monospace; font-size:1.1rem; color:#38bdf8; font-weight:800; margin-bottom:6px;">${merchant.virtualNuban || '5000759098'}</p>
+            <p style="font-family:monospace; font-size:1.1rem; color:#38bdf8; font-weight:800; margin-bottom:6px;">${merchant.virtualNuban || '5007913282'}</p>
             <p style="font-size:0.75rem; color:#94a3b8; margin-bottom:6px;">Beneficiary: <b>${merchant.accountBeneficiary || 'ALL TIME BUSINESS LTD'}</b> (${merchant.virtualBank || 'GTBank / Squad'})</p>
-            <p>Transfer any NGN amount from any bank app or USSD code <b>(${ussd})</b>. Funds credit your ledger upon Squad webhook confirmation with automated Access Bank sweeps.</p>
+            <p>Transfer any NGN amount from any bank app or USSD code <b>(${ussd})</b>. Funds credit your ledger upon Squad webhook confirmation.</p>
         </div>
         <button id="refreshLedgerBalanceBtn" onclick="syncGatewayLedgerBalance({ reveal: true }).then((bal) => { alert('Balance refreshed: ' + formatNaira(bal)); })" class="modal-btn" style="background:#10b981; font-weight:700; width:100%; margin-top:0;">🔄 Refresh Ledger Balance</button>
     `;
@@ -874,259 +880,109 @@ function saveNewPin() {
 }
 
 // =========================================================================
-// 🏺 AJO EXPRESS THRIFT DESK (ONE-FIT-FOR-ALL DASHBOARD UI & ACTIONS)
+// 🏺 AJO EXPRESS, STOCKS & BANK STATEMENT HANDLERS
 // =========================================================================
 
-function ajoUiPhone() {
-    return normalizePhone(
-        localStorage.getItem('merchantPhone') || merchant.phone || '08022552528'
-    ) || '08022552528';
-}
-
-function ajoUiName() {
-    return String(merchant.merchantName || merchant.name || 'Tope Anthony Ogegbo').trim() || 'Tope Anthony Ogegbo';
-}
-
-function ajoUiSetFeedback(message, tone = 'info') {
-    const el = document.getElementById('ajoActionFeedback');
-    if (!el) return;
-    el.textContent = message;
-    el.style.color = tone === 'success' ? '#10b981' : (tone === 'error' ? '#f87171' : '#f59e0b');
-}
-
 async function openAjoExpressModal() {
-    const modalTitle = document.getElementById('modalTitle');
-    const modalBody = document.getElementById('modalBody');
-    const phone = ajoUiPhone();
-    const encPhone = encodeURIComponent(phone);
-
-    modalTitle.textContent = '🏺 AJO EXPRESS THRIFT DESK';
-    modalBody.innerHTML = `<p style="color:#94a3b8; padding:10px;">Loading AJO EXPRESS cycle, calendar &amp; payout details...</p>`;
-    document.getElementById('dashboardModal').style.display = 'flex';
-
-    const statusData = await dashFetchFirst([
-        `/api/v1/ajo/status/${encPhone}`,
-        `/api/ajo/status/${encPhone}`,
-        `/api/v1/ajo/status?phone=${encPhone}`
+    const identifier = normalizePhone(merchant.phone || localStorage.getItem('merchantPhone') || '08022552528');
+    const statusRes = await dashFetchFirst([
+        `/api/v1/ajo/status/${encodeURIComponent(identifier)}`,
+        `/api/ajo/status/${encodeURIComponent(identifier)}`
     ]);
+    const activePlan = statusRes?.activePlan || null;
 
-    const cycle = statusData?.cycle || currentServerMonth;
-    const plan = statusData?.activePlan || null;
-    const defaultDaily = Number(plan?.dailyAmount || 1000);
-    const accumulated = Number(plan?.accumulatedAmount || 0);
-    const gatewayDay1Total = Number(plan?.gatewayFirstContributionTotal || 0);
-    const projection = plan?.payoutProjection || {
-        grossPool: accumulated,
-        penaltyAmount: 0,
-        actualPayout: accumulated
-    };
-    const earlyProj = plan?.earlyExitProjection || {
-        grossPool: accumulated,
-        penaltyAmount: Math.round(accumulated * 0.05 * 100) / 100,
-        actualPayout: Math.max(0, Math.round(accumulated * 0.95 * 100) / 100)
-    };
-    const calendarDays = Array.isArray(plan?.calendar) ? plan.calendar : [];
-
-    const calendarHtml = calendarDays.length
-        ? `<div style="display:grid; grid-template-columns:repeat(7, 1fr); gap:5px; margin-top:10px;">
-            ${calendarDays.map((d) => {
-                const isPaid = d.mark === 'MARKED_PAID';
-                const isMissed = d.mark === 'MARKED_MISSED';
-                const bg = isPaid ? '#065f46' : (isMissed ? '#7f1d1d' : '#1e293b');
-                const border = Number(d.dayNumber) === 1 ? '#f59e0b' : '#334155';
-                const tag = Number(d.dayNumber) === 1 ? 'GW' : (isPaid ? '✓' : (isMissed ? '!' : '·'));
-                return `<div title="Day ${d.dayNumber} (${d.date}) — ${d.allocation} — ${d.mark}" style="background:${bg}; border:1px solid ${border}; border-radius:6px; padding:5px 2px; text-align:center; font-size:0.68rem;">
-                    <div style="font-weight:700;color:#f8fafc;">D${d.dayNumber}</div>
-                    <div style="color:#cbd5e1;">${tag}</div>
-                </div>`;
-            }).join('')}
-           </div>`
-        : `<p style="font-size:0.75rem; color:#94a3b8; margin-top:8px;">Authenticate &amp; enroll to initialize the ${cycle.daysInMonth}-day auto-marking calendar.</p>`;
-
-    modalBody.innerHTML = `
-        <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #38bdf8; text-align:left; font-size:0.8rem; color:#cbd5e1; margin-bottom:12px;">
-            <p style="color:#38bdf8; font-weight:800; margin-bottom:4px;">Active Cycle: ${cycle.monthName} ${cycle.year} (${cycle.daysInMonth} Days)</p>
-            <p style="margin-bottom:4px;">Merchant: <b>${ajoUiName()}</b> | Status: <b>${plan ? plan.status : 'UNENROLLED'}</b></p>
-            <p style="margin-bottom:4px;">Day-1 Gateway Share: <b style="color:#fbbf24;">${formatNaira(gatewayDay1Total)}</b> | Member Pool: <b style="color:#34d399;">${formatNaira(accumulated)}</b></p>
-            <p style="margin-bottom:6px;">Actual Payout (Maturity): <b>${formatNaira(projection.actualPayout)}</b> | Early Exit (-5% Penalty): <b style="color:#f87171;">${formatNaira(earlyProj.actualPayout)}</b> (-${formatNaira(earlyProj.penaltyAmount)})</p>
-            <p style="font-size:0.72rem; color:#94a3b8; line-height:1.4;">
-                T&amp;C: Day 1 contribution belongs to Gateway (<code>GW</code>). Daily auto-debits mark <code>✓</code> or <code>!</code> (no overdraft). Early exit applies a 5% penalty on member pool.
-            </p>
-            ${calendarHtml}
-        </div>
-        <div class="form-group">
-            <label for="ajoDailyAmount">Daily Contribution Target (₦)</label>
-            <input type="number" id="ajoDailyAmount" min="100" step="50" value="${defaultDaily}">
-        </div>
-        <div class="form-group" style="display:flex; align-items:flex-start; gap:8px;">
-            <input type="checkbox" id="ajoTermsCheckbox" ${plan?.termsAccepted ? 'checked' : ''} style="width:auto; margin-top:3px;">
-            <label for="ajoTermsCheckbox" style="margin:0; font-size:0.76rem; color:#e2e8f0; cursor:pointer;">
-                I authenticate my account and accept AJO EXPRESS T&amp;C (Day 1 to Gateway, auto-daily deductions, 5% early-exit penalty, and actual payout rules).
-            </label>
-        </div>
-        <div style="display:flex; flex-wrap:wrap; gap:8px;">
-            <button type="button" onclick="authenticateAndEnrollAjo()" class="modal-btn" style="background:#0ea5e9; flex:1; margin-top:0;">🔐 Enroll &amp; Accept T&amp;C</button>
-            <button type="button" onclick="triggerAjoAutoDebit()" class="modal-btn" style="background:#f59e0b; color:#0f172a; flex:1; margin-top:0;">⚡ Run Auto-Debit</button>
-            <button type="button" onclick="settleAjoPayout('MATURITY')" class="modal-btn" style="background:#10b981; flex:1; margin-top:0;">💰 Actual Payout</button>
-            <button type="button" onclick="settleAjoPayout('EARLY_EXIT')" class="modal-btn" style="background:#ef4444; flex:1; margin-top:0;">🚪 Early Exit (-5%)</button>
-            <button type="button" onclick="downloadAjoStatementCsv()" class="modal-btn" style="background:#334155; flex:1; margin-top:0;">📄 Statement CSV</button>
-        </div>
-        <p id="ajoActionFeedback" style="margin-top:10px; font-size:0.8rem; color:#38bdf8; font-weight:600;"></p>
-    `;
+    document.getElementById('modalTitle').textContent = '🏺 AJO EXPRESS — DIGITAL THRIFT DESK';
+    document.getElementById('modalBody').innerHTML = activePlan
+        ? `
+            <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #38bdf8; text-align:left; font-size:0.82rem; margin-bottom:12px;">
+                <p><b>Plan ID:</b> ${activePlan.planId}</p>
+                <p><b>Cycle:</b> ${activePlan.cycleName} (${activePlan.cycleDays} days)</p>
+                <p><b>Daily Rate:</b> ${formatNaira(activePlan.dailyAmount)}</p>
+                <p><b>Member Thrift Pool:</b> ${formatNaira(activePlan.accumulatedAmount || 0)}</p>
+                <p><b>Status:</b> ${activePlan.status}</p>
+            </div>
+            <button onclick="runAjoDailyDeduction('${activePlan.planId}')" class="modal-btn" style="background:#10b981; width:100%; margin-top:0;">⚡ Run Daily Auto-Debit</button>
+        `
+        : `
+            <div class="form-group">
+                <label>Daily Thrift Contribution (₦)</label>
+                <input type="number" id="ajoDailyAmount" value="1000" min="100">
+            </div>
+            <div style="text-align:left; font-size:0.78rem; color:#94a3b8; margin-bottom:12px;">
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                    <input type="checkbox" id="ajoTermsCheckbox" checked>
+                    <span>I accept the AJO EXPRESS Terms & Conditions (Day 1 belongs to Gateway; 5% early exit fee applies).</span>
+                </label>
+            </div>
+            <button onclick="enrollAjoExpressPlan()" class="modal-btn" style="background:#10b981; width:100%; margin-top:0;">Authenticate & Enroll AJO Plan</button>
+        `;
+    document.getElementById('dashboardModal').style.display = 'flex';
 }
 
-async function authenticateAndEnrollAjo() {
-    const phone = ajoUiPhone();
-    const dailyAmount = parseFloat(document.getElementById('ajoDailyAmount')?.value || '1000');
+async function enrollAjoExpressPlan() {
+    const phone = normalizePhone(merchant.phone || localStorage.getItem('merchantPhone') || '08022552528');
+    const dailyAmount = Number(document.getElementById('ajoDailyAmount')?.value || 1000);
     const termsAccepted = Boolean(document.getElementById('ajoTermsCheckbox')?.checked);
 
-    const data = await dashFetchFirst(
-        ['/api/v1/ajo/enroll', '/api/ajo/enroll'],
-        {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                merchantPhone: phone,
-                phone,
-                merchantName: ajoUiName(),
-                dailyAmount,
-                autoDebitEnabled: true,
-                termsAccepted,
-                acceptTerms: termsAccepted
-            })
-        }
-    );
-
-    if (!data) {
-        ajoUiSetFeedback('Unable to reach AJO enrollment service.', 'error');
-        return;
-    }
-
-    if (data.status === 'success') {
-        await openAjoExpressModal();
-        ajoUiSetFeedback(`✅ ${data.message}`, 'success');
-    } else {
-        ajoUiSetFeedback(`❌ ${data.message || 'Enrollment failed.'}`, 'error');
+    const res = await dashFetchFirst(['/api/v1/ajo/enroll', '/api/ajo/enroll'], {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone, dailyAmount, termsAccepted, authenticated: termsAccepted })
+    });
+    alert(res?.message || 'Unable to enroll AJO plan.');
+    if (res?.status === 'success') {
+        await syncLiveBalanceFromServer();
+        openAjoExpressModal();
     }
 }
 
-async function triggerAjoAutoDebit() {
-    const phone = ajoUiPhone();
-
-    const data = await dashFetchFirst(
-        ['/api/v1/ajo/auto-debit/run', '/api/v1/ajo/auto-debit', '/api/ajo/auto-debit'],
-        {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ merchantPhone: phone, phone })
-        }
-    );
-
-    await syncGatewayLedgerBalance({ reveal: isLedgerVisible, fallbackToDebugLedger: true });
-    await openAjoExpressModal();
-
-    if (!data) {
-        ajoUiSetFeedback('Unable to run auto-debit right now.', 'error');
-        return;
-    }
-
-    ajoUiSetFeedback(
-        data.outcome?.status === 'MARKED_PAID'
-            ? `✅ Day ${data.outcome.dayNumber} (${data.outcome.date}) marked PAID (${formatNaira(data.outcome.amount)}).`
-            : `⚠️ ${data.outcome?.status || data.message || 'Auto-debit check completed'}`,
-        data.outcome?.status === 'MARKED_PAID' ? 'success' : 'info'
-    );
-}
-
-async function settleAjoPayout(exitType = 'MATURITY') {
-    const phone = ajoUiPhone();
-
-    const data = await dashFetchFirst(
-        ['/api/v1/ajo/payout', '/api/ajo/payout'],
-        {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ merchantPhone: phone, phone, exitType })
-        }
-    );
-
-    await syncGatewayLedgerBalance({ reveal: isLedgerVisible, fallbackToDebugLedger: true });
-    await openAjoExpressModal();
-
-    if (!data) {
-        ajoUiSetFeedback('Unable to process payout right now.', 'error');
-        return;
-    }
-
-    ajoUiSetFeedback(
-        data.status === 'success' ? `✅ ${data.message}` : `❌ ${data.message || 'Payout failed.'}`,
-        data.status === 'success' ? 'success' : 'error'
-    );
-}
-
-async function downloadAjoStatementCsv() {
-    const phone = ajoUiPhone();
-    const encPhone = encodeURIComponent(phone);
-
-    const data = await dashFetchFirst([
-        `/api/v1/ajo/statement/${encPhone}`,
-        `/api/ajo/statement/${encPhone}`,
-        `/api/v1/ajo/statement?phone=${encPhone}`
-    ]);
-
-    const csv = data?.statementCsv || '';
-    if (!csv) {
-        ajoUiSetFeedback('No statement CSV available yet.', 'info');
-        return;
-    }
-
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `AJO-Express-Statement-${phone}-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    ajoUiSetFeedback('📄 AJO Express CSV statement downloaded.', 'success');
+async function runAjoDailyDeduction(planId) {
+    const phone = normalizePhone(merchant.phone || localStorage.getItem('merchantPhone') || '08022552528');
+    const res = await dashFetchFirst(['/api/v1/ajo/auto-debit/run', '/api/ajo/auto-debit'], {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone, planId })
+    });
+    alert(res?.outcome?.status ? `Deduction status: ${res.outcome.status}` : (res?.message || 'Auto-debit executed.'));
+    await syncLiveBalanceFromServer();
+    openAjoExpressModal();
 }
 
 function openStocksModal(event) {
     if (event) event.preventDefault();
     document.getElementById('modalTitle').textContent = '📈 STOCKS & EQUITY DESK';
     document.getElementById('modalBody').innerHTML = `
-        <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #38bdf8; text-align:left; font-size:0.84rem; color:#cbd5e1;">
-            <p style="color:#38bdf8; font-weight:800; margin-bottom:6px;">NGX &amp; Global Equity Settlement Desk</p>
-            <p>Direct equity allocation and settlement routing for <b>${ajoUiName()}</b> via @BL Sovereign Gateway.</p>
-        </div>
+        <p style="font-size:0.84rem; color:#cbd5e1;">
+            Direct Nigerian & Global Equities execution is connected to your <b>@BL SOVEREIGN GATEWAY</b> settlement profile.
+            Use <b>SAIL Credit supports</b> on the dashboard or <b>FUND WALLET</b> to prepare working capital.
+        </p>
     `;
     document.getElementById('dashboardModal').style.display = 'flex';
 }
 
 function downloadBankStatement() {
-    const phone = ajoUiPhone();
-    const rows = [
-        ['Merchant Name', 'Phone', 'Virtual NUBAN', 'Gateway Ledger Balance', 'SAIL Credit Line', 'Generated At'],
-        [
-            ajoUiName(),
-            phone,
-            merchant.virtualNuban || '5000759098',
-            Number(merchant.balance || 0).toFixed(2),
-            Number(sailCreditSummary.amount || 0).toFixed(2),
-            new Date().toISOString()
-        ]
-    ];
-    const csv = rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `BL-Sovereign-Statement-${phone}-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    const phone = encodeURIComponent(normalizePhone(merchant.phone || localStorage.getItem('merchantPhone') || '08022552528'));
+    document.getElementById('modalTitle').textContent = '📄 DOWNLOAD BANK STATEMENT (PDF)';
+    document.getElementById('modalBody').innerHTML = `
+        <div class="form-group">
+            <label>From Date</label>
+            <input type="date" id="stmtFromDate">
+        </div>
+        <div class="form-group">
+            <label>To Date</label>
+            <input type="date" id="stmtToDate">
+        </div>
+        <button onclick="triggerStatementDownload('${phone}')" class="modal-btn" style="background:#0ea5e9; width:100%;">Download Statement PDF</button>
+    `;
+    document.getElementById('dashboardModal').style.display = 'flex';
+}
+
+function triggerStatementDownload(encodedPhone) {
+    const fromVal = encodeURIComponent(document.getElementById('stmtFromDate')?.value || '');
+    const toVal = encodeURIComponent(document.getElementById('stmtToDate')?.value || '');
+    const url = `/api/v1/merchant/statement.pdf?phone=${encodedPhone}&from=${fromVal}&to=${toVal}`;
+    window.open(url, '_blank');
+    closeModal();
 }
 </script>
 </body>
