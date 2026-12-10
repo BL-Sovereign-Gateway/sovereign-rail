@@ -199,6 +199,10 @@ const DATA_DIR = (
     __dirname
 ).trim();
 
+if (!process.env.RAILWAY_VOLUME_MOUNT_PATH && !process.env.DATA_DIR) {
+    console.warn('⚠️ WARNING: No persistent volume path set (RAILWAY_VOLUME_MOUNT_PATH / DATA_DIR). Ledger data will reset on redeploy.');
+}
+
 if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
 }
