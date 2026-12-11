@@ -478,7 +478,7 @@ const NIGERIAN_BANKS = [
 ];
 
 // =========================================================================
-// 🛡️ ONE-FIT-FOR-ALL DASHBOARD SUPPORT & CRASH GUARDS
+// 🛡️ SERVER.JS ALIGNMENT, SESSION SYNC & CRASH GUARDS
 // =========================================================================
 
 window.addEventListener('error', (event) => {
@@ -492,15 +492,25 @@ window.addEventListener('unhandledrejection', (event) => {
 async function dashFetchFirst(urls, init = undefined) {
     for (const url of urls) {
         try {
-            const res = await fetch(url, { cache: 'no-store', ...(init || {}) });
-            if (res.ok) return await res.json();
-            if (res.status >= 400 && res.status < 500) {
-                const errPayload = await res.json().catch(() => null);
-                if (errPayload) return errPayload;
+            const res = await fetch(url, {
+                cache: 'no-store',
+                credentials: 'include',
+                ...(init || {})
+            });
+            const data = await res.json().catch(() => null);
+            if (res.ok && data) return data;
+            if (res.status >= 400 && res.status < 500 && data) {
+                return data;
             }
         } catch (_) {}
     }
     return null;
+}
+
+function postServerJson(urls, payload) {
+    const body = JSON.stringify(payload || {});
+    const headers = { 'Content-Type': 'application/json' };
+    return dashFetchFirst(urls, { method: 'POST', headers, body });
 }
 
 function normalizePhone(rawPhone) {
@@ -509,6 +519,16 @@ function normalizePhone(rawPhone) {
     if (cleaned.startsWith('+234')) return '0' + cleaned.slice(4);
     if (cleaned.startsWith('234')) return '0' + cleaned.slice(3);
     return cleaned;
+}
+
+function getMerchantIdentifier() {
+    return normalizePhone(
+        localStorage.getItem('merchantPhone') ||
+        merchant.phone ||
+        merchant.customerIdentifier ||
+        merchant.email ||
+        ''
+    );
 }
 
 function formatNaira(amount) {
@@ -522,13 +542,52 @@ function formatNaira(amount) {
 
 function saveMerchantSession(data) {
     try {
-        const serialized = JSON.stringify(data || {});
+        const merged = { ...(merchant || {}), ...(data || {}) };
+        if (merged.phone) {
+            merged.phone = normalizePhone(merged.phone);
+            localStorage.setItem('merchantPhone', merged.phone);
+        }
+        const serialized = JSON.stringify(merged);
         localStorage.setItem('activeMerchant', serialized);
         localStorage.setItem('merchantSession', serialized);
-        if (data?.phone) {
-            localStorage.setItem('merchantPhone', normalizePhone(data.phone));
-        }
     } catch (_) {}
+}
+
+function updateMerchantGreetingAndAccount() {
+    const greetingEl = document.getElementById('merchantGreeting');
+    const nubanEl = document.getElementById('virtualNubanDisplay');
+    const displayName = merchant.merchantName || merchant.fullName || merchant.name || 'Tope Ogegbo';
+    if (greetingEl) {
+        greetingEl.textContent = `Hi, ${displayName}`;
+    }
+    if (nubanEl) {
+        const bankLabel = merchant.virtualBank || 'GTBank';
+        const acctNum = merchant.virtualNuban || '5007913282';
+        nubanEl.textContent = `${bankLabel} Virtual Account: ${acctNum}`;
+    }
+}
+
+async function syncAuthenticatedSessionFromServer() {
+    const sessionData = await dashFetchFirst([
+        '/api/v1/auth/session',
+        '/api/v1/merchant/session',
+        '/api/v1/merchant/me',
+        '/api/auth/session'
+    ]);
+    const srvMerchant = sessionData?.merchant || sessionData?.user || sessionData?.data || null;
+    if (sessionData?.status === 'success' && srvMerchant && typeof srvMerchant === 'object') {
+        merchant = {
+            ...merchant,
+            ...srvMerchant,
+            phone: normalizePhone(srvMerchant.phone || merchant.phone || ''),
+            merchantName: srvMerchant.merchantName || srvMerchant.fullName || srvMerchant.name || merchant.merchantName,
+            virtualNuban: srvMerchant.virtualNuban || srvMerchant.accountNumber || merchant.virtualNuban || '5007913282',
+            virtualBank: srvMerchant.virtualBank || srvMerchant.bankName || merchant.virtualBank || 'GTBank',
+            balance: typeof srvMerchant.balance !== 'undefined' ? Number(srvMerchant.balance) : Number(merchant.balance ?? 0)
+        };
+        saveMerchantSession(merchant);
+        updateMerchantGreetingAndAccount();
+    }
 }
 
 function formatClinicalCreditStatus(latest) {
@@ -537,6 +596,7 @@ function formatClinicalCreditStatus(latest) {
     }
     const principal = Number(
         latest.outstandingPrincipal ??
+        latest.availableLimit ??
         latest.requestedAmount ??
         latest.facilityAmount ??
         latest.principalAmount ??
@@ -581,19 +641,17 @@ function refreshCreditDisplay() {
 }
 
 async function syncSailCreditLineFromServer() {
-    const identifier = normalizePhone(
-        localStorage.getItem('merchantPhone') || merchant.phone || merchant.email || '08022552528'
-    );
-    if (!identifier) return sailCreditSummary;
-
+    const identifier = getMerchantIdentifier() || '08022552528';
     const encId = encodeURIComponent(identifier);
     const data = await dashFetchFirst([
         `/api/v1/credit/status/${encId}`,
+        `/api/v1/credit/line/${encId}`,
         `/api/credit/status/${encId}`,
         `/api/v1/credit/status?phone=${encId}`
     ]);
     if (data?.status === 'success') {
-        sailCreditSummary = formatClinicalCreditStatus(data.latest);
+        const record = data.latest || data.credit || data.facility || data.data || null;
+        sailCreditSummary = formatClinicalCreditStatus(record);
         refreshCreditDisplay();
     }
     return sailCreditSummary;
@@ -601,27 +659,31 @@ async function syncSailCreditLineFromServer() {
 
 async function syncGatewayLedgerBalance(options = {}) {
     const { reveal = isLedgerVisible, fallbackToDebugLedger = true } = options;
-    const normSessionPhone = normalizePhone(
-        localStorage.getItem('merchantPhone') || merchant.phone || merchant.customerIdentifier || ''
-    );
+    const normSessionPhone = getMerchantIdentifier();
     let resolvedBalance = null;
     let resolvedNuban = merchant.virtualNuban || '5007913282';
-    let resolvedBank = merchant.virtualBank || 'GTBank / Squad';
+    let resolvedBank = merchant.virtualBank || 'GTBank';
     let serverMerchant = null;
 
+    const endpoints = ['/api/v1/merchant/balance', '/api/merchant/balance'];
     if (normSessionPhone) {
         const encPhone = encodeURIComponent(normSessionPhone);
-        const data = await dashFetchFirst([
+        endpoints.unshift(
             `/api/v1/merchant/balance/${encPhone}`,
             `/api/merchant/balance/${encPhone}`,
             `/api/v1/merchant/balance?phone=${encPhone}`
-        ]);
-        if (data?.status === 'success') {
-            resolvedBalance = Number(data.balance ?? 0);
-            resolvedNuban = data.virtualNuban || resolvedNuban;
-            resolvedBank = data.virtualBank || resolvedBank;
-            serverMerchant = data.merchant || null;
+        );
+    }
+
+    const data = await dashFetchFirst(endpoints);
+    if (data?.status === 'success') {
+        const rawBal = data.balance ?? data.ledgerBalance ?? data.walletBalance ?? data.merchant?.balance;
+        if (typeof rawBal !== 'undefined' && rawBal !== null && !Number.isNaN(Number(rawBal))) {
+            resolvedBalance = Number(rawBal);
         }
+        resolvedNuban = data.virtualNuban || data.accountNumber || data.merchant?.virtualNuban || resolvedNuban;
+        resolvedBank = data.virtualBank || data.bankName || data.merchant?.virtualBank || resolvedBank;
+        serverMerchant = data.merchant || null;
     }
 
     if (resolvedBalance === null && fallbackToDebugLedger) {
@@ -650,17 +712,14 @@ async function syncGatewayLedgerBalance(options = {}) {
             balance: resolvedBalance,
             virtualNuban: resolvedNuban,
             virtualBank: resolvedBank,
-            accountBeneficiary: serverMerchant?.virtualAccountName || merchant.accountBeneficiary || 'ALL TIME BUSINESS LTD',
+            accountBeneficiary: serverMerchant?.virtualAccountName || serverMerchant?.accountName || merchant.accountBeneficiary || 'ALL TIME BUSINESS LTD',
             ussdCode: merchant.ussdCode || '*737*35*411727*Amount#'
         };
         saveMerchantSession(merchant);
         if (typeof reveal === 'boolean') {
             isLedgerVisible = reveal;
         }
-        const nubanEl = document.getElementById('virtualNubanDisplay');
-        if (nubanEl) {
-            nubanEl.textContent = `GTBank Virtual Account: ${merchant.virtualNuban}`;
-        }
+        updateMerchantGreetingAndAccount();
         refreshLedgerDisplay();
     }
 
@@ -691,6 +750,7 @@ async function initSession() {
             phone: '08022552528',
             merchantName: 'Tope Ogegbo',
             virtualNuban: '5007913282',
+            virtualBank: 'GTBank',
             balance: 0
         };
         saveMerchantSession(merchant);
@@ -704,16 +764,20 @@ async function initSession() {
         merchant.balance = 0;
     }
 
-    document.getElementById('merchantGreeting').textContent = `Hi, ${merchant.merchantName || 'Tope Ogegbo'}`;
-    document.getElementById('virtualNubanDisplay').textContent = `GTBank Virtual Account: ${merchant.virtualNuban || '5007913282'}`;
+    updateMerchantGreetingAndAccount();
     refreshLedgerDisplay();
     refreshCreditDisplay();
 
+    await syncAuthenticatedSessionFromServer();
     await syncLiveBalanceFromServer();
 
     const monthData = await dashFetchFirst(['/api/v1/ajo/current-month', '/api/ajo/current-month']);
     if (monthData?.status === 'success') {
-        currentServerMonth = monthData;
+        currentServerMonth = {
+            monthName: monthData.monthName || monthData.month || currentServerMonth.monthName,
+            year: monthData.year || currentServerMonth.year,
+            daysInMonth: monthData.daysInMonth || currentServerMonth.daysInMonth
+        };
     }
 
     setup5MinIdleTimer();
@@ -742,11 +806,20 @@ function autoLockSession() {
     refreshCreditDisplay();
 }
 
+function showModal(title, htmlContent) {
+    document.getElementById('modalTitle').textContent = title;
+    document.getElementById('modalBody').innerHTML = htmlContent;
+    document.getElementById('dashboardModal').style.display = 'flex';
+}
+
 function closeModal() {
     document.getElementById('dashboardModal').style.display = 'none';
 }
 
-function signOut() {
+async function signOut() {
+    await postServerJson(['/api/v1/auth/logout', '/api/v1/merchant/logout', '/api/auth/logout'], {
+        phone: getMerchantIdentifier()
+    });
     localStorage.removeItem('activeMerchant');
     localStorage.removeItem('merchantSession');
     localStorage.removeItem('merchantPhone');
@@ -782,20 +855,22 @@ function refreshLedgerDisplay() {
 
 async function openFundModal() {
     await syncGatewayLedgerBalance({ reveal: isLedgerVisible, fallbackToDebugLedger: true });
-    const modalTitle = document.getElementById('modalTitle');
-    const modalBody = document.getElementById('modalBody');
     const ussd = merchant.ussdCode || '*737*35*411727*Amount#';
-    modalTitle.textContent = '➕ FUND WALLET & GATEWAY LEDGER';
-    modalBody.innerHTML = `
+    const bankName = merchant.virtualBank || 'GTBank';
+    const acctNum = merchant.virtualNuban || '5007913282';
+    const beneficiary = merchant.accountBeneficiary || 'ALL TIME BUSINESS LTD';
+    showModal(
+        '➕ FUND WALLET & GATEWAY LEDGER',
+        `
         <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #10b981; text-align:left; font-size:0.82rem; color:#cbd5e1; margin-bottom:12px;">
-            <p style="color:#10b981; font-weight:800; margin-bottom:6px;">💳 DEDICATED GTBANK VIRTUAL ACCOUNT:</p>
-            <p style="font-family:monospace; font-size:1.1rem; color:#38bdf8; font-weight:800; margin-bottom:6px;">${merchant.virtualNuban || '5007913282'}</p>
-            <p style="font-size:0.75rem; color:#94a3b8; margin-bottom:6px;">Beneficiary: <b>${merchant.accountBeneficiary || 'ALL TIME BUSINESS LTD'}</b> (${merchant.virtualBank || 'GTBank / Squad'})</p>
+            <p style="color:#10b981; font-weight:800; margin-bottom:6px;">💳 DEDICATED ${bankName.toUpperCase()} VIRTUAL ACCOUNT:</p>
+            <p style="font-family:monospace; font-size:1.1rem; color:#38bdf8; font-weight:800; margin-bottom:6px;">${acctNum}</p>
+            <p style="font-size:0.75rem; color:#94a3b8; margin-bottom:6px;">Beneficiary: <b>${beneficiary}</b> (${bankName} / Squad)</p>
             <p>Transfer any NGN amount from any bank app or USSD code <b>(${ussd})</b>. Funds credit your ledger upon Squad webhook confirmation.</p>
         </div>
         <button id="refreshLedgerBalanceBtn" onclick="syncGatewayLedgerBalance({ reveal: true }).then((bal) => { alert('Balance refreshed: ' + formatNaira(bal)); })" class="modal-btn" style="background:#10b981; font-weight:700; width:100%; margin-top:0;">🔄 Refresh Ledger Balance</button>
-    `;
-    document.getElementById('dashboardModal').style.display = 'flex';
+        `
+    );
 }
 
 function filterWithdrawBanks(query) {
@@ -812,10 +887,9 @@ function filterWithdrawBanks(query) {
 }
 
 function openWithdrawModal() {
-    const modalTitle = document.getElementById('modalTitle');
-    const modalBody = document.getElementById('modalBody');
-    modalTitle.textContent = '💸 WITHDRAW FUNDS FROM LEDGER';
-    modalBody.innerHTML = `
+    showModal(
+        '💸 WITHDRAW FUNDS FROM LEDGER',
+        `
         <div class="form-group">
             <label>Search & Select Destination Bank (${NIGERIAN_BANKS.length} Banks)</label>
             <input type="text" id="withdrawBankSearch" placeholder="Type bank name (e.g. OPay, GTBank, Moniepoint, TAJBank)..." oninput="filterWithdrawBanks(this.value)" style="margin-bottom:8px;">
@@ -836,24 +910,45 @@ function openWithdrawModal() {
             <input type="password" id="withdrawPin" maxlength="4" placeholder="••••">
         </div>
         <button onclick="processWithdrawal()" class="modal-btn" style="background:#f59e0b; color:#0f172a; font-weight:800; width:100%;">Authorize Withdrawal</button>
-    `;
-    document.getElementById('dashboardModal').style.display = 'flex';
+        `
+    );
 }
 
-function processWithdrawal() {
+async function processWithdrawal() {
     const bank = (document.getElementById('withdrawBank')?.value || '').trim();
     const acct = (document.getElementById('withdrawAcct')?.value || '').trim();
     const amt = parseFloat(document.getElementById('withdrawAmount')?.value || 0);
+    const pin = (document.getElementById('withdrawPin')?.value || '').trim();
     if (!bank || acct.length !== 10 || isNaN(amt) || amt <= 0) {
         return alert('Please select a bank and enter a valid 10-digit account number and withdrawal amount.');
     }
-    alert(`Withdrawal request of ${formatNaira(amt)} to ${bank} (${acct}) submitted securely for processing.`);
+
+    const phone = getMerchantIdentifier();
+    const resp = await postServerJson(
+        ['/api/v1/merchant/withdraw', '/api/v1/withdraw', '/api/withdraw'],
+        { phone, bank, accountNumber: acct, amount: amt, pin }
+    );
+
+    if (resp && resp.status === 'error') {
+        return alert(resp.message || 'Withdrawal could not be completed.');
+    }
+
+    if (resp && typeof resp.balance !== 'undefined') {
+        merchant.balance = Number(resp.balance);
+        saveMerchantSession(merchant);
+        refreshLedgerDisplay();
+    } else {
+        await syncGatewayLedgerBalance({ reveal: isLedgerVisible, fallbackToDebugLedger: true });
+    }
+
+    alert(resp?.message || `Withdrawal request of ${formatNaira(amt)} to ${bank} (${acct}) submitted securely for processing.`);
     closeModal();
 }
 
 function openResetPinModal() {
-    document.getElementById('modalTitle').textContent = '🔑 RESET TRANSACTION PIN';
-    document.getElementById('modalBody').innerHTML = `
+    showModal(
+        '🔑 RESET TRANSACTION PIN',
+        `
         <div class="form-group">
             <label>New 4-Digit Withdrawal PIN</label>
             <input type="password" id="newPinInput" maxlength="4" placeholder="Enter 4 digits">
@@ -863,127 +958,124 @@ function openResetPinModal() {
             <input type="password" id="confirmPinInput" maxlength="4" placeholder="Confirm 4 digits">
         </div>
         <button onclick="saveNewPin()" class="modal-btn" style="background:#f59e0b; color:#0f172a; font-weight:800; width:100%;">Update PIN</button>
-    `;
-    document.getElementById('dashboardModal').style.display = 'flex';
+        `
+    );
 }
 
-function saveNewPin() {
+async function saveNewPin() {
     const pin = (document.getElementById('newPinInput')?.value || '').trim();
     const confirmPin = (document.getElementById('confirmPinInput')?.value || '').trim();
     if (!/^\d{4}$/.test(pin) || pin !== confirmPin) {
         return alert('Please enter matching 4-digit numeric PINs.');
     }
+
+    const phone = getMerchantIdentifier();
+    const resp = await postServerJson(
+        ['/api/v1/merchant/reset-pin', '/api/v1/auth/reset-pin', '/api/reset-pin'],
+        { phone, pin, newPin: pin }
+    );
+
+    if (resp && resp.status === 'error') {
+        return alert(resp.message || 'Unable to update PIN on server.');
+    }
+
     merchant.transactionPin = pin;
     saveMerchantSession(merchant);
-    alert('Transaction PIN updated for this session.');
+    alert(resp?.message || 'Transaction PIN updated successfully.');
     closeModal();
 }
 
-// =========================================================================
-// 🏺 AJO EXPRESS, STOCKS & BANK STATEMENT HANDLERS
-// =========================================================================
+async function downloadBankStatement() {
+    const phone = getMerchantIdentifier() || '08022552528';
+    const encPhone = encodeURIComponent(phone);
+    const data = await dashFetchFirst([
+        `/api/v1/merchant/statement/${encPhone}`,
+        `/api/v1/transactions/${encPhone}`,
+        `/api/v1/ledger/transactions/${encPhone}`,
+        '/api/v1/merchant/statement'
+    ]);
+
+    const txList = Array.isArray(data?.transactions)
+        ? data.transactions
+        : (Array.isArray(data?.statement) ? data.statement : (Array.isArray(data?.data) ? data.data : []));
+
+    const rowsHtml = txList.length
+        ? txList.map(t => {
+            const dt = t.date || t.createdAt || t.timestamp || '-';
+            const desc = t.description || t.narration || t.type || 'Gateway Entry';
+            const amt = typeof t.amount !== 'undefined' ? formatNaira(t.amount) : '-';
+            const st = t.status || 'SETTLED';
+            return `<tr><td style="padding:6px;border-bottom:1px solid #334155;">${dt}</td><td style="padding:6px;border-bottom:1px solid #334155;">${desc}</td><td style="padding:6px;border-bottom:1px solid #334155;">${amt}</td><td style="padding:6px;border-bottom:1px solid #334155;">${st}</td></tr>`;
+        }).join('')
+        : `<tr><td colspan="4" style="padding:10px;text-align:center;color:#94a3b8;">No ledger items returned yet for ${phone}. Current Balance: ${formatNaira(merchant.balance || 0)}</td></tr>`;
+
+    showModal(
+        '📄 GATEWAY BANK STATEMENT',
+        `
+        <div style="text-align:left;font-size:0.8rem;color:#cbd5e1;margin-bottom:10px;">
+            <p><b>Merchant:</b> ${merchant.merchantName || 'Tope Ogegbo'} (${phone})</p>
+            <p><b>Virtual Account:</b> ${merchant.virtualBank || 'GTBank'} — ${merchant.virtualNuban || '5007913282'}</p>
+            <p><b>Current Ledger Balance:</b> ${formatNaira(merchant.balance || 0)}</p>
+        </div>
+        <div style="overflow-x:auto;background:#0f172a;border:1px solid #334155;border-radius:8px;padding:6px;">
+            <table style="width:100%;border-collapse:collapse;font-size:0.75rem;text-align:left;">
+                <thead>
+                    <tr style="color:#38bdf8;border-bottom:1px solid #475569;">
+                        <th style="padding:6px;">Date</th>
+                        <th style="padding:6px;">Description</th>
+                        <th style="padding:6px;">Amount</th>
+                        <th style="padding:6px;">Status</th>
+                    </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+            </table>
+        </div>
+        `
+    );
+}
 
 async function openAjoExpressModal() {
-    const identifier = normalizePhone(merchant.phone || localStorage.getItem('merchantPhone') || '08022552528');
-    const statusRes = await dashFetchFirst([
-        `/api/v1/ajo/status/${encodeURIComponent(identifier)}`,
-        `/api/ajo/status/${encodeURIComponent(identifier)}`
+    const phone = getMerchantIdentifier() || '08022552528';
+    const encPhone = encodeURIComponent(phone);
+    const data = await dashFetchFirst([
+        `/api/v1/ajo/plans/${encPhone}`,
+        `/api/v1/ajo/summary/${encPhone}`,
+        '/api/v1/ajo/plans'
     ]);
-    const activePlan = statusRes?.activePlan || null;
+    const plans = Array.isArray(data?.plans) ? data.plans : (Array.isArray(data?.data) ? data.data : []);
+    const planItems = plans.length
+        ? plans.map(p => `<li style="margin-bottom:6px;"><b>${p.name || p.planName || 'Ajo Plan'}</b> — ${formatNaira(p.dailyAmount || p.amount || 0)} (${p.status || 'Active'})</li>`).join('')
+        : `<li>Active Cycle: <b>${currentServerMonth.monthName} ${currentServerMonth.year}</b> (${currentServerMonth.daysInMonth} days). Ready to start a daily/weekly thrift contribution.</li>`;
 
-    document.getElementById('modalTitle').textContent = '🏺 AJO EXPRESS — DIGITAL THRIFT DESK';
-    document.getElementById('modalBody').innerHTML = activePlan
-        ? `
-            <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #38bdf8; text-align:left; font-size:0.82rem; margin-bottom:12px;">
-                <p><b>Plan ID:</b> ${activePlan.planId}</p>
-                <p><b>Cycle:</b> ${activePlan.cycleName} (${activePlan.cycleDays} days)</p>
-                <p><b>Daily Rate:</b> ${formatNaira(activePlan.dailyAmount)}</p>
-                <p><b>Member Thrift Pool:</b> ${formatNaira(activePlan.accumulatedAmount || 0)}</p>
-                <p><b>Status:</b> ${activePlan.status}</p>
-            </div>
-            <button onclick="runAjoDailyDeduction('${activePlan.planId}')" class="modal-btn" style="background:#10b981; width:100%; margin-top:0;">⚡ Run Daily Auto-Debit</button>
+    showModal(
+        '🏺 AJO EXPRESS — DIGITAL THRIFT',
         `
-        : `
-            <div class="form-group">
-                <label>Daily Thrift Contribution (₦)</label>
-                <input type="number" id="ajoDailyAmount" value="1000" min="100">
-            </div>
-            <div style="text-align:left; font-size:0.78rem; color:#94a3b8; margin-bottom:12px;">
-                <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-                    <input type="checkbox" id="ajoTermsCheckbox" checked>
-                    <span>I accept the AJO EXPRESS Terms & Conditions (Day 1 belongs to Gateway; 5% early exit fee applies).</span>
-                </label>
-            </div>
-            <button onclick="enrollAjoExpressPlan()" class="modal-btn" style="background:#10b981; width:100%; margin-top:0;">Authenticate & Enroll AJO Plan</button>
-        `;
-    document.getElementById('dashboardModal').style.display = 'flex';
+        <div style="text-align:left;font-size:0.82rem;color:#cbd5e1;background:#0f172a;padding:12px;border-radius:10px;border:1px solid #334155;">
+            <p style="color:#38bdf8;font-weight:700;margin-bottom:8px;">Merchant Thrift Overview (${phone})</p>
+            <ul style="padding-left:18px;">${planItems}</ul>
+        </div>
+        `
+    );
 }
 
-async function enrollAjoExpressPlan() {
-    const phone = normalizePhone(merchant.phone || localStorage.getItem('merchantPhone') || '08022552528');
-    const dailyAmount = Number(document.getElementById('ajoDailyAmount')?.value || 1000);
-    const termsAccepted = Boolean(document.getElementById('ajoTermsCheckbox')?.checked);
-
-    const res = await dashFetchFirst(['/api/v1/ajo/enroll', '/api/ajo/enroll'], {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone, dailyAmount, termsAccepted, authenticated: termsAccepted })
-    });
-    alert(res?.message || 'Unable to enroll AJO plan.');
-    if (res?.status === 'success') {
-        await syncLiveBalanceFromServer();
-        openAjoExpressModal();
-    }
-}
-
-async function runAjoDailyDeduction(planId) {
-    const phone = normalizePhone(merchant.phone || localStorage.getItem('merchantPhone') || '08022552528');
-    const res = await dashFetchFirst(['/api/v1/ajo/auto-debit/run', '/api/ajo/auto-debit'], {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone, planId })
-    });
-    alert(res?.outcome?.status ? `Deduction status: ${res.outcome.status}` : (res?.message || 'Auto-debit executed.'));
-    await syncLiveBalanceFromServer();
-    openAjoExpressModal();
-}
-
-function openStocksModal(event) {
+async function openStocksModal(event) {
     if (event) event.preventDefault();
-    document.getElementById('modalTitle').textContent = '📈 STOCKS & EQUITY DESK';
-    document.getElementById('modalBody').innerHTML = `
-        <p style="font-size:0.84rem; color:#cbd5e1;">
-            Direct Nigerian & Global Equities execution is connected to your <b>@BL SOVEREIGN GATEWAY</b> settlement profile.
-            Use <b>SAIL Credit supports</b> on the dashboard or <b>FUND WALLET</b> to prepare working capital.
-        </p>
-    `;
-    document.getElementById('dashboardModal').style.display = 'flex';
-}
+    const data = await dashFetchFirst([
+        '/api/v1/equities/market',
+        '/api/v1/stocks/quotes',
+        '/api/v1/stocks'
+    ]);
+    const stocks = Array.isArray(data?.stocks) ? data.stocks : (Array.isArray(data?.equities) ? data.equities : []);
+    const rows = stocks.length
+        ? stocks.map(s => `<div style="display:flex;justify-content:space-between;padding:8px;border-bottom:1px solid #334155;"><span><b>${s.symbol || s.ticker || 'EQ'}</b> — ${s.name || 'Equity'}</span><span style="color:#10b981;font-weight:700;">${formatNaira(s.price || 0)}</span></div>`).join('')
+        : `<p style="font-size:0.82rem;color:#94a3b8;">Equity desk ready. Connect or query your server equities endpoint to list live NGX/global counters.</p>`;
 
-function downloadBankStatement() {
-    const phone = encodeURIComponent(normalizePhone(merchant.phone || localStorage.getItem('merchantPhone') || '08022552528'));
-    document.getElementById('modalTitle').textContent = '📄 DOWNLOAD BANK STATEMENT (PDF)';
-    document.getElementById('modalBody').innerHTML = `
-        <div class="form-group">
-            <label>From Date</label>
-            <input type="date" id="stmtFromDate">
-        </div>
-        <div class="form-group">
-            <label>To Date</label>
-            <input type="date" id="stmtToDate">
-        </div>
-        <button onclick="triggerStatementDownload('${phone}')" class="modal-btn" style="background:#0ea5e9; width:100%;">Download Statement PDF</button>
-    `;
-    document.getElementById('dashboardModal').style.display = 'flex';
-}
-
-function triggerStatementDownload(encodedPhone) {
-    const fromVal = encodeURIComponent(document.getElementById('stmtFromDate')?.value || '');
-    const toVal = encodeURIComponent(document.getElementById('stmtToDate')?.value || '');
-    const url = `/api/v1/merchant/statement.pdf?phone=${encodedPhone}&from=${fromVal}&to=${toVal}`;
-    window.open(url, '_blank');
-    closeModal();
+    showModal(
+        '📈 BUY STOCKS & EQUITY',
+        `<div style="text-align:left;background:#0f172a;border:1px solid #334155;border-radius:10px;padding:10px;">${rows}</div>`
+    );
 }
 </script>
+
 </body>
 </html>
