@@ -968,10 +968,16 @@ app.post(
                 });
             }
 
+            const totalPayableQuote = calculateTotalPayableAmount(amountNgn, 'va');
+            const gatewayMargin = calculatePrescribedVaCharge(amountNgn);
             return res.status(200).json({
                 status: 'success',
                 reference: result.reference,
                 balance: result.balance,
+                grossAmount: amountNgn,
+                gatewayMargin,
+                squadRailFee: processorFeeNgn,
+                totalPayableQuote,
                 fundCustody: 'CORPORATE_SETTLED_LEDGER',
                 corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
                 message: result.message
@@ -2579,7 +2585,7 @@ function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
     if (!Number.isFinite(amount) || amount < minLimit || amount > maxLimit) {
         return {
             valid: false,
-            message: `Facility amount must be between ₦${minLimit.toLocaleString()} and ₦${maxLimit.toLocaleString()}.`
+            message: `Application Warning: Facility amount must be between ₦${minLimit.toLocaleString()} and ₦${maxLimit.toLocaleString()}.`
         };
     }
 
