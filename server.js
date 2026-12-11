@@ -2,6 +2,7 @@
  * ============================================================================
  * ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY - ONE-FIT-FOR-ALL SERVER
  * Entity: ALL TIME BUSINESS LTD (RC: 950444) | www.alltimebusiness.com.ng
+ * Corporate Settlement Account: 3006003043 (GTBank)
  * ============================================================================
  */
 
@@ -77,6 +78,7 @@ const MASTER_SQUAD_ACCOUNT_NAME = (process.env.MASTER_SQUAD_ACCOUNT_NAME || 'ALL
 const VAT_RATE = 0.075;
 const VA_CHARGE_PERCENT = Math.max(0, Number(process.env.VA_CHARGE_PERCENT || 0) || 0);
 const VA_CHARGE_CAP = Math.max(0, Number(process.env.VA_CHARGE_CAP || 0) || 0);
+const DEFAULT_SQUAD_VAM_FEE = Math.max(0, Number(process.env.SQUAD_VAM_FEE ?? 0.25) || 0);
 
 const NIGERIAN_BANKS = [
     "Access Bank Plc",
@@ -188,6 +190,19 @@ const EPIN_PRICES = {
     JAMB: 6200,
     NABTEB: 2500
 };
+
+const PLATFORM_PRODUCTS = [
+    { code: 'VTU_AIRTIME', name: 'VTU Airtime Top-Up', category: 'VTU', customAmount: true },
+    { code: 'VTU_DATA', name: 'VTU Data Bundle', category: 'VTU', customAmount: true },
+    { code: 'CABLE_TV', name: 'Cable TV Subscription (DStv/GOtv/StarTimes)', category: 'BILLS', customAmount: true },
+    { code: 'ELECTRICITY', name: 'Electricity Meter Token', category: 'BILLS', customAmount: true },
+    { code: 'EPIN_WAEC', name: 'WAEC Result PIN', category: 'EDUCATION', unitPrice: EPIN_PRICES.WAEC },
+    { code: 'EPIN_NECO', name: 'NECO Result PIN', category: 'EDUCATION', unitPrice: EPIN_PRICES.NECO },
+    { code: 'EPIN_JAMB', name: 'JAMB e-PIN', category: 'EDUCATION', unitPrice: EPIN_PRICES.JAMB },
+    { code: 'BETTING_TOPUP', name: 'Betting Wallet Top-Up', category: 'BETTING', customAmount: true },
+    { code: 'AJO_EXPRESS', name: 'AJO EXPRESS Thrift Contribution', category: 'THRIFT', customAmount: true },
+    { code: 'SAIL_CREDIT', name: 'SAIL Credit Facility Line', category: 'CREDIT', customAmount: true }
+];
 
 // =========================================================================
 // PERSISTENT STORAGE & JSON LEDGER HANDLERS
@@ -495,7 +510,8 @@ function appendMerchantTransaction(account, txItem) {
     account.transactions.unshift({
         id: txItem.reference || `TX-${Date.now()}`,
         date: new Date().toISOString(),
-        fundCustody: txItem.fundCustody || 'MERCHANT_RETAINED',
+        fundCustody: txItem.fundCustody || 'CORPORATE_SETTLED_LEDGER',
+        corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
         ...txItem
     });
 }
@@ -504,7 +520,7 @@ function getExpectedSettlementWindow(dateObj = new Date()) {
     const day = dateObj.getDay();
     return (day === 0 || day === 6)
         ? 'Next Business Day (Non-settlement weekend/holiday rule)'
-        : 'Within 24 hours (T+1) subject to processor clearing';
+        : 'Immediate VA settlement into Corporate Account (3006003043)';
 }
 
 function recordAuditTransaction(txRef, details = {}) {
@@ -517,7 +533,8 @@ function recordAuditTransaction(txRef, details = {}) {
         ...details,
         txRef,
         currency: 'NGN',
-        fundCustody: details.fundCustody || existing.fundCustody || 'MERCHANT_RETAINED',
+        corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+        fundCustody: details.fundCustody || existing.fundCustody || 'CORPORATE_SETTLED_LEDGER',
         settlementWindow: existing.settlementWindow || getExpectedSettlementWindow(new Date()),
         status: details.status || existing.status || 'SETTLED',
         disputeStatus: existing.disputeStatus || 'NONE',
@@ -530,7 +547,7 @@ function recordAuditTransaction(txRef, details = {}) {
 }
 
 // =========================================================================
-// FEE CALCULATION & PRINCIPAL-PRESERVING ENGINE
+// FEE CALCULATION & EXACT PRODUCT + GATEWAY CHARGE QUOTE ENGINE
 // =========================================================================
 
 function getBLSovereignFee(amount) {
@@ -555,7 +572,7 @@ function calculatePrescribedVaCharge(amount) {
 }
 
 function getSquadRailFee(amount, channel) {
-    const ch = (channel || 'pg').toLowerCase();
+    const ch = (channel || 'va').toLowerCase();
     const amt = parseFloat(amount);
     if (ch === 'va' || ch === 'virtual_account' || ch === 'virtual-account') {
         return Math.min(amt * 0.01, 1000.00);
@@ -576,8 +593,46 @@ function calculateTotalPayableAmount(principalAmount, channel = 'va') {
     return Math.ceil(amount + gatewayCharge + squadBase + squadVat);
 }
 
+function buildProductCheckoutQuote({ productCode, quantity = 1, rawAmount }) {
+    const code = String(productCode || 'VTU_AIRTIME').trim().toUpperCase();
+    const qty = Math.max(1, parseInt(quantity, 10) || 1);
+    const matchedProduct = PLATFORM_PRODUCTS.find((p) => p.code === code) || {
+        code,
+        name: code.replace(/_/g, ' '),
+        category: 'PRODUCT',
+        customAmount: true
+    };
+
+    const parsedAmt = parseFlexibleNairaAmount(rawAmount);
+    const unitOrBaseAmount = Number.isFinite(parsedAmt) && parsedAmt > 0
+        ? parsedAmt
+        : (Number(matchedProduct.unitPrice) || 0);
+    const productAmount = roundMoney(unitOrBaseAmount * (matchedProduct.unitPrice ? qty : 1));
+
+    if (!Number.isFinite(productAmount) || productAmount <= 0) {
+        return { valid: false, message: 'Enter a valid product amount greater than ₦0.00.' };
+    }
+
+    const gatewayCharge = calculatePrescribedVaCharge(productAmount);
+    const exactCustomerPayable = roundMoney(productAmount + gatewayCharge);
+
+    return {
+        valid: true,
+        productCode: matchedProduct.code,
+        productName: matchedProduct.name,
+        category: matchedProduct.category,
+        quantity: qty,
+        productAmount,
+        gatewayCharge,
+        exactCustomerPayable,
+        corporateSettlementAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+        corporateSettlementBank: CORPORATE_BENEFICIARY_BANK,
+        squadFeeNote: 'Squad VAM fee is collected on the virtual account rail; settled value lands directly in Corporate Account 3006003043 without re-sweeping.'
+    };
+}
+
 // =========================================================================
-// WALLET FUNDING & HARDENED WEBHOOK RECONCILIATION (RETAINED UNTIL SPENT)
+// WALLET FUNDING & HARDENED WEBHOOK RECONCILIATION (DIRECT CORPORATE VA)
 // =========================================================================
 
 function ensureMerchantForCredit({ phone, email, customerIdentifier, virtualNuban }) {
@@ -617,7 +672,7 @@ function ensureMerchantForCredit({ phone, email, customerIdentifier, virtualNuba
         virtualBank: MASTER_SQUAD_BANK,
         virtualAccountName: `ALL TIME BUSINESS LTD (${custId})`,
         vaStatus: cleanNuban ? 'LINKED_VA' : 'PROVISIONED_LOCAL',
-        fundCustody: 'MERCHANT_RETAINED',
+        fundCustody: 'CORPORATE_SETTLED_LEDGER',
         passwordHash: null,
         balance: 0,
         transactions: [],
@@ -642,13 +697,17 @@ function creditMerchantWallet({
     customerIdentifier,
     virtualNuban,
     amount,
+    processorFee = 0,
     reference,
     service = 'WALLET_FUNDING',
-    description = 'Gateway Ledger Wallet Credit - Retained Until Used'
+    description = 'VA Inflow Settled to Corporate Account 3006003043'
 }) {
-    const amt = roundMoney(parseMoneyNumber(amount));
+    const grossAmt = roundMoney(parseMoneyNumber(amount));
+    const railFee = roundMoney(Math.max(0, parseMoneyNumber(processorFee) || 0));
+    const amt = roundMoney(grossAmt - railFee);
+
     if (!Number.isFinite(amt) || amt <= 0) {
-        return { ok: false, statusCode: 400, message: 'Funding amount must be greater than ₦0.00.' };
+        return { ok: false, statusCode: 400, message: 'Funding net amount must be greater than ₦0.00.' };
     }
 
     const found = ensureMerchantForCredit({
@@ -688,20 +747,24 @@ function creditMerchantWallet({
     const nextBalance = roundMoney(Number(activeAccount.balance || 0) + amt);
 
     activeAccount.balance = nextBalance;
-    activeAccount.fundCustody = 'MERCHANT_RETAINED';
+    activeAccount.fundCustody = 'CORPORATE_SETTLED_LEDGER';
     activeAccount.updatedAt = new Date().toISOString();
 
     appendMerchantTransaction(activeAccount, {
         type: 'CREDIT',
         service,
         target: activeAccount.virtualNuban || merchantKey,
-        description,
+        description: railFee > 0
+            ? `${description} (Gross ₦${formatMoneyNgn(grossAmt)}, Squad Fee ₦${formatMoneyNgn(railFee)})`
+            : description,
         amount: amt,
+        grossAmount: grossAmt,
         principalAmount: amt,
+        processorFee: railFee,
         gatewayCharge: 0,
         newBalance: nextBalance,
         reference: txRef,
-        fundCustody: 'MERCHANT_RETAINED',
+        fundCustody: 'CORPORATE_SETTLED_LEDGER',
         status: 'SUCCESS'
     });
 
@@ -711,8 +774,10 @@ function creditMerchantWallet({
         merchantPhone: activeAccount.phone || merchantKey,
         virtualNuban: activeAccount.virtualNuban || '',
         amount: amt,
+        grossAmount: grossAmt,
         principalAmount: amt,
-        fundCustody: 'MERCHANT_RETAINED',
+        processorFee: railFee,
+        fundCustody: 'CORPORATE_SETTLED_LEDGER',
         credited: true,
         status: 'SUCCESS'
     });
@@ -725,9 +790,12 @@ function creditMerchantWallet({
         statusCode: 200,
         duplicate: false,
         reference: txRef,
+        grossAmount: grossAmt,
+        processorFee: railFee,
+        netCredited: amt,
         balance: nextBalance,
         merchant: activeAccount,
-        message: `Credited ₦${formatMoneyNgn(amt)} to ${activeAccount.merchantName || merchantKey} Gateway Ledger (Ref: ${txRef}). Retained until used.`
+        message: `Credited ₦${formatMoneyNgn(amt)} to ${activeAccount.merchantName || merchantKey} Gateway Ledger (Ref: ${txRef}). Already settled in Corporate Account ${CORPORATE_BENEFICIARY_ACCOUNT}.`
     };
 }
 
@@ -747,9 +815,10 @@ app.post(
                 customerIdentifier: body.customerIdentifier || body.customer_identifier,
                 virtualNuban: body.virtualNuban || body.nuban || body.accountNumber,
                 amount: body.amount,
+                processorFee: body.processorFee ?? body.squadFee ?? body.fee ?? 0,
                 reference: body.reference || body.txRef,
                 service: body.service || 'DIRECT_WALLET_FUNDING',
-                description: body.description || 'Gateway Ledger Top-Up - Retained Until Used'
+                description: body.description || 'VA Top-Up Settled in Corporate Account 3006003043'
             });
 
             if (!result.ok) {
@@ -765,7 +834,8 @@ app.post(
                 reference: result.reference,
                 balance: result.balance,
                 newBalance: result.balance,
-                fundCustody: 'MERCHANT_RETAINED',
+                fundCustody: 'CORPORATE_SETTLED_LEDGER',
+                corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
                 merchant: result.merchant,
                 message: result.message
             });
@@ -808,6 +878,12 @@ app.post(
                 ? roundMoney(looksLikeKobo ? parsedAmt / 100 : parsedAmt)
                 : NaN;
 
+            const rawFee = data.fee ?? data.squad_fee ?? body.processorFee ?? body.squadFee ?? 0;
+            const parsedFee = parseMoneyNumber(rawFee);
+            const processorFeeNgn = Number.isFinite(parsedFee) && parsedFee > 0
+                ? roundMoney(looksLikeKobo ? parsedFee / 100 : parsedFee)
+                : (body.applyDefaultSquadFee === true ? DEFAULT_SQUAD_VAM_FEE : 0);
+
             const txRef = String(
                 data.transaction_ref ||
                 data.reference ||
@@ -842,9 +918,10 @@ app.post(
                 customerIdentifier,
                 virtualNuban,
                 amount: amountNgn,
+                processorFee: processorFeeNgn,
                 reference: txRef,
                 service: 'SQUAD_VA_SETTLEMENT',
-                description: `VA Inflow (${virtualNuban || customerIdentifier || 'Squad'}) - Retained in Ledger`
+                description: `VA Inflow (${virtualNuban || customerIdentifier || 'Squad'}) -> Corporate ${CORPORATE_BENEFICIARY_ACCOUNT}`
             });
 
             if (!result.ok) {
@@ -858,7 +935,8 @@ app.post(
                 status: 'success',
                 reference: result.reference,
                 balance: result.balance,
-                fundCustody: 'MERCHANT_RETAINED',
+                fundCustody: 'CORPORATE_SETTLED_LEDGER',
+                corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
                 message: result.message
             });
         } catch (err) {
@@ -867,6 +945,172 @@ app.post(
         }
     }
 );
+
+// =========================================================================
+// PRODUCT + GATEWAY CHARGE QUOTE & EXACT PAYOUT SETTLEMENT ENDPOINTS
+// =========================================================================
+
+app.get(['/api/v1/products/quote', '/api/products/quote'], (req, res) => {
+    const quote = buildProductCheckoutQuote({
+        productCode: req.query.productCode || req.query.product || req.query.service,
+        quantity: req.query.quantity || req.query.qty || 1,
+        rawAmount: req.query.amount || req.query.price
+    });
+    if (!quote.valid) {
+        return res.status(400).json({ status: 'error', message: quote.message });
+    }
+    return res.status(200).json({ status: 'success', quote });
+});
+
+app.post(['/api/v1/products/pay', '/api/products/checkout', '/api/products/pay'], async (req, res) => {
+    try {
+        const body = req.body || {};
+        const quote = buildProductCheckoutQuote({
+            productCode: body.productCode || body.product || body.service,
+            quantity: body.quantity || body.qty || 1,
+            rawAmount: body.amount ?? body.productAmount ?? body.price
+        });
+        if (!quote.valid) {
+            return res.status(400).json({ status: 'error', message: quote.message });
+        }
+
+        const paymentMethod = String(body.paymentMethod || body.channel || 'gateway_wallet')
+            .trim()
+            .toLowerCase();
+        const found = findMerchantAccountByIdentifier({
+            phone: extractIdentifier(req),
+            email: body.email,
+            customerIdentifier: body.customerIdentifier,
+            virtualNuban: body.virtualNuban
+        });
+        const orderRef = `BLSG-PRD-${Date.now()}`;
+
+        if (paymentMethod === 'va' || paymentMethod === 'virtual_account' || paymentMethod === 'dynamic_nuban' || paymentMethod === 'transfer') {
+            const vaResult = await createDynamicSquadCheckoutVA({
+                orderRef,
+                serviceType: quote.productCode,
+                mobileNum: found.account?.phone || body.phone || '08000000000',
+                email: found.account?.email || body.email || 'checkout@alltimebusiness.com.ng',
+                dob: found.account?.dob,
+                bvn: found.account?.bvn,
+                gender: found.account?.gender,
+                address: found.account?.address
+            });
+
+            const pendingOrders = loadPendingOrders();
+            const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+            pendingOrders[orderRef] = {
+                orderRef,
+                serviceType: quote.productCode,
+                productName: quote.productName,
+                category: quote.category,
+                quantity: quote.quantity,
+                targetInput: body.targetInput || body.customerId || '',
+                merchantPhone: found.account?.phone || normalizePhoneNumber(body.phone || ''),
+                productAmount: quote.productAmount,
+                principalAmount: quote.productAmount,
+                gatewayCharge: quote.gatewayCharge,
+                exactCustomerPayable: quote.exactCustomerPayable,
+                expectedAmount: quote.exactCustomerPayable,
+                corporateSettlementAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+                virtualNuban: vaResult.nuban,
+                virtualBank: vaResult.bank,
+                accountName: vaResult.accountName,
+                expiresAt,
+                status: 'PENDING_PAYMENT',
+                createdAt: new Date().toISOString()
+            };
+            savePendingOrders(pendingOrders);
+
+            return res.status(200).json({
+                status: 'success',
+                paymentMethod: 'va',
+                orderRef,
+                quote,
+                checkout: {
+                    orderRef,
+                    productCode: quote.productCode,
+                    productName: quote.productName,
+                    productAmount: quote.productAmount,
+                    gatewayCharge: quote.gatewayCharge,
+                    exactCustomerPayable: quote.exactCustomerPayable,
+                    corporateSettlementAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+                    virtualNuban: vaResult.nuban,
+                    virtualBank: vaResult.bank,
+                    accountName: vaResult.accountName,
+                    expiresInMinutes: 15,
+                    expiresAt
+                },
+                message: `Pay exact ₦${formatMoneyNgn(quote.exactCustomerPayable)} (Product ₦${formatMoneyNgn(quote.productAmount)} + Gateway Charge ₦${formatMoneyNgn(quote.gatewayCharge)}) to ${vaResult.nuban}; settles straight to Corporate Account ${CORPORATE_BENEFICIARY_ACCOUNT}.`
+            });
+        }
+
+        if (!found.account || !found.key) {
+            return res.status(404).json({
+                status: 'error',
+                message: 'Merchant account not found. Sign in first or pay via Virtual Account (va).'
+            });
+        }
+
+        const merchantKey = found.key;
+        const activeAccount = found.map[merchantKey] || found.account;
+        const currentBal = roundMoney(activeAccount.balance || 0);
+        if (currentBal < quote.exactCustomerPayable) {
+            return res.status(400).json({
+                status: 'error',
+                message: `Insufficient Gateway Ledger balance (₦${formatMoneyNgn(currentBal)}) for exact total ₦${formatMoneyNgn(quote.exactCustomerPayable)} (Product ₦${formatMoneyNgn(quote.productAmount)} + Gateway Charge ₦${formatMoneyNgn(quote.gatewayCharge)}).`
+            });
+        }
+
+        const nextBalance = roundMoney(currentBal - quote.exactCustomerPayable);
+        activeAccount.balance = nextBalance;
+        activeAccount.updatedAt = new Date().toISOString();
+
+        appendMerchantTransaction(activeAccount, {
+            type: 'DEBIT',
+            service: quote.productCode,
+            target: body.targetInput || body.customerId || quote.productName,
+            description: `${quote.productName} (₦${formatMoneyNgn(quote.productAmount)}) + Gateway Charge (₦${formatMoneyNgn(quote.gatewayCharge)}) -> Corporate ${CORPORATE_BENEFICIARY_ACCOUNT}`,
+            amount: quote.exactCustomerPayable,
+            productAmount: quote.productAmount,
+            principalAmount: quote.productAmount,
+            gatewayCharge: quote.gatewayCharge,
+            corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+            newBalance: nextBalance,
+            reference: orderRef,
+            status: 'SUCCESS'
+        });
+
+        recordAuditTransaction(orderRef, {
+            type: 'PRODUCT_PURCHASE_WITH_GATEWAY_FEE',
+            service: quote.productCode,
+            merchantPhone: activeAccount.phone || merchantKey,
+            amount: quote.exactCustomerPayable,
+            productAmount: quote.productAmount,
+            principalAmount: quote.productAmount,
+            gatewayCharge: quote.gatewayCharge,
+            corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+            status: 'SETTLED_IN_CORPORATE_ACCOUNT'
+        });
+
+        found.map[merchantKey] = activeAccount;
+        saveAccounts(found.map);
+
+        return res.status(200).json({
+            status: 'success',
+            paymentMethod: 'gateway_wallet',
+            orderRef,
+            quote,
+            balance: nextBalance,
+            newBalance: nextBalance,
+            corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+            message: `Paid exact ₦${formatMoneyNgn(quote.exactCustomerPayable)} for ${quote.productName} (Gateway Charge: ₦${formatMoneyNgn(quote.gatewayCharge)}). Settled in Corporate Account ${CORPORATE_BENEFICIARY_ACCOUNT}.`
+        });
+    } catch (err) {
+        console.error('❌ Product Checkout Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to process product checkout.' });
+    }
+});
 
 // =========================================================================
 // SQUAD VIRTUAL ACCOUNT GENERATOR & DYNAMIC CHECKOUT VA
@@ -1352,7 +1596,7 @@ app.post(['/api/v1/ajo/enroll', '/api/v1/ajo/authenticate', '/api/ajo/enroll'], 
         }
 
         const rawAmount = body.dailyAmount ?? body.amount ?? body.contribution ?? 1000;
-        const dailyAmount = roundMoney(parseFloat(String(rawAmount).replace(/[^\d.]/g, '')));
+        const dailyAmount = roundMoney(parseFlexibleNairaAmount(rawAmount));
         if (!Number.isFinite(dailyAmount) || dailyAmount < 100) {
             return res.status(400).json({
                 status: 'error',
@@ -1667,8 +1911,8 @@ app.get(['/api/v1/newsletter/feed', '/api/newsletter/feed'], (req, res) => {
         items: [
             {
                 id: 'BLSG-NEWS-001',
-                title: '@BL SOVEREIGN GATEWAY — Virtual NUBAN & Ledger Settlement Active',
-                summary: 'Real-time merchant ledger tracking, SAIL Credit working capital, and AJO Express cycles.',
+                title: '@BL SOVEREIGN GATEWAY — Direct Corporate Settlement & Product Checkout Active',
+                summary: `VA inflows settle straight to Corporate Account ${CORPORATE_BENEFICIARY_ACCOUNT}; merchants fund VAs for products and exact gateway charges.`,
                 publishedAt: new Date().toISOString()
             }
         ]
@@ -1823,6 +2067,7 @@ app.post(['/api/v1/checkout/dynamic-account', '/api/checkout/dynamic-account'], 
             principalAmount: amt,
             gatewayCharge,
             expectedAmount,
+            corporateSettlementAccount: CORPORATE_BENEFICIARY_ACCOUNT,
             virtualNuban: vaResult.nuban,
             virtualBank: vaResult.bank,
             accountName: vaResult.accountName,
@@ -1841,6 +2086,7 @@ app.post(['/api/v1/checkout/dynamic-account', '/api/checkout/dynamic-account'], 
                 principalAmount: amt,
                 gatewayCharge,
                 expectedAmount,
+                corporateSettlementAccount: CORPORATE_BENEFICIARY_ACCOUNT,
                 virtualNuban: vaResult.nuban,
                 virtualBank: vaResult.bank,
                 accountName: vaResult.accountName,
@@ -1890,7 +2136,7 @@ app.all(
                     amount: creditAmt,
                     reference: orderRef,
                     service: order.serviceType || 'DYNAMIC_NUBAN_CHECKOUT',
-                    description: `Settled Checkout Order ${orderRef} - Retained in Ledger`
+                    description: `Settled Checkout Order ${orderRef} in Corporate ${CORPORATE_BENEFICIARY_ACCOUNT}`
                 });
 
                 order.status = fundRes.ok ? 'PAID' : 'SETTLEMENT_PENDING';
@@ -2189,7 +2435,7 @@ async function handleMerchantSignup(req, res) {
             virtualBank: vaInfo.bank,
             virtualAccountName: vaInfo.accountName,
             vaStatus: vaInfo.vaStatus,
-            fundCustody: 'MERCHANT_RETAINED',
+            fundCustody: 'CORPORATE_SETTLED_LEDGER',
             passwordHash,
             balance: initialBalance,
             transactions: forceZeroBalance ? [] : (Array.isArray(existing.transactions) ? existing.transactions : []),
@@ -2850,7 +3096,7 @@ app.get(['/api/v1/merchant/statement.pdf', '/api/merchant/statement.pdf'], (req,
         doc.pipe(res);
 
         doc.fillColor('#0f172a').fontSize(15).text('ALL TIME BUSINESS LTD (RC: 950444)', { continued: false });
-        doc.fillColor('#0284c7').fontSize(10).text('@BL SOVEREIGN GATEWAY — ACCOUNT STATEMENT (RETAINED MERCHANT FUNDS)', {
+        doc.fillColor('#0284c7').fontSize(10).text('@BL SOVEREIGN GATEWAY — ACCOUNT STATEMENT', {
             continued: false
         });
         doc.moveDown(0.6);
@@ -2924,12 +3170,16 @@ app.get(['/api/v1/merchant/statement.pdf', '/api/merchant/statement.pdf'], (req,
 
         doc.moveDown(1);
         doc.fontSize(8).fillColor('#64748b').text(
-            'Funds remain held in the merchant account until merchant-initiated withdrawal/transfer.',
+            `VA inflows settle directly into Corporate Account ${CORPORATE_BENEFICIARY_ACCOUNT} (${CORPORATE_BENEFICIARY_BANK}).`,
             36,
             doc.y
         );
 
         doc.end();
+    } catch (err) {
+        console.error('❌ Statement PDF Error:', err.message);
+        if (!res.headersSent) {
+            return res.status(500).json({ status: 'error', message: 'Unable to generate PDF bank statement.' });doc.end();
     } catch (err) {
         console.error('❌ Statement PDF Error:', err.message);
         if (!res.headersSent) {
@@ -2939,169 +3189,49 @@ app.get(['/api/v1/merchant/statement.pdf', '/api/merchant/statement.pdf'], (req,
 });
 
 // =========================================================================
-// BALANCE, CREDIT STATUS & DIAGNOSTIC ROUTES
+// PAGE ROUTES, HEALTH CHECK & SERVER STARTUP
 // =========================================================================
 
-app.get(['/api/v1/ajo/current-month', '/api/ajo/current-month'], (req, res) => {
-    try {
-        const cycle = getCurrentCalendarMonthDetails();
-        return res.status(200).json({
-            status: 'success',
-            monthName: cycle.monthName,
-            year: cycle.year,
-            daysInMonth: cycle.daysInMonth
-        });
-    } catch (err) {
-        console.error('❌ AJO Current Month Error:', err.message);
-        return res.status(500).json({ status: 'error', message: 'Unable to resolve active cycle month.' });
-    }
-});
+app.get(['/', '/index', '/index.html'], serveModuleFile('index.html'));
+app.get(['/dashboard', '/dashboard.html'], serveModuleFile('dashboard.html', 'index.html'));
+app.get(['/checkout', '/checkout.html'], serveModuleFile('checkout.html', 'index.html'));
+app.get(['/ajo', '/ajo.html'], serveModuleFile('ajo.html', 'index.html'));
+app.get(['/sail', '/sail.html'], serveModuleFile('sail.html', 'index.html'));
+app.get(['/betting', '/betting.html'], serveModuleFile('betting.html', 'index.html'));
 
-app.get([
-    '/api/v1/merchant/balance',
-    '/api/v1/merchant/balance/:identifier',
-    '/api/merchant/balance',
-    '/api/merchant/balance/:identifier'
-], (req, res) => {
-    try {
-        const found = findMerchantAccountByIdentifier({
-            phone: extractIdentifier(req),
-            email: req.query?.email,
-            customerIdentifier: req.query?.customerIdentifier,
-            virtualNuban: req.query?.virtualNuban
-        });
-        if (!found.account) {
-            return res.status(404).json({
-                status: 'error',
-                message: 'Merchant account not found. Please sign up once or sign in.'
-            });
-        }
-        const acc = found.account;
-        return res.status(200).json({
-            status: 'success',
-            balance: roundMoney(acc.balance || 0),
-            fundCustody: 'MERCHANT_RETAINED',
-            virtualNuban: acc.virtualNuban || '',
-            virtualBank: acc.virtualBank || MASTER_SQUAD_BANK,
-            vaStatus: acc.vaStatus || 'PROVISIONED_LOCAL',
-            merchant: acc
-        });
-    } catch (err) {
-        console.error('❌ Merchant Balance Error:', err.message);
-        return res.status(500).json({ status: 'error', message: 'Unable to fetch merchant balance.' });
-    }
-});
-
-app.get([
-    '/api/v1/credit/status',
-    '/api/v1/credit/status/:identifier',
-    '/api/credit/status',
-    '/api/credit/status/:identifier'
-], (req, res) => {
-    try {
-        const found = findMerchantAccountByIdentifier({
-            phone: extractIdentifier(req),
-            email: req.query?.email,
-            customerIdentifier: req.query?.customerIdentifier,
-            virtualNuban: req.query?.virtualNuban
-        });
-        const key = found.key || normalizePhoneNumber(extractIdentifier(req));
-        if (!key) {
-            return res.status(200).json({ status: 'success', creditStatus: 'NONE', latest: null });
-        }
-        const facilities = loadCreditFacilities();
-        const rawEntry = facilities[key];
-        const list = Array.isArray(rawEntry)
-            ? rawEntry
-            : (rawEntry && typeof rawEntry === 'object' ? [rawEntry] : []);
-        const latest = list[0] ? {
-            ...list[0],
-            requestedAmount: roundMoney(list[0].requestedAmount ?? list[0].facilityAmount ?? list[0].amount ?? 0),
-            facilityAmount: roundMoney(list[0].requestedAmount ?? list[0].facilityAmount ?? list[0].amount ?? 0)
-        } : null;
-        return res.status(200).json({
-            status: 'success',
-            creditStatus: latest ? latest.status : 'NONE',
-            latest
-        });
-    } catch (err) {
-        console.error('❌ Credit Status Error:', err.message);
-        return res.status(500).json({ status: 'error', message: 'Unable to fetch credit status.' });
-    }
-});
-
-app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
-    try {
-        const map = loadAccounts();
-        const accounts = Object.keys(map).map((k) => ({ key: k, ...(map[k] || {}) }));
-        return res.status(200).json({ status: 'success', accounts });
-    } catch (err) {
-        console.error('❌ Debug Ledger Error:', err.message);
-        return res.status(500).json({ status: 'error', message: 'Unable to read ledger debug data.' });
-    }
-});
-
-app.get('/health', (req, res) => {
+app.get(['/health', '/api/health', '/api/v1/health'], (req, res) => {
     return res.status(200).json({
         status: 'ok',
         service: '@BL SOVEREIGN GATEWAY',
+        entity: MASTER_SQUAD_ACCOUNT_NAME,
+        corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+        corporateBank: CORPORATE_BENEFICIARY_BANK,
+        squadBaseUrl: SQUAD_BASE_URL,
         dataDir: DATA_DIR,
         timestamp: new Date().toISOString()
     });
 });
 
-// =========================================================================
-// PORTAL & PAGE ROUTES
-// =========================================================================
-
-app.get(['/', '/dashboard', '/dashboard.html'], serveModuleFile('dashboard.html', 'index.html'));
-app.get(['/login', '/login.html'], serveModuleFile('login.html'));
-app.get(['/vtu-support', '/vtu-support.html'], serveModuleFile('vtu-support.html'));
-app.get(['/bill-payments', '/bill-payments.html'], serveModuleFile('bill-payments.html'));
-app.get(['/education-support', '/education-support.html'], serveModuleFile('education-support.html'));
-app.get(['/credit-support', '/credit-support.html'], serveModuleFile('credit-support.html'));
-app.get(['/newsletter', '/newsletter.html'], serveModuleFile('newsletter.html'));
-app.get(['/private', '/private.html'], serveModuleFile('private.html'));
-app.get(['/onboarding', '/onboarding.html'], serveModuleFile('onboarding.html', 'register.html'));
-
-app.get(['/betting-topup', '/betting-topup.html', '/betting-support', '/betting-support.html', '/betting'], (req, res) => {
-    const candidates = [
-        path.join(__dirname, 'public', 'betting.html'),
-        path.join(__dirname, 'betting.html'),
-        path.join(__dirname, 'public', 'betting-topup.html'),
-        path.join(__dirname, 'betting-topup.html'),
-        path.join(__dirname, 'public', 'betting-support.html'),
-        path.join(__dirname, 'betting-support.html')
-    ];
-    const found = candidates.find((p) => fs.existsSync(p));
-    if (found) return res.sendFile(found);
-    return res.status(404).send('Betting top-up page not found.');
+app.use((req, res) => {
+    return res.status(404).json({
+        status: 'error',
+        message: `Route ${req.method} ${req.originalUrl} not found.`
+    });
 });
 
-app.post(
-    [
-        '/api/v1/merchant/onboard',
-        '/api/v1/merchant/onboarding',
-        '/api/merchant/onboard',
-        '/api/merchant/onboarding',
-        '/api/onboard',
-        '/api/onboarding'
-    ],
-    handleMerchantSignup
-);
-
-if (!process.listenerCount('uncaughtException')) {
-    process.on('uncaughtException', (err) => {
-        console.error('💥 Uncaught Exception:', err.stack || err.message);
+app.use((err, req, res, next) => {
+    console.error('❌ Unhandled Server Error:', err.message || err);
+    if (res.headersSent) return next(err);
+    return res.status(500).json({
+        status: 'error',
+        message: 'Internal server error.'
     });
-}
-
-if (!process.listenerCount('unhandledRejection')) {
-    process.on('unhandledRejection', (reason) => {
-        console.error('💥 Unhandled Rejection:', reason);
-    });
-}
+});
 
 app.listen(PORT, () => {
-    console.log(`🏺 @BL SOVEREIGN GATEWAY server running on port ${PORT}`);
+    console.log(`✅ @BL SOVEREIGN GATEWAY running on port ${PORT}`);
+    console.log(`🏦 Corporate Settlement Account: ${CORPORATE_BENEFICIARY_ACCOUNT} (${CORPORATE_BENEFICIARY_BANK})`);
+    console.log(`📁 Persistent Data Directory: ${DATA_DIR}`);
 });
+
+module.exports = app;
