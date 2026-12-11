@@ -3,6 +3,7 @@
  * ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY - ONE-FIT-FOR-ALL SERVER
  * Entity: ALL TIME BUSINESS LTD (RC: 950444) | www.alltimebusiness.com.ng
  * Corporate Settlement Account: 3006003043 (GTBank)
+ * Virtual Account Reference: 5007913282 (Squad VAM)
  * ============================================================================
  */
 
@@ -15,6 +16,7 @@ try {
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const axios = require('axios');
 const bcrypt = require('bcryptjs');
 const { Resend } = require('resend');
@@ -47,7 +49,7 @@ app.use((req, res, next) => {
 });
 
 // =========================================================================
-// ENVIRONMENT VARIABLES & GATEWAY CREDENTIALS
+// ENVIRONMENT VARIABLES, SETTLEMENT CONFIG & GATEWAY CREDENTIALS
 // =========================================================================
 
 const SQUAD_SECRET_KEY = (process.env.SQUAD_SECRET_KEY || 'sandbox_sk_bb1ac0d875d528a9c353252737d522d9df7f667740c49130').trim();
@@ -62,6 +64,7 @@ const SQUAD_VA_PREFIX = (process.env.SQUAD_VA_PREFIX || 'ATBL').trim().toUpperCa
 const TERMII_API_KEY = (process.env.TERMII_API_KEY || '').trim();
 const TERMII_SENDER_ID = (process.env.TERMII_SENDER_ID || 'OE Alert').trim();
 
+// Primary Corporate Settlement Account (GTBank)
 const CORPORATE_BENEFICIARY_ACCOUNT = (process.env.CORPORATE_BENEFICIARY_ACCOUNT || '3006003043').replace(/\D/g, '') || '3006003043';
 const MERCHANT_VA_BENEFICIARY_ACCOUNT = (
     process.env.MERCHANT_VA_BENEFICIARY_ACCOUNT ||
@@ -79,6 +82,10 @@ const VAT_RATE = 0.075;
 const VA_CHARGE_PERCENT = Math.max(0, Number(process.env.VA_CHARGE_PERCENT || 0) || 0);
 const VA_CHARGE_CAP = Math.max(0, Number(process.env.VA_CHARGE_CAP || 0) || 0);
 const DEFAULT_SQUAD_VAM_FEE = Math.max(0, Number(process.env.SQUAD_VAM_FEE ?? 0.25) || 0);
+
+// =========================================================================
+// REFERENCE CATALOGS: BANKS, BOOKMAKERS, CABLE, EPINS & PLATFORM PRODUCTS
+// =========================================================================
 
 const NIGERIAN_BANKS = [
     "Access Bank Plc",
@@ -204,6 +211,14 @@ const PLATFORM_PRODUCTS = [
     { code: 'SAIL_CREDIT', name: 'SAIL Credit Facility Line', category: 'CREDIT', customAmount: true }
 ];
 
+const DISPUTE_REASONS = [
+    'DUPLICATE_CHARGE',
+    'UNRECOGNIZED_DEBIT',
+    'SERVICE_NOT_DELIVERED',
+    'INCORRECT_AMOUNT',
+    'OTHER'
+];
+
 // =========================================================================
 // PERSISTENT STORAGE & JSON LEDGER HANDLERS
 // =========================================================================
@@ -227,6 +242,8 @@ const PROCESSED_TXNS_FILE = path.join(DATA_DIR, 'processed_txns.json');
 const PENDING_ORDERS_FILE = path.join(DATA_DIR, 'pending_orders.json');
 const CREDIT_FACILITIES_FILE = path.join(DATA_DIR, 'credit_facilities.json');
 const AJO_PLANS_FILE = path.join(DATA_DIR, 'ajo_plans.json');
+const DISPUTES_FILE = path.join(DATA_DIR, 'disputes.json');
+const AUDIT_LOG_FILE = path.join(DATA_DIR, 'audit_events.json');
 
 function readJsonSafe(filePath, fallback) {
     try {
@@ -257,6 +274,25 @@ function loadCreditFacilities() { return readJsonSafe(CREDIT_FACILITIES_FILE, {}
 function saveCreditFacilities(facilities) { writeJsonSafe(CREDIT_FACILITIES_FILE, facilities); }
 function loadAjoPlans() { return readJsonSafe(AJO_PLANS_FILE, {}); }
 function saveAjoPlans(plans) { writeJsonSafe(AJO_PLANS_FILE, plans); }
+function loadDisputes() { return readJsonSafe(DISPUTES_FILE, {}); }
+function saveDisputes(disputes) { writeJsonSafe(DISPUTES_FILE, disputes); }
+function loadAuditEvents() { return readJsonSafe(AUDIT_LOG_FILE, []); }
+function saveAuditEvents(events) { writeJsonSafe(AUDIT_LOG_FILE, events); }
+
+function appendAuditEvent(eventType, payload = {}) {
+    const events = loadAuditEvents();
+    events.unshift({
+        eventId: `EVT-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        eventType,
+        corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+        timestamp: new Date().toISOString(),
+        ...payload
+    });
+    if (events.length > 5000) {
+        events.length = 5000;
+    }
+    saveAuditEvents(events);
+}
 
 // =========================================================================
 // OPTIONAL RESEND EMAIL & TERMII SMS DISPATCHERS
@@ -520,7 +556,7 @@ function getExpectedSettlementWindow(dateObj = new Date()) {
     const day = dateObj.getDay();
     return (day === 0 || day === 6)
         ? 'Next Business Day (Non-settlement weekend/holiday rule)'
-        : 'Immediate VA settlement into Corporate Account (3006003043)';
+        : `Immediate VA settlement into Corporate Account (${CORPORATE_BENEFICIARY_ACCOUNT})`;
 }
 
 function recordAuditTransaction(txRef, details = {}) {
@@ -543,6 +579,7 @@ function recordAuditTransaction(txRef, details = {}) {
         updatedAt: nowIso
     };
     saveProcessedTxns(txns);
+    appendAuditEvent('TX_RECORDED', { txRef, ...details });
     return txns[txRef];
 }
 
@@ -627,7 +664,7 @@ function buildProductCheckoutQuote({ productCode, quantity = 1, rawAmount }) {
         exactCustomerPayable,
         corporateSettlementAccount: CORPORATE_BENEFICIARY_ACCOUNT,
         corporateSettlementBank: CORPORATE_BENEFICIARY_BANK,
-        squadFeeNote: 'Squad VAM fee is collected on the virtual account rail; settled value lands directly in Corporate Account 3006003043 without re-sweeping.'
+        squadFeeNote: `Squad VAM fee is collected on the virtual account rail; settled value lands directly in Corporate Account ${CORPORATE_BENEFICIARY_ACCOUNT} without re-sweeping.`
     };
 }
 
@@ -662,7 +699,7 @@ function ensureMerchantForCredit({ phone, email, customerIdentifier, virtualNuba
 
     const createdAccount = {
         id: `MCH-${Date.now()}`,
-        merchantName: 'ALL TIME BUSINESS LTD',
+        merchantName: MASTER_SQUAD_ACCOUNT_NAME,
         customerIdentifier: custId,
         email: String(email || '').trim(),
         phone: cleanPhone || recordKey,
@@ -670,7 +707,7 @@ function ensureMerchantForCredit({ phone, email, customerIdentifier, virtualNuba
         settlementAccount: CORPORATE_BENEFICIARY_ACCOUNT,
         virtualNuban: cleanNuban || buildDedicatedFallbackNuban(cleanPhone, custId),
         virtualBank: MASTER_SQUAD_BANK,
-        virtualAccountName: `ALL TIME BUSINESS LTD (${custId})`,
+        virtualAccountName: `${MASTER_SQUAD_ACCOUNT_NAME} (${custId})`,
         vaStatus: cleanNuban ? 'LINKED_VA' : 'PROVISIONED_LOCAL',
         fundCustody: 'CORPORATE_SETTLED_LEDGER',
         passwordHash: null,
@@ -700,7 +737,7 @@ function creditMerchantWallet({
     processorFee = 0,
     reference,
     service = 'WALLET_FUNDING',
-    description = 'VA Inflow Settled to Corporate Account 3006003043'
+    description = `VA Inflow Settled to Corporate Account ${CORPORATE_BENEFICIARY_ACCOUNT}`
 }) {
     const grossAmt = roundMoney(parseMoneyNumber(amount));
     const railFee = roundMoney(Math.max(0, parseMoneyNumber(processorFee) || 0));
@@ -818,7 +855,7 @@ app.post(
                 processorFee: body.processorFee ?? body.squadFee ?? body.fee ?? 0,
                 reference: body.reference || body.txRef,
                 service: body.service || 'DIRECT_WALLET_FUNDING',
-                description: body.description || 'VA Top-Up Settled in Corporate Account 3006003043'
+                description: body.description || `VA Top-Up Settled in Corporate Account ${CORPORATE_BENEFICIARY_ACCOUNT}`
             });
 
             if (!result.ok) {
@@ -949,6 +986,15 @@ app.post(
 // =========================================================================
 // PRODUCT + GATEWAY CHARGE QUOTE & EXACT PAYOUT SETTLEMENT ENDPOINTS
 // =========================================================================
+
+app.get(['/api/v1/products', '/api/products'], (req, res) => {
+    return res.status(200).json({
+        status: 'success',
+        products: PLATFORM_PRODUCTS,
+        corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+        corporateBank: CORPORATE_BENEFICIARY_BANK
+    });
+});
 
 app.get(['/api/v1/products/quote', '/api/products/quote'], (req, res) => {
     const quote = buildProductCheckoutQuote({
@@ -2932,6 +2978,98 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
 });
 
 // =========================================================================
+// DISPUTES, AUDIT LEDGER & RECONCILIATION ENDPOINTS
+// =========================================================================
+
+app.post(['/api/v1/disputes/file', '/api/disputes/file'], async (req, res) => {
+    try {
+        const body = req.body || {};
+        const txRef = String(body.txRef || body.reference || body.transactionRef || '').trim();
+        const reason = String(body.reason || 'OTHER').trim().toUpperCase();
+        const details = String(body.details || body.description || '').trim();
+
+        if (!txRef) {
+            return res.status(400).json({ status: 'error', message: 'txRef is required to file a dispute.' });
+        }
+
+        const found = findMerchantAccountByIdentifier({
+            phone: extractIdentifier(req),
+            email: body.email,
+            customerIdentifier: body.customerIdentifier
+        });
+        const merchantKey = found.account?.phone || found.key || normalizePhoneNumber(body.phone || '') || 'UNASSIGNED';
+
+        const disputeId = `DSP-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        const nowIso = new Date().toISOString();
+        const disputesMap = loadDisputes();
+
+        const disputeRecord = {
+            disputeId,
+            txRef,
+            merchantPhone: merchantKey,
+            merchantName: found.account?.merchantName || MASTER_SQUAD_ACCOUNT_NAME,
+            reason: DISPUTE_REASONS.includes(reason) ? reason : 'OTHER',
+            details,
+            corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+            status: 'OPEN',
+            resolution: null,
+            createdAt: nowIso,
+            updatedAt: nowIso
+        };
+
+        disputesMap[disputeId] = disputeRecord;
+        saveDisputes(disputesMap);
+
+        const txns = loadProcessedTxns();
+        if (txns[txRef]) {
+            txns[txRef].disputeStatus = 'OPEN';
+            txns[txRef].disputeId = disputeId;
+            txns[txRef].updatedAt = nowIso;
+            saveProcessedTxns(txns);
+        }
+
+        appendAuditEvent('DISPUTE_FILED', disputeRecord);
+
+        if (found.account?.email) {
+            await dispatchEmail(
+                found.account.email,
+                `Dispute Logged (${disputeId}) — ${txRef}`,
+                `<p>Dispute <strong>${disputeId}</strong> has been logged for transaction <strong>${txRef}</strong> (${disputeRecord.reason}).</p>`
+            );
+        }
+
+        return res.status(201).json({
+            status: 'success',
+            dispute: disputeRecord
+        });
+    } catch (err) {
+        console.error('❌ Dispute File Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to file dispute.' });
+    }
+});
+
+app.get(['/api/v1/disputes', '/api/disputes'], (req, res) => {
+    const disputesMap = loadDisputes();
+    const list = Object.values(disputesMap || {}).sort(
+        (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+    );
+    return res.status(200).json({ status: 'success', disputes: list });
+});
+
+app.get(['/api/v1/audit/transactions', '/api/audit/transactions'], (req, res) => {
+    const txns = loadProcessedTxns();
+    const list = Object.values(txns || {}).sort(
+        (a, b) => new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime()
+    );
+    return res.status(200).json({
+        status: 'success',
+        corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+        count: list.length,
+        transactions: list
+    });
+});
+
+// =========================================================================
 // DATE-RANGE PDF BANK STATEMENT GENERATOR
 // =========================================================================
 
@@ -3029,7 +3167,7 @@ function buildFilteredStatement({ account, merchantKey, fromStr, toStr }) {
 function buildMinimalFallbackPdfBuffer(stmt) {
     const escapePdf = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
     const lines = [
-        'ALL TIME BUSINESS LTD (RC: 950444) - @BL SOVEREIGN GATEWAY STATEMENT',
+        `${MASTER_SQUAD_ACCOUNT_NAME} (RC: 950444) - @BL SOVEREIGN GATEWAY STATEMENT`,
         `Account: ${stmt.accountName} (${stmt.accountNumber}) | Period: ${stmt.fromLabel} to ${stmt.toLabel}`,
         `Opening: NGN ${formatMoneyNgn(stmt.openingBalance)} | Withdrawals: NGN ${formatMoneyNgn(stmt.totalWithdrawals)}`,
         `Lodgements: NGN ${formatMoneyNgn(stmt.totalLodgements)} | Closing: NGN ${formatMoneyNgn(stmt.closingBalance)}`,
@@ -3095,7 +3233,7 @@ app.get(['/api/v1/merchant/statement.pdf', '/api/merchant/statement.pdf'], (req,
         const doc = new PDFDocument({ margin: 36, size: 'A4' });
         doc.pipe(res);
 
-        doc.fillColor('#0f172a').fontSize(15).text('ALL TIME BUSINESS LTD (RC: 950444)', { continued: false });
+        doc.fillColor('#0f172a').fontSize(15).text(`${MASTER_SQUAD_ACCOUNT_NAME} (RC: 950444)`, { continued: false });
         doc.fillColor('#0284c7').fontSize(10).text('@BL SOVEREIGN GATEWAY — ACCOUNT STATEMENT', {
             continued: false
         });
@@ -3176,10 +3314,6 @@ app.get(['/api/v1/merchant/statement.pdf', '/api/merchant/statement.pdf'], (req,
         );
 
         doc.end();
-    } catch (err) {
-        console.error('❌ Statement PDF Error:', err.message);
-        if (!res.headersSent) {
-            return res.status(500).json({ status: 'error', message: 'Unable to generate PDF bank statement.' });doc.end();
     } catch (err) {
         console.error('❌ Statement PDF Error:', err.message);
         if (!res.headersSent) {
