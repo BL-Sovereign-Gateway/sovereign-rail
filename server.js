@@ -3326,6 +3326,13 @@ app.get(['/api/v1/merchant/statement.pdf', '/api/merchant/statement.pdf'], (req,
 // PAGE ROUTES, HEALTH CHECK & SERVER STARTUP
 // =========================================================================
 
+app.get(['/login', '/login.html', '/signin', '/signin.html'], serveModuleFile('login.html', 'index.html'));
+app.get(['/credit-support', '/credit-support.html'], serveModuleFile('credit-support.html', 'index.html'));
+app.get(['/vtu-support', '/vtu-support.html'], serveModuleFile('vtu-support.html', 'index.html'));
+app.get(['/bill-payments', '/bill-payments.html'], serveModuleFile('bill-payments.html', 'index.html'));
+app.get(['/education-support', '/education-support.html'], serveModuleFile('education-support.html', 'index.html'));
+app.get(['/betting-topup', '/betting-topup.html'], serveModuleFile('betting-topup.html', 'index.html'));
+
 app.get(['/', '/index', '/index.html'], serveModuleFile('index.html'));
 app.get(['/dashboard', '/dashboard.html'], serveModuleFile('dashboard.html', 'index.html'));
 app.get(['/checkout', '/checkout.html'], serveModuleFile('checkout.html', 'index.html'));
