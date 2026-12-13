@@ -4689,10 +4689,6 @@ app.use((err, req, res, next) => {
   console.log("[Dashboard API] Aligned /api/v1/webhook/squad and /api/v1/* dashboard routes.");
 })();
 
-git add server.js
-git commit -m "Mount persistent store, Squad webhook, and /api/v1 routes ahead of catch-alls"
-git push origin main
-
 app.listen(PORT, () => {
     console.log(`✅ @BL SOVEREIGN GATEWAY running on port ${PORT}`);
     console.log(`🏦 Corporate Settlement Account: ${CORPORATE_BENEFICIARY_ACCOUNT} (${CORPORATE_BENEFICIARY_BANK})`);
