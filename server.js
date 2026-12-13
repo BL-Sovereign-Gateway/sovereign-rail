@@ -4241,6 +4241,287 @@ app.use((err, req, res, next) => {
   console.log("[PairGate] Routes registered cleanly.");
 })();
 
+// ============================================================================
+// SQUAD INCOMING VIRTUAL ACCOUNT WEBHOOK HANDLER + LEDGER CREDIT
+// Entity: ALL TIME BUSINESS LTD (RC: 950444)
+// Endpoint: POST /api/webhooks/squad
+// Paste directly above `app.listen(...)` in `server.js` (after `app.use(...)` and
+// after `global.blsgStorage` is initialized).
+// ============================================================================
+(() => {
+  if (typeof app === "undefined" || typeof app.post !== "function") {
+    console.warn("[Squad Webhook] Express `app` not in scope; skipping route.");
+    return;
+  }
+
+  const crypto = require("crypto");
+
+  const SQUAD_WEBHOOK_SECRET = String(
+    process.env.SQUAD_WEBHOOK_SECRET ||
+      process.env.SQUAD_LIVE_SECRET_KEY ||
+      process.env.SQUAD_SECRET_KEY ||
+      ""
+  ).trim();
+
+  // Ensure persistent storage maps exist even if called standalone
+  const storage = global.blsgStorage || {};
+  const merchantVas = storage.merchantVas || new Map();
+  const merchants = storage.merchants || new Map();
+  const transactions = storage.transactions || new Map();
+
+  function verifySquadSignature(rawBodyBufferOrString, signatureHeader) {
+    if (!SQUAD_WEBHOOK_SECRET) {
+      // Allow testing if secret is not yet set, while logging a warning
+      console.warn("[Squad Webhook] No SQUAD_WEBHOOK_SECRET / SQUAD_SECRET_KEY set; skipping signature check.");
+      return true;
+    }
+    if (!signatureHeader) return false;
+
+    const rawStr = Buffer.isBuffer(rawBodyBufferOrString)
+      ? rawBodyBufferOrString.toString("utf8")
+      : typeof rawBodyBufferOrString === "string"
+      ? rawBodyBufferOrString
+      : JSON.stringify(rawBodyBufferOrString || {});
+
+    const expectedHex = crypto
+      .createHmac("sha512", SQUAD_WEBHOOK_SECRET)
+      .update(rawStr)
+      .digest("hex");
+
+    const received = String(signatureHeader).trim().toLowerCase();
+    const expected = expectedHex.toLowerCase();
+
+    if (received.length !== expected.length) return false;
+    return crypto.timingSafeEqual(Buffer.from(received), Buffer.from(expected));
+  }
+
+  function findMerchantByVaOrIdentifier(vaNumber, customerIdentifier) {
+    const cleanVa = String(vaNumber || "").trim();
+    const cleanId = String(customerIdentifier || "").trim();
+
+    if (cleanVa && typeof merchantVas.entries === "function") {
+      for (const [key, record] of merchantVas.entries()) {
+        const recVa = String(
+          record?.virtual_account_number || record?.nuban || record?.account_number || ""
+        ).trim();
+        const recId = String(record?.customer_identifier || record?.customerIdentifier || key || "").trim();
+        if (recVa && recVa === cleanVa) {
+          return {
+            customerIdentifier: recId || cleanId || cleanVa,
+            vaNumber: cleanVa,
+            vaRecord: record,
+          };
+        }
+      }
+    }
+
+    if (cleanId) {
+      const vaRec = typeof merchantVas.get === "function" ? merchantVas.get(cleanId) : null;
+      return {
+        customerIdentifier: cleanId,
+        vaNumber: cleanVa || String(vaRec?.virtual_account_number || vaRec?.nuban || "").trim(),
+        vaRecord: vaRec || null,
+      };
+    }
+
+    if (cleanVa) {
+      return {
+        customerIdentifier: cleanVa,
+        vaNumber: cleanVa,
+        vaRecord: null,
+      };
+    }
+
+    return null;
+  }
+
+  function creditMerchantLedger({ customerIdentifier, vaNumber, amountNaira, reference, eventType, rawPayload }) {
+    const existingMerchant =
+      (typeof merchants.get === "function" && merchants.get(customerIdentifier)) || {
+        customer_identifier: customerIdentifier,
+        virtual_account_number: vaNumber || "",
+        balance: 0,
+        ledger_balance: 0,
+        created_at: new Date().toISOString(),
+      };
+
+    const currentBalance = Number(
+      existingMerchant.balance ?? existingMerchant.ledger_balance ?? 0
+    );
+    const creditAmount = Number(amountNaira || 0);
+    const nextBalance = Number((currentBalance + creditAmount).toFixed(2));
+
+    const updatedMerchant = {
+      ...existingMerchant,
+      customer_identifier: customerIdentifier,
+      virtual_account_number: vaNumber || existingMerchant.virtual_account_number || "",
+      balance: nextBalance,
+      ledger_balance: nextBalance,
+      last_credit_at: new Date().toISOString(),
+      last_reference: reference,
+    };
+
+    if (typeof merchants.set === "function") {
+      merchants.set(customerIdentifier, updatedMerchant);
+    }
+
+    const txRecord = {
+      reference,
+      event: eventType,
+      customer_identifier: customerIdentifier,
+      virtual_account_number: vaNumber || "",
+      amount: creditAmount,
+      currency: "NGN",
+      balance_before: currentBalance,
+      balance_after: nextBalance,
+      status: "CREDITED",
+      credited_at: new Date().toISOString(),
+      raw: rawPayload,
+    };
+
+    if (typeof transactions.set === "function") {
+      transactions.set(reference, txRecord);
+    }
+
+    return { merchant: updatedMerchant, transaction: txRecord };
+  }
+
+  // POST /api/webhooks/squad
+  app.post("/api/webhooks/squad", async (req, res) => {
+    try {
+      const signature =
+        req.headers["x-squad-signature"] ||
+        req.headers["X-Squad-Signature"] ||
+        "";
+
+      const rawSource = req.rawBody || req.body;
+      if (!verifySquadSignature(rawSource, signature)) {
+        console.warn("[Squad Webhook] Invalid signature rejected.");
+        return res.status(401).json({ ok: false, error: "Invalid Squad signature" });
+      }
+
+      const payload = req.body || {};
+      const eventType = String(
+        payload.Event || payload.event || payload.event_type || "virtual_account.transfer"
+      ).trim();
+
+      const data = payload.Body || payload.body || payload.data || payload;
+
+      const reference = String(
+        data.transaction_reference ||
+          data.reference ||
+          data.payment_reference ||
+          data.session_id ||
+          ""
+      ).trim();
+
+      const vaNumber = String(
+        data.virtual_account_number ||
+          data.account_number ||
+          data.recipient_account ||
+          data.destination_account ||
+          ""
+      ).trim();
+
+      const customerIdentifier = String(
+        data.customer_identifier || data.customerIdentifier || ""
+      ).trim();
+
+      // Squad amounts are often in kobo (principal_amount / amount); normalize cleanly
+      const rawAmount = Number(
+        data.principal_amount ?? data.amount ?? data.settled_amount ?? 0
+      );
+      const isExplicitKobo =
+        typeof data.is_kobo === "boolean"
+          ? data.is_kobo
+          : Number.isInteger(rawAmount) && rawAmount >= 1000 && !String(data.amount ?? "").includes(".");
+      const amountNaira = isExplicitKobo ? Number((rawAmount / 100).toFixed(2)) : Number(rawAmount.toFixed(2));
+
+      if (!reference) {
+        return res.status(400).json({ ok: false, error: "Missing transaction reference in webhook payload" });
+      }
+
+      // Idempotency guard: never double-credit the same transaction reference
+      if (typeof transactions.has === "function" && transactions.has(reference)) {
+        return res.status(200).json({
+          ok: true,
+          duplicate: true,
+          reference,
+          message: "Transaction already credited",
+        });
+      }
+
+      if (!Number.isFinite(amountNaira) || amountNaira <= 0) {
+        return res.status(400).json({ ok: false, error: "Invalid or non-positive transfer amount" });
+      }
+
+      const matched = findMerchantByVaOrIdentifier(vaNumber, customerIdentifier);
+      if (!matched || !matched.customerIdentifier) {
+        console.warn(`[Squad Webhook] Unmatched VA/identifier for ref ${reference}: va=${vaNumber}, id=${customerIdentifier}`);
+        return res.status(200).json({
+          ok: true,
+          unmatched: true,
+          reference,
+          virtual_account_number: vaNumber,
+          message: "Webhook received; no matching merchant VA found yet",
+        });
+      }
+
+      const result = creditMerchantLedger({
+        customerIdentifier: matched.customerIdentifier,
+        vaNumber: matched.vaNumber,
+        amountNaira,
+        reference,
+        eventType,
+        rawPayload: payload,
+      });
+
+      console.log(
+        `[Squad Webhook] Credited NGN ${amountNaira.toFixed(2)} to VA ${matched.vaNumber || matched.customerIdentifier} (ref: ${reference}). New balance: NGN ${result.merchant.balance.toFixed(2)}`
+      );
+
+      return res.status(200).json({
+        ok: true,
+        duplicate: false,
+        reference,
+        customer_identifier: matched.customerIdentifier,
+        virtual_account_number: matched.vaNumber,
+        credited_amount: amountNaira,
+        new_balance: result.merchant.balance,
+      });
+    } catch (err) {
+      console.error("[Squad Webhook] Processing error:", err);
+      return res.status(500).json({
+        ok: false,
+        error: "Failed to process Squad webhook",
+        details: err?.message || "Unknown error",
+      });
+    }
+  });
+
+  // Helper endpoint to inspect a merchant's persisted balance & VA
+  app.get("/api/ledger/merchant/:customerIdentifier", (req, res) => {
+    const id = String(req.params.customerIdentifier || "").trim();
+    const merchant = typeof merchants.get === "function" ? merchants.get(id) : null;
+    const va = typeof merchantVas.get === "function" ? merchantVas.get(id) : null;
+
+    if (!merchant && !va) {
+      return res.status(404).json({ ok: false, error: "Merchant not found in persistent store" });
+    }
+
+    return res.json({
+      ok: true,
+      customer_identifier: id,
+      virtual_account_number: va?.virtual_account_number || va?.nuban || merchant?.virtual_account_number || "",
+      balance: Number(merchant?.balance ?? merchant?.ledger_balance ?? 0),
+      merchant: merchant || null,
+      va: va || null,
+    });
+  });
+
+  console.log("[Squad Webhook] Incoming VA webhook & ledger routes registered at POST /api/webhooks/squad");
+})();
+
 app.listen(PORT, () => {
     console.log(`✅ @BL SOVEREIGN GATEWAY running on port ${PORT}`);
     console.log(`🏦 Corporate Settlement Account: ${CORPORATE_BENEFICIARY_ACCOUNT} (${CORPORATE_BENEFICIARY_BANK})`);
