@@ -1307,6 +1307,16 @@ async function createSquadVirtualAccount(input = {}) {
     }
 }
 
+async function generateMerchantVirtualAccount(merchantData = {}) {
+    return createSquadVirtualAccount({
+        ...merchantData,
+        account_type:
+            merchantData.account_type ||
+            merchantData.accountType ||
+            "business"
+    });
+}
+
 // =========================================================================
 // AJO EXPRESS THRIFT DESK (ONE-FIT-FOR-ALL)
 // =========================================================================
