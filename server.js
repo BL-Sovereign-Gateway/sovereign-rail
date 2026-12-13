@@ -4127,7 +4127,7 @@ app.post("/api/webhooks/pairgate", (req, res) => {
   return res.status(200).json({ received: true, reference: reference || null });
 });
 
-app.use(require("./pairgate-rail"));
+pairgate-app-routes.js
 
 app.listen(PORT, () => {
     console.log(`✅ @BL SOVEREIGN GATEWAY running on port ${PORT}`);
