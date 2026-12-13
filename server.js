@@ -4666,7 +4666,7 @@ app.use((err, req, res, next) => {
     });
   });
 
-  /app.get("/api/v1/debug/ledger", (req, res) => {
+  app.get("/api/v1/debug/ledger", (req, res) => {
   const allMerchants = typeof merchants.entries === "function" ? Array.from(merchants.entries()) : [];
   const allVas = typeof merchantVas.entries === "function" ? Array.from(merchantVas.entries()) : [];
   const allTx = typeof transactions.entries === "function" ? Array.from(transactions.entries()) : [];
