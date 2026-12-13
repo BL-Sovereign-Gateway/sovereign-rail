@@ -2569,6 +2569,10 @@ async function handleMerchantSignup(req, res) {
             ? 0
             : roundMoney(existing.balance ?? 0);
 
+        git add server.js
+git commit -m "Update merchant signup and dashboard API routes in server.js"
+git push origin main
+        
         const merchantRecord = {
             id: existing.id || `MCH-${Date.now()}`,
             merchantName,
