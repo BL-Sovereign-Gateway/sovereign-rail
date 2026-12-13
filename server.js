@@ -3075,650 +3075,6 @@ app.get(['/api/v1/audit/transactions', '/api/audit/transactions'], (req, res) =>
     });
 });
 
-/**
- * ============================================================================
- * PAIRGATE RAIL MODULE FOR @BL SOVEREIGN GATEWAY (RAILWAY SAFE)
- * Entity: ALL TIME BUSINESS LTD (RC: 950444)
- * Corporate Settlement Account: 3006003043 (GTBank)
- * ============================================================================
- */
-
-const express = require("express");
-const crypto = require("crypto");
-const axios = require("axios");
-
-const router = express.Router();
-
-const PAIRGATE_API_KEY = (
-  process.env.PAIRGATE_LIVE_KEY ||
-  process.env.PAIRGATE_API_KEY ||
-  ""
-).trim();
-
-const PAIRGATE_BASE_URL = (
-  process.env.PAIRGATE_BASE_URL ||
-  "https://pairgate.com/api/v1"
-).replace(/\/+$/, "");
-
-const PAIRGATE_USE_TEST = String(process.env.PAIRGATE_TEST_MODE || "false").toLowerCase() === "true";
-const PAIRGATE_WEBHOOK_SECRET = (process.env.PAIRGATE_WEBHOOK_SECRET || "").trim();
-const PAIRGATE_CALLBACK_URL = (process.env.PAIRGATE_CALLBACK_URL || "").trim();
-
-const PG_PATHS = {
-  walletBalance: process.env.PAIRGATE_PATH_WALLET || "/wallet/balance",
-  providers: process.env.PAIRGATE_PATH_PROVIDERS || "/providers",
-  txStatus: process.env.PAIRGATE_PATH_TX_STATUS || "/transactions/status",
-  airtimePurchase: process.env.PAIRGATE_PATH_AIRTIME || "/airtime/purchase",
-  dataPlans: process.env.PAIRGATE_PATH_DATA_PLANS || "/data-plans",
-  dataPurchase: process.env.PAIRGATE_PATH_DATA_PURCHASE || "/data/purchase",
-  cablePackages: process.env.PAIRGATE_PATH_CABLE_PACKAGES || "/cable/packages",
-  cableVerify: process.env.PAIRGATE_PATH_CABLE_VERIFY || "/cable/verify",
-  cablePurchase: process.env.PAIRGATE_PATH_CABLE_PURCHASE || "/cable/purchase",
-  electricityProviders: process.env.PAIRGATE_PATH_ELEC_PROVIDERS || "/electricity/providers",
-  electricityVerify: process.env.PAIRGATE_PATH_ELEC_VERIFY || "/electricity/verify",
-  electricityPurchase: process.env.PAIRGATE_PATH_ELEC_PURCHASE || "/electricity/purchase",
-  epinDenominations: process.env.PAIRGATE_PATH_EPIN_DENOMS || "/epin/denominations",
-  epinPurchase: process.env.PAIRGATE_PATH_EPIN_PURCHASE || "/epin/purchase",
-  educationProviders: process.env.PAIRGATE_PATH_EDU_PROVIDERS || "/education/providers",
-  educationPurchase: process.env.PAIRGATE_PATH_EDU_PURCHASE || "/education/purchase",
-  bettingProviders: process.env.PAIRGATE_PATH_BETTING_PROVIDERS || "/betting/providers",
-  bettingVerify: process.env.PAIRGATE_PATH_BETTING_VERIFY || "/bet/verify",
-  bettingPurchase: process.env.PAIRGATE_PATH_BETTING_PURCHASE || "/bet/purchase",
-};
-
-const recentPairgateTx = new Map();
-
-function generateReference(prefix = "PG") {
-  return `${prefix}_${Date.now()}_${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
-}
-
-function resolvePairgateUrl(routePath, { allowTestPrefix = true } = {}) {
-  const cleanPath = routePath.startsWith("/") ? routePath : `/${routePath}`;
-  if (PAIRGATE_USE_TEST && allowTestPrefix) {
-    return `${PAIRGATE_BASE_URL}/test${cleanPath}`;
-  }
-  return `${PAIRGATE_BASE_URL}${cleanPath}`;
-}
-
-function createPairgateClient() {
-  if (!PAIRGATE_API_KEY) {
-    throw new Error("Missing PAIRGATE_LIVE_KEY or PAIRGATE_API_KEY in Railway environment variables");
-  }
-  return axios.create({
-    timeout: 25000,
-    headers: {
-      Authorization: `Bearer ${PAIRGATE_API_KEY}`,
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      "Cache-Control": "no-cache",
-    },
-  });
-}
-
-async function callPairgateGet(routePath, params = {}, opts = {}) {
-  const client = createPairgateClient();
-  const url = resolvePairgateUrl(routePath, { allowTestPrefix: false, ...opts });
-  const response = await client.get(url, { params });
-  return response.data;
-}
-
-async function callPairgatePost(routePath, body = {}, opts = {}) {
-  const client = createPairgateClient();
-  const url = resolvePairgateUrl(routePath, { allowTestPrefix: true, ...opts });
-  const response = await client.post(url, body);
-  return response.data;
-}
-
-function extractWalletBalance(payload) {
-  if (!payload || typeof payload !== "object") return null;
-  const candidates = [
-    payload.balance,
-    payload.wallet_balance,
-    payload.walletBalance,
-    payload.data?.balance,
-    payload.data?.wallet_balance,
-    payload.data?.walletBalance,
-  ];
-  for (const raw of candidates) {
-    if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
-      const num = Number(String(raw).replace(/,/g, ""));
-      return Number.isFinite(num) ? num : String(raw);
-    }
-  }
-  return null;
-}
-
-function extractBalancesAfterTx(payload) {
-  const src = payload?.data && typeof payload.data === "object" ? payload.data : payload;
-  return {
-    balanceBefore: src?.balance_before ?? src?.balanceBefore ?? null,
-    balanceAfter: src?.balance_after ?? src?.balanceAfter ?? null,
-  };
-}
-
-function normalizeStatus(payload) {
-  const raw = String(
-    payload?.status ??
-      payload?.data?.status ??
-      payload?.order_status ??
-      payload?.transaction_status ??
-      ""
-  )
-    .trim()
-    .toUpperCase();
-
-  if (["SUCCESS", "SUCCESSFUL", "COMPLETED", "APPROVED", "PAID", "TRUE"].includes(raw)) {
-    return "COMPLETED";
-  }
-  if (["PENDING", "PROCESSING", "QUEUED", "INITIATED"].includes(raw)) {
-    return "PROCESSING";
-  }
-  if (payload?.success === true || payload?.ok === true) {
-    return "COMPLETED";
-  }
-  return raw || "UNKNOWN";
-}
-
-function saveTx(reference, record) {
-  const prev = recentPairgateTx.get(reference) || {};
-  const merged = {
-    ...prev,
-    ...record,
-    reference,
-    provider: "pairgate",
-    updatedAt: new Date().toISOString(),
-  };
-  recentPairgateTx.set(reference, merged);
-  return merged;
-}
-
-router.get("/api/gateway/readiness", async (req, res) => {
-  const envCheck = {
-    PAIRGATE_LIVE_KEY_OR_API_KEY: Boolean(PAIRGATE_API_KEY),
-    PAIRGATE_BASE_URL: Boolean(PAIRGATE_BASE_URL),
-    PAIRGATE_CALLBACK_URL: Boolean(PAIRGATE_CALLBACK_URL),
-    PAIRGATE_WEBHOOK_SECRET: Boolean(PAIRGATE_WEBHOOK_SECRET),
-  };
-
-  if (!PAIRGATE_API_KEY) {
-    return res.status(503).json({
-      ok: false,
-      ready: false,
-      provider: "pairgate",
-      envCheck,
-      error: "PAIRGATE_LIVE_KEY or PAIRGATE_API_KEY must be configured on Railway",
-    });
-  }
-
-  try {
-    const data = await callPairgateGet(PG_PATHS.walletBalance);
-    const walletBalance = extractWalletBalance(data);
-    return res.json({
-      ok: true,
-      ready: true,
-      provider: "pairgate",
-      walletBalance,
-      balance: walletBalance,
-      envCheck,
-      providerResponse: data,
-    });
-  } catch (err) {
-    return res.status(502).json({
-      ok: false,
-      ready: false,
-      provider: "pairgate",
-      envCheck,
-      error: "Failed to fetch PairGate wallet balance",
-      details: err.response?.data || err.message,
-    });
-  }
-});
-
-router.get(["/api/gateway/wallet-balance", "/api/v1/pairgate/wallet-balance"], async (req, res) => {
-  try {
-    const data = await callPairgateGet(PG_PATHS.walletBalance);
-    const walletBalance = extractWalletBalance(data);
-    return res.json({
-      ok: true,
-      success: true,
-      provider: "pairgate",
-      walletBalance,
-      balance: walletBalance,
-      data,
-    });
-  } catch (err) {
-    return res.status(502).json({
-      ok: false,
-      success: false,
-      provider: "pairgate",
-      error: err.response?.data || err.message,
-    });
-  }
-});
-
-router.get("/api/gateway/providers", async (req, res) => {
-  try {
-    const data = await callPairgateGet(PG_PATHS.providers, req.query || {});
-    return res.json({ ok: true, provider: "pairgate", data });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.get("/api/gateway/transactions/:reference", async (req, res) => {
-  const { reference } = req.params;
-  const cached = recentPairgateTx.get(reference) || null;
-  try {
-    const data = await callPairgateGet(PG_PATHS.txStatus, { reference });
-    const updated = saveTx(reference, {
-      status: normalizeStatus(data),
-      ...extractBalancesAfterTx(data),
-      providerResponse: data,
-    });
-    return res.json({ ok: true, transaction: updated });
-  } catch (err) {
-    if (cached) {
-      return res.json({ ok: true, transaction: cached, warning: err.message });
-    }
-    return res.status(404).json({ ok: false, error: "Transaction not found", details: err.message });
-  }
-});
-
-router.post("/api/gateway/airtime", async (req, res) => {
-  try {
-    const providerId = req.body.provider_id || req.body.providerId || req.body.mobileNetwork;
-    const amount = Number(req.body.amount);
-    const recipient = req.body.recipient || req.body.mobileNumber || req.body.phoneNo;
-    const reference = req.body.reference || req.body.requestId || generateReference("AIR");
-
-    if (!providerId || !Number.isFinite(amount) || amount <= 0 || !recipient) {
-      return res.status(400).json({ ok: false, error: "provider_id, positive amount, and recipient are required" });
-    }
-
-    const data = await callPairgatePost(PG_PATHS.airtimePurchase, {
-      provider_id: providerId,
-      amount,
-      recipient,
-      reference,
-      ...(PAIRGATE_CALLBACK_URL ? { callback_url: PAIRGATE_CALLBACK_URL } : {}),
-    });
-
-    const tx = saveTx(reference, {
-      service: "AIRTIME",
-      providerId,
-      recipient,
-      amount,
-      status: normalizeStatus(data),
-      ...extractBalancesAfterTx(data),
-      providerResponse: data,
-    });
-    return res.json({ ok: true, transaction: tx });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.get("/api/gateway/data/plans", async (req, res) => {
-  try {
-    const providerId = req.query.provider_id || req.query.providerId || req.query.mobileNetwork;
-    const planType = req.query.plan_type || req.query.planType;
-    if (!providerId) {
-      return res.status(400).json({ ok: false, error: "provider_id query parameter is required" });
-    }
-    const params = { provider_id: providerId };
-    if (planType) params.plan_type = planType;
-    const data = await callPairgateGet(PG_PATHS.dataPlans, params);
-    return res.json({ ok: true, provider: "pairgate", plans: data });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.post("/api/gateway/data", async (req, res) => {
-  try {
-    const providerId = req.body.provider_id || req.body.providerId || req.body.mobileNetwork;
-    const planId = req.body.plan_id || req.body.planId || req.body.dataPlan;
-    const recipient = req.body.recipient || req.body.mobileNumber || req.body.phoneNo;
-    const reference = req.body.reference || req.body.requestId || generateReference("DAT");
-
-    if (!providerId || !planId || !recipient) {
-      return res.status(400).json({ ok: false, error: "provider_id, plan_id, and recipient are required" });
-    }
-
-    const data = await callPairgatePost(PG_PATHS.dataPurchase, {
-      provider_id: providerId,
-      plan_id: planId,
-      recipient,
-      reference,
-      ...(PAIRGATE_CALLBACK_URL ? { callback_url: PAIRGATE_CALLBACK_URL } : {}),
-    });
-
-    const tx = saveTx(reference, {
-      service: "DATA",
-      providerId,
-      planId,
-      recipient,
-      status: normalizeStatus(data),
-      ...extractBalancesAfterTx(data),
-      providerResponse: data,
-    });
-    return res.json({ ok: true, transaction: tx });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.get("/api/gateway/bills/electricity/providers", async (req, res) => {
-  try {
-    const data = await callPairgateGet(PG_PATHS.electricityProviders);
-    return res.json({ ok: true, provider: "pairgate", providers: data });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.post("/api/gateway/bills/electricity/verify", async (req, res) => {
-  try {
-    const providerId = req.body.provider_id || req.body.providerId || req.body.electricCompany;
-    const meterNumber = req.body.meter_number || req.body.meterNo || req.body.customer_id;
-    const meterType = req.body.meter_type || req.body.meterType || "prepaid";
-    if (!providerId || !meterNumber) {
-      return res.status(400).json({ ok: false, error: "provider_id and meter_number are required" });
-    }
-    const data = await callPairgatePost(PG_PATHS.electricityVerify, {
-      provider_id: providerId,
-      meter_number: meterNumber,
-      meter_type: meterType,
-    });
-    return res.json({ ok: true, provider: "pairgate", verification: data });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.post("/api/gateway/bills/electricity/pay", async (req, res) => {
-  try {
-    const providerId = req.body.provider_id || req.body.providerId || req.body.electricCompany;
-    const meterNumber = req.body.meter_number || req.body.meterNo || req.body.customer_id;
-    const meterType = req.body.meter_type || req.body.meterType || "prepaid";
-    const amount = Number(req.body.amount);
-    const phone = req.body.phone || req.body.phoneNo || req.body.recipient;
-    const reference = req.body.reference || req.body.requestId || generateReference("ELEC");
-
-    if (!providerId || !meterNumber || !Number.isFinite(amount) || amount <= 0) {
-      return res.status(400).json({ ok: false, error: "provider_id, meter_number, and positive amount are required" });
-    }
-
-    const data = await callPairgatePost(PG_PATHS.electricityPurchase, {
-      provider_id: providerId,
-      meter_number: meterNumber,
-      meter_type: meterType,
-      amount,
-      ...(phone ? { phone } : {}),
-      reference,
-      ...(PAIRGATE_CALLBACK_URL ? { callback_url: PAIRGATE_CALLBACK_URL } : {}),
-    });
-
-    const tx = saveTx(reference, {
-      service: "ELECTRICITY",
-      providerId,
-      meterNumber,
-      meterType,
-      amount,
-      token: data?.token || data?.data?.token || null,
-      status: normalizeStatus(data),
-      ...extractBalancesAfterTx(data),
-      providerResponse: data,
-    });
-    return res.json({ ok: true, transaction: tx });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.get("/api/gateway/bills/cabletv/packages", async (req, res) => {
-  try {
-    const providerId = req.query.provider_id || req.query.providerId || req.query.cableTV;
-    if (!providerId) {
-      return res.status(400).json({ ok: false, error: "provider_id query parameter is required" });
-    }
-    const data = await callPairgateGet(PG_PATHS.cablePackages, { provider_id: providerId });
-    return res.json({ ok: true, provider: "pairgate", packages: data });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.post("/api/gateway/bills/cabletv/verify", async (req, res) => {
-  try {
-    const providerId = req.body.provider_id || req.body.providerId || req.body.cableTV;
-    const smartCardNumber = req.body.smart_card_number || req.body.smartCardNo || req.body.customer_id;
-    if (!providerId || !smartCardNumber) {
-      return res.status(400).json({ ok: false, error: "provider_id and smart_card_number are required" });
-    }
-    const data = await callPairgatePost(PG_PATHS.cableVerify, {
-      provider_id: providerId,
-      smart_card_number: smartCardNumber,
-    });
-    return res.json({ ok: true, provider: "pairgate", verification: data });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.post("/api/gateway/bills/cabletv/pay", async (req, res) => {
-  try {
-    const providerId = req.body.provider_id || req.body.providerId || req.body.cableTV;
-    const smartCardNumber = req.body.smart_card_number || req.body.smartCardNo || req.body.customer_id;
-    const packageCode = req.body.package_code || req.body.packageCode || req.body.plan_id;
-    const amount = req.body.amount !== undefined ? Number(req.body.amount) : undefined;
-    const reference = req.body.reference || req.body.requestId || generateReference("CABLE");
-
-    if (!providerId || !smartCardNumber || !packageCode) {
-      return res.status(400).json({ ok: false, error: "provider_id, smart_card_number, and package_code are required" });
-    }
-
-    const data = await callPairgatePost(PG_PATHS.cablePurchase, {
-      provider_id: providerId,
-      smart_card_number: smartCardNumber,
-      package_code: packageCode,
-      ...(Number.isFinite(amount) && amount > 0 ? { amount } : {}),
-      reference,
-      ...(PAIRGATE_CALLBACK_URL ? { callback_url: PAIRGATE_CALLBACK_URL } : {}),
-    });
-
-    const tx = saveTx(reference, {
-      service: "CABLE_TV",
-      providerId,
-      smartCardNumber,
-      packageCode,
-      status: normalizeStatus(data),
-      ...extractBalancesAfterTx(data),
-      providerResponse: data,
-    });
-    return res.json({ ok: true, transaction: tx });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.get("/api/gateway/epin/denominations", async (req, res) => {
-  try {
-    const providerId = req.query.provider_id || req.query.providerId || req.query.mobileNetwork;
-    const data = await callPairgateGet(PG_PATHS.epinDenominations, providerId ? { provider_id: providerId } : {});
-    return res.json({ ok: true, provider: "pairgate", denominations: data });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.post("/api/gateway/epin", async (req, res) => {
-  try {
-    const providerId = req.body.provider_id || req.body.providerId || req.body.mobileNetwork;
-    const denomination = Number(req.body.denomination || req.body.value || req.body.amount);
-    const quantity = Number(req.body.quantity || 1);
-    const reference = req.body.reference || req.body.requestId || generateReference("EPIN");
-
-    if (!providerId || !Number.isFinite(denomination) || denomination <= 0) {
-      return res.status(400).json({ ok: false, error: "provider_id and positive denomination/value are required" });
-    }
-
-    const data = await callPairgatePost(PG_PATHS.epinPurchase, {
-      provider_id: providerId,
-      denomination,
-      quantity,
-      reference,
-      ...(PAIRGATE_CALLBACK_URL ? { callback_url: PAIRGATE_CALLBACK_URL } : {}),
-    });
-
-    const tx = saveTx(reference, {
-      service: "EPIN",
-      providerId,
-      denomination,
-      quantity,
-      pins: data?.pins || data?.data?.pins || [],
-      status: normalizeStatus(data),
-      ...extractBalancesAfterTx(data),
-      providerResponse: data,
-    });
-    return res.json({ ok: true, transaction: tx });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.get("/api/gateway/education/providers", async (req, res) => {
-  try {
-    const data = await callPairgateGet(PG_PATHS.educationProviders, req.query || {});
-    return res.json({ ok: true, provider: "pairgate", providers: data });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.post("/api/gateway/education/epin", async (req, res) => {
-  try {
-    const providerId = req.body.provider_id || req.body.providerId || req.body.examBody;
-    const planOrExamType = req.body.plan_id || req.body.planId || req.body.examType || req.body.package_code;
-    const quantity = Number(req.body.quantity || 1);
-    const recipient = req.body.recipient || req.body.phone || req.body.phoneNo;
-    const profileId = req.body.profile_id || req.body.profileId;
-    const reference = req.body.reference || req.body.requestId || generateReference("EDU");
-
-    if (!providerId) {
-      return res.status(400).json({ ok: false, error: "provider_id (exam provider/body such as WAEC, NECO, JAMB) is required" });
-    }
-
-    const data = await callPairgatePost(PG_PATHS.educationPurchase, {
-      provider_id: providerId,
-      ...(planOrExamType ? { plan_id: planOrExamType, exam_type: planOrExamType } : {}),
-      quantity,
-      ...(recipient ? { recipient, phone: recipient } : {}),
-      ...(profileId ? { profile_id: profileId } : {}),
-      reference,
-      ...(PAIRGATE_CALLBACK_URL ? { callback_url: PAIRGATE_CALLBACK_URL } : {}),
-    });
-
-    const tx = saveTx(reference, {
-      service: "EDUCATION_EPIN",
-      providerId,
-      planOrExamType,
-      quantity,
-      pins: data?.pins || data?.data?.pins || [],
-      status: normalizeStatus(data),
-      ...extractBalancesAfterTx(data),
-      providerResponse: data,
-    });
-    return res.json({ ok: true, transaction: tx });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.get("/api/gateway/betting/providers", async (req, res) => {
-  try {
-    const data = await callPairgateGet(PG_PATHS.bettingProviders);
-    return res.json({ ok: true, provider: "pairgate", providers: data });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.post("/api/gateway/betting/verify", async (req, res) => {
-  try {
-    const providerId = req.body.provider_id || req.body.providerId || req.body.bettingCompany;
-    const customerId = req.body.customer_id || req.body.customerId;
-    if (!providerId || !customerId) {
-      return res.status(400).json({ ok: false, error: "provider_id and customer_id are required" });
-    }
-    const data = await callPairgatePost(PG_PATHS.bettingVerify, {
-      provider_id: providerId,
-      customer_id: customerId,
-    });
-    return res.json({ ok: true, provider: "pairgate", verification: data });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.post("/api/gateway/betting/fund", async (req, res) => {
-  try {
-    const providerId = req.body.provider_id || req.body.providerId || req.body.bettingCompany;
-    const customerId = req.body.customer_id || req.body.customerId;
-    const amount = Number(req.body.amount);
-    const reference = req.body.reference || req.body.requestId || generateReference("BET");
-
-    if (!providerId || !customerId || !Number.isFinite(amount) || amount <= 0) {
-      return res.status(400).json({ ok: false, error: "provider_id, customer_id, and positive amount are required" });
-    }
-
-    const data = await callPairgatePost(PG_PATHS.bettingPurchase, {
-      provider_id: providerId,
-      customer_id: customerId,
-      amount,
-      reference,
-      ...(PAIRGATE_CALLBACK_URL ? { callback_url: PAIRGATE_CALLBACK_URL } : {}),
-    });
-
-    const tx = saveTx(reference, {
-      service: "BETTING",
-      providerId,
-      customerId,
-      amount,
-      status: normalizeStatus(data),
-      ...extractBalancesAfterTx(data),
-      providerResponse: data,
-    });
-    return res.json({ ok: true, transaction: tx });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: err.response?.data || err.message });
-  }
-});
-
-router.post("/api/webhooks/pairgate", (req, res) => {
-  if (PAIRGATE_WEBHOOK_SECRET) {
-    const signature = req.headers["x-pairgate-signature"] || req.headers["x-webhook-signature"] || "";
-    const rawBody = JSON.stringify(req.body || {});
-    const expected = crypto.createHmac("sha256", PAIRGATE_WEBHOOK_SECRET).update(rawBody).digest("hex");
-    if (signature && signature !== expected) {
-      return res.status(401).json({ ok: false, error: "Invalid webhook signature" });
-    }
-  }
-
-  const payload = req.body || {};
-  const reference = payload.reference || payload.data?.reference;
-  if (reference) {
-    saveTx(reference, {
-      status: normalizeStatus(payload),
-      ...extractBalancesAfterTx(payload),
-      webhookPayload: payload,
-    });
-  }
-
-  return res.status(200).json({ received: true, reference: reference || null });
-});
-
-module.exports = router;
 // =========================================================================
 // DATE-RANGE PDF BANK STATEMENT GENERATOR
 // =========================================================================
@@ -4018,6 +3374,770 @@ app.use((err, req, res, next) => {
         message: 'Internal server error.'
     });
 });
+
+/**
+ * ============================================================================
+ * PAIRGATE RAIL FOR ALL TIME BUSINESS LTD (@BL SOVEREIGN GATEWAY)
+ * Entity: ALL TIME BUSINESS LTD (RC: 950444)
+ * Corporate Settlement Account: 3006003043 (GTBank)
+ * Virtual Account Reference: 5007913282 (Squad VAM)
+ * ============================================================================
+ */
+
+const express = require("express");
+const crypto = require("crypto");
+const axios = require("axios");
+
+const router = express.Router();
+
+const PAIRGATE_API_KEY = (
+  process.env.PAIRGATE_LIVE_KEY ||
+  process.env.PAIRGATE_API_KEY ||
+  ""
+).trim();
+
+const PAIRGATE_BASE_URL = (
+  process.env.PAIRGATE_BASE_URL ||
+  "https://pairgate.com/api/v1"
+).replace(/\/+$/, "");
+
+const PAIRGATE_USE_TEST =
+  String(process.env.PAIRGATE_TEST_MODE || "false").toLowerCase() === "true";
+
+const PAIRGATE_WEBHOOK_SECRET = (process.env.PAIRGATE_WEBHOOK_SECRET || "").trim();
+const PAIRGATE_CALLBACK_URL = (process.env.PAIRGATE_CALLBACK_URL || "").trim();
+
+const PG_PATHS = {
+  walletBalance: process.env.PAIRGATE_PATH_WALLET || "/wallet/balance",
+  providers: process.env.PAIRGATE_PATH_PROVIDERS || "/providers",
+  txStatus: process.env.PAIRGATE_PATH_TX_STATUS || "/transactions/status",
+  airtimePurchase: process.env.PAIRGATE_PATH_AIRTIME || "/airtime/purchase",
+  dataPlans: process.env.PAIRGATE_PATH_DATA_PLANS || "/data-plans",
+  dataPurchase: process.env.PAIRGATE_PATH_DATA_PURCHASE || "/data/purchase",
+  cablePackages: process.env.PAIRGATE_PATH_CABLE_PACKAGES || "/cable/packages",
+  cableVerify: process.env.PAIRGATE_PATH_CABLE_VERIFY || "/cable/verify",
+  cablePurchase: process.env.PAIRGATE_PATH_CABLE_PURCHASE || "/cable/purchase",
+  electricityProviders:
+    process.env.PAIRGATE_PATH_ELEC_PROVIDERS || "/electricity/providers",
+  electricityVerify:
+    process.env.PAIRGATE_PATH_ELEC_VERIFY || "/electricity/verify",
+  electricityPurchase:
+    process.env.PAIRGATE_PATH_ELEC_PURCHASE || "/electricity/purchase",
+  epinDenominations:
+    process.env.PAIRGATE_PATH_EPIN_DENOMS || "/epin/denominations",
+  epinPurchase: process.env.PAIRGATE_PATH_EPIN_PURCHASE || "/epin/purchase",
+  educationProviders:
+    process.env.PAIRGATE_PATH_EDU_PROVIDERS || "/education/providers",
+  educationPurchase:
+    process.env.PAIRGATE_PATH_EDU_PURCHASE || "/education/purchase",
+  bettingProviders:
+    process.env.PAIRGATE_PATH_BETTING_PROVIDERS || "/betting/providers",
+  bettingVerify: process.env.PAIRGATE_PATH_BETTING_VERIFY || "/bet/verify",
+  bettingPurchase:
+    process.env.PAIRGATE_PATH_BETTING_PURCHASE || "/bet/purchase",
+};
+
+const pairgateTxLedger = new Map();
+
+function generateReference(prefix = "BLSG_PG") {
+  return `${prefix}_${Date.now()}_${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+}
+
+function buildPairgateUrl(routePath, { allowTestPrefix = true } = {}) {
+  const cleanPath = String(routePath || "").startsWith("/")
+    ? String(routePath)
+    : `/${String(routePath || "")}`;
+  if (PAIRGATE_USE_TEST && allowTestPrefix) {
+    return `${PAIRGATE_BASE_URL}/test${cleanPath}`;
+  }
+  return `${PAIRGATE_BASE_URL}${cleanPath}`;
+}
+
+function getPairgateClient() {
+  if (!PAIRGATE_API_KEY) {
+    const err = new Error(
+      "Missing PAIRGATE_LIVE_KEY or PAIRGATE_API_KEY in Railway variables"
+    );
+    err.statusCode = 503;
+    throw err;
+  }
+  return axios.create({
+    timeout: 25000,
+    headers: {
+      Authorization: `Bearer ${PAIRGATE_API_KEY}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      "Cache-Control": "no-cache",
+    },
+  });
+}
+
+async function pairgateGet(routePath, params = {}, opts = {}) {
+  const client = getPairgateClient();
+  const url = buildPairgateUrl(routePath, { allowTestPrefix: false, ...opts });
+  const res = await client.get(url, { params });
+  return res.data;
+}
+
+async function pairgatePost(routePath, body = {}, opts = {}) {
+  const client = getPairgateClient();
+  const url = buildPairgateUrl(routePath, { allowTestPrefix: true, ...opts });
+  const res = await client.post(url, body);
+  return res.data;
+}
+
+function extractWalletBalance(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const candidates = [
+    payload.balance,
+    payload.wallet_balance,
+    payload.walletBalance,
+    payload.data?.balance,
+    payload.data?.wallet_balance,
+    payload.data?.walletBalance,
+  ];
+  for (const raw of candidates) {
+    if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
+      const num = Number(String(raw).replace(/,/g, ""));
+      return Number.isFinite(num) ? num : String(raw);
+    }
+  }
+  return null;
+}
+
+function extractBalancesAfterTx(payload) {
+  const src =
+    payload?.data && typeof payload.data === "object" ? payload.data : payload;
+  return {
+    balanceBefore: src?.balance_before ?? src?.balanceBefore ?? null,
+    balanceAfter: src?.balance_after ?? src?.balanceAfter ?? null,
+  };
+}
+
+function normalizeStatus(payload) {
+  const raw = String(
+    payload?.status ??
+      payload?.data?.status ??
+      payload?.order_status ??
+      payload?.transaction_status ??
+      ""
+  )
+    .trim()
+    .toUpperCase();
+
+  if (
+    ["SUCCESS", "SUCCESSFUL", "COMPLETED", "APPROVED", "PAID", "TRUE"].includes(
+      raw
+    )
+  ) {
+    return "COMPLETED";
+  }
+  if (["PENDING", "PROCESSING", "QUEUED", "INITIATED"].includes(raw)) {
+    return "PROCESSING";
+  }
+  if (payload?.success === true || payload?.ok === true) {
+    return "COMPLETED";
+  }
+  return raw || "UNKNOWN";
+}
+
+function savePairgateTx(reference, record) {
+  const existing = pairgateTxLedger.get(reference) || {};
+  const merged = {
+    ...existing,
+    ...record,
+    reference,
+    provider: "pairgate",
+    updatedAt: new Date().toISOString(),
+  };
+  pairgateTxLedger.set(reference, merged);
+  return merged;
+}
+
+function handlePairgateError(res, err, fallbackMessage = "PairGate request failed") {
+  if (err && err.statusCode === 503) {
+    return res.status(503).json({
+      ok: false,
+      success: false,
+      provider: "pairgate",
+      error: err.message,
+    });
+  }
+  const status = err?.response?.status && err.response.status >= 400 && err.response.status < 600
+    ? err.response.status
+    : 502;
+  return res.status(status).json({
+    ok: false,
+    success: false,
+    provider: "pairgate",
+    error: fallbackMessage,
+    details: err?.response?.data || err?.message || "Unknown error",
+  });
+}
+
+router.get("/api/gateway/readiness", async (req, res) => {
+  const envCheck = {
+    PAIRGATE_LIVE_KEY_OR_API_KEY: Boolean(PAIRGATE_API_KEY),
+    PAIRGATE_BASE_URL: Boolean(PAIRGATE_BASE_URL),
+    PAIRGATE_CALLBACK_URL: Boolean(PAIRGATE_CALLBACK_URL),
+    PAIRGATE_WEBHOOK_SECRET: Boolean(PAIRGATE_WEBHOOK_SECRET),
+  };
+
+  if (!PAIRGATE_API_KEY) {
+    return res.status(503).json({
+      ok: false,
+      ready: false,
+      provider: "pairgate",
+      envCheck,
+      error: "Set PAIRGATE_LIVE_KEY or PAIRGATE_API_KEY in Railway Variables",
+    });
+  }
+
+  try {
+    const data = await pairgateGet(PG_PATHS.walletBalance);
+    const walletBalance = extractWalletBalance(data);
+    return res.json({
+      ok: true,
+      ready: true,
+      provider: "pairgate",
+      walletBalance,
+      balance: walletBalance,
+      envCheck,
+      providerResponse: data,
+    });
+  } catch (err) {
+    return handlePairgateError(res, err, "Failed to read PairGate wallet balance");
+  }
+});
+
+router.get(
+  ["/api/gateway/wallet-balance", "/api/v1/pairgate/wallet-balance"],
+  async (req, res) => {
+    try {
+      const data = await pairgateGet(PG_PATHS.walletBalance);
+      const walletBalance = extractWalletBalance(data);
+      return res.json({
+        ok: true,
+        success: true,
+        provider: "pairgate",
+        walletBalance,
+        balance: walletBalance,
+        data,
+      });
+    } catch (err) {
+      return handlePairgateError(res, err, "Failed to fetch PairGate wallet balance");
+    }
+  }
+);
+
+router.get("/api/gateway/providers", async (req, res) => {
+  try {
+    const data = await pairgateGet(PG_PATHS.providers, req.query || {});
+    return res.json({ ok: true, provider: "pairgate", data });
+  } catch (err) {
+    return handlePairgateError(res, err, "Failed to fetch PairGate providers");
+  }
+});
+
+router.get("/api/gateway/transactions/:reference", async (req, res) => {
+  const { reference } = req.params;
+  const cached = pairgateTxLedger.get(reference) || null;
+  try {
+    const data = await pairgateGet(PG_PATHS.txStatus, { reference });
+    const tx = savePairgateTx(reference, {
+      status: normalizeStatus(data),
+      ...extractBalancesAfterTx(data),
+      providerResponse: data,
+    });
+    return res.json({ ok: true, transaction: tx });
+  } catch (err) {
+    if (cached) {
+      return res.json({ ok: true, transaction: cached, warning: err.message });
+    }
+    return res.status(404).json({
+      ok: false,
+      error: "Transaction not found",
+      details: err?.response?.data || err?.message,
+    });
+  }
+});
+
+router.post("/api/gateway/airtime", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const providerId = body.provider_id || body.providerId || body.mobileNetwork;
+    const amount = Number(body.amount);
+    const recipient = body.recipient || body.mobileNumber || body.phoneNo;
+    const reference = body.reference || body.requestId || generateReference("AIR");
+
+    if (!providerId || !Number.isFinite(amount) || amount <= 0 || !recipient) {
+      return res.status(400).json({
+        ok: false,
+        error: "provider_id, positive amount, and recipient are required",
+      });
+    }
+
+    const data = await pairgatePost(PG_PATHS.airtimePurchase, {
+      provider_id: providerId,
+      amount,
+      recipient,
+      reference,
+      ...(PAIRGATE_CALLBACK_URL ? { callback_url: PAIRGATE_CALLBACK_URL } : {}),
+    });
+
+    const tx = savePairgateTx(reference, {
+      service: "AIRTIME",
+      providerId,
+      recipient,
+      amount,
+      status: normalizeStatus(data),
+      ...extractBalancesAfterTx(data),
+      providerResponse: data,
+    });
+    return res.json({ ok: true, transaction: tx });
+  } catch (err) {
+    return handlePairgateError(res, err, "Airtime purchase failed");
+  }
+});
+
+router.get("/api/gateway/data/plans", async (req, res) => {
+  try {
+    const providerId =
+      req.query.provider_id || req.query.providerId || req.query.mobileNetwork;
+    const planType = req.query.plan_type || req.query.planType;
+    if (!providerId) {
+      return res
+        .status(400)
+        .json({ ok: false, error: "provider_id query parameter is required" });
+    }
+    const params = { provider_id: providerId };
+    if (planType) params.plan_type = planType;
+    const data = await pairgateGet(PG_PATHS.dataPlans, params);
+    return res.json({ ok: true, provider: "pairgate", plans: data });
+  } catch (err) {
+    return handlePairgateError(res, err, "Failed to fetch data plans");
+  }
+});
+
+router.post("/api/gateway/data", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const providerId = body.provider_id || body.providerId || body.mobileNetwork;
+    const planId = body.plan_id || body.planId || body.dataPlan;
+    const recipient = body.recipient || body.mobileNumber || body.phoneNo;
+    const reference = body.reference || body.requestId || generateReference("DAT");
+
+    if (!providerId || !planId || !recipient) {
+      return res.status(400).json({
+        ok: false,
+        error: "provider_id, plan_id, and recipient are required",
+      });
+    }
+
+    const data = await pairgatePost(PG_PATHS.dataPurchase, {
+      provider_id: providerId,
+      plan_id: planId,
+      recipient,
+      reference,
+      ...(PAIRGATE_CALLBACK_URL ? { callback_url: PAIRGATE_CALLBACK_URL } : {}),
+    });
+
+    const tx = savePairgateTx(reference, {
+      service: "DATA",
+      providerId,
+      planId,
+      recipient,
+      status: normalizeStatus(data),
+      ...extractBalancesAfterTx(data),
+      providerResponse: data,
+    });
+    return res.json({ ok: true, transaction: tx });
+  } catch (err) {
+    return handlePairgateError(res, err, "Data purchase failed");
+  }
+});
+
+router.get("/api/gateway/bills/electricity/providers", async (req, res) => {
+  try {
+    const data = await pairgateGet(PG_PATHS.electricityProviders);
+    return res.json({ ok: true, provider: "pairgate", providers: data });
+  } catch (err) {
+    return handlePairgateError(res, err, "Failed to fetch electricity providers");
+  }
+});
+
+router.post("/api/gateway/bills/electricity/verify", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const providerId =
+      body.provider_id || body.providerId || body.electricCompany;
+    const meterNumber =
+      body.meter_number || body.meterNo || body.customer_id;
+    const meterType = body.meter_type || body.meterType || "prepaid";
+
+    if (!providerId || !meterNumber) {
+      return res.status(400).json({
+        ok: false,
+        error: "provider_id and meter_number are required",
+      });
+    }
+
+    const data = await pairgatePost(PG_PATHS.electricityVerify, {
+      provider_id: providerId,
+      meter_number: meterNumber,
+      meter_type: meterType,
+    });
+    return res.json({ ok: true, provider: "pairgate", verification: data });
+  } catch (err) {
+    return handlePairgateError(res, err, "Meter verification failed");
+  }
+});
+
+router.post("/api/gateway/bills/electricity/pay", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const providerId =
+      body.provider_id || body.providerId || body.electricCompany;
+    const meterNumber =
+      body.meter_number || body.meterNo || body.customer_id;
+    const meterType = body.meter_type || body.meterType || "prepaid";
+    const amount = Number(body.amount);
+    const phone = body.phone || body.phoneNo || body.recipient;
+    const reference = body.reference || body.requestId || generateReference("ELEC");
+
+    if (!providerId || !meterNumber || !Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({
+        ok: false,
+        error: "provider_id, meter_number, and positive amount are required",
+      });
+    }
+
+    const data = await pairgatePost(PG_PATHS.electricityPurchase, {
+      provider_id: providerId,
+      meter_number: meterNumber,
+      meter_type: meterType,
+      amount,
+      ...(phone ? { phone } : {}),
+      reference,
+      ...(PAIRGATE_CALLBACK_URL ? { callback_url: PAIRGATE_CALLBACK_URL } : {}),
+    });
+
+    const tx = savePairgateTx(reference, {
+      service: "ELECTRICITY",
+      providerId,
+      meterNumber,
+      meterType,
+      amount,
+      token: data?.token || data?.data?.token || null,
+      status: normalizeStatus(data),
+      ...extractBalancesAfterTx(data),
+      providerResponse: data,
+    });
+    return res.json({ ok: true, transaction: tx });
+  } catch (err) {
+    return handlePairgateError(res, err, "Electricity payment failed");
+  }
+});
+
+router.get("/api/gateway/bills/cabletv/packages", async (req, res) => {
+  try {
+    const providerId =
+      req.query.provider_id || req.query.providerId || req.query.cableTV;
+    if (!providerId) {
+      return res
+        .status(400)
+        .json({ ok: false, error: "provider_id query parameter is required" });
+    }
+    const data = await pairgateGet(PG_PATHS.cablePackages, {
+      provider_id: providerId,
+    });
+    return res.json({ ok: true, provider: "pairgate", packages: data });
+  } catch (err) {
+    return handlePairgateError(res, err, "Failed to fetch cable packages");
+  }
+});
+
+router.post("/api/gateway/bills/cabletv/verify", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const providerId = body.provider_id || body.providerId || body.cableTV;
+    const smartCardNumber =
+      body.smart_card_number || body.smartCardNo || body.customer_id;
+
+    if (!providerId || !smartCardNumber) {
+      return res.status(400).json({
+        ok: false,
+        error: "provider_id and smart_card_number are required",
+      });
+    }
+
+    const data = await pairgatePost(PG_PATHS.cableVerify, {
+      provider_id: providerId,
+      smart_card_number: smartCardNumber,
+    });
+    return res.json({ ok: true, provider: "pairgate", verification: data });
+  } catch (err) {
+    return handlePairgateError(res, err, "Smartcard verification failed");
+  }
+});
+
+router.post("/api/gateway/bills/cabletv/pay", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const providerId = body.provider_id || body.providerId || body.cableTV;
+    const smartCardNumber =
+      body.smart_card_number || body.smartCardNo || body.customer_id;
+    const packageCode =
+      body.package_code || body.packageCode || body.plan_id;
+    const amount = body.amount !== undefined ? Number(body.amount) : undefined;
+    const reference = body.reference || body.requestId || generateReference("CABLE");
+
+    if (!providerId || !smartCardNumber || !packageCode) {
+      return res.status(400).json({
+        ok: false,
+        error: "provider_id, smart_card_number, and package_code are required",
+      });
+    }
+
+    const data = await pairgatePost(PG_PATHS.cablePurchase, {
+      provider_id: providerId,
+      smart_card_number: smartCardNumber,
+      package_code: packageCode,
+      ...(Number.isFinite(amount) && amount > 0 ? { amount } : {}),
+      reference,
+      ...(PAIRGATE_CALLBACK_URL ? { callback_url: PAIRGATE_CALLBACK_URL } : {}),
+    });
+
+    const tx = savePairgateTx(reference, {
+      service: "CABLE_TV",
+      providerId,
+      smartCardNumber,
+      packageCode,
+      status: normalizeStatus(data),
+      ...extractBalancesAfterTx(data),
+      providerResponse: data,
+    });
+    return res.json({ ok: true, transaction: tx });
+  } catch (err) {
+    return handlePairgateError(res, err, "Cable TV payment failed");
+  }
+});
+
+router.get("/api/gateway/epin/denominations", async (req, res) => {
+  try {
+    const providerId =
+      req.query.provider_id || req.query.providerId || req.query.mobileNetwork;
+    const data = await pairgateGet(
+      PG_PATHS.epinDenominations,
+      providerId ? { provider_id: providerId } : {}
+    );
+    return res.json({ ok: true, provider: "pairgate", denominations: data });
+  } catch (err) {
+    return handlePairgateError(res, err, "Failed to fetch e-PIN denominations");
+  }
+});
+
+router.post("/api/gateway/epin", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const providerId =
+      body.provider_id || body.providerId || body.mobileNetwork;
+    const denomination = Number(
+      body.denomination || body.value || body.amount
+    );
+    const quantity = Number(body.quantity || 1);
+    const reference = body.reference || body.requestId || generateReference("EPIN");
+
+    if (!providerId || !Number.isFinite(denomination) || denomination <= 0) {
+      return res.status(400).json({
+        ok: false,
+        error: "provider_id and positive denomination/value are required",
+      });
+    }
+
+    const data = await pairgatePost(PG_PATHS.epinPurchase, {
+      provider_id: providerId,
+      denomination,
+      quantity,
+      reference,
+      ...(PAIRGATE_CALLBACK_URL ? { callback_url: PAIRGATE_CALLBACK_URL } : {}),
+    });
+
+    const tx = savePairgateTx(reference, {
+      service: "EPIN",
+      providerId,
+      denomination,
+      quantity,
+      pins: data?.pins || data?.data?.pins || [],
+      status: normalizeStatus(data),
+      ...extractBalancesAfterTx(data),
+      providerResponse: data,
+    });
+    return res.json({ ok: true, transaction: tx });
+  } catch (err) {
+    return handlePairgateError(res, err, "e-PIN purchase failed");
+  }
+});
+
+router.get("/api/gateway/education/providers", async (req, res) => {
+  try {
+    const data = await pairgateGet(PG_PATHS.educationProviders, req.query || {});
+    return res.json({ ok: true, provider: "pairgate", providers: data });
+  } catch (err) {
+    return handlePairgateError(res, err, "Failed to fetch education providers");
+  }
+});
+
+router.post("/api/gateway/education/epin", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const providerId = body.provider_id || body.providerId || body.examBody;
+    const planOrExamType =
+      body.plan_id || body.planId || body.examType || body.package_code;
+    const quantity = Number(body.quantity || 1);
+    const recipient = body.recipient || body.phone || body.phoneNo;
+    const profileId = body.profile_id || body.profileId;
+    const reference = body.reference || body.requestId || generateReference("EDU");
+
+    if (!providerId) {
+      return res.status(400).json({
+        ok: false,
+        error: "provider_id is required",
+      });
+    }
+
+    const data = await pairgatePost(PG_PATHS.educationPurchase, {
+      provider_id: providerId,
+      ...(planOrExamType
+        ? { plan_id: planOrExamType, exam_type: planOrExamType }
+        : {}),
+      quantity,
+      ...(recipient ? { recipient, phone: recipient } : {}),
+      ...(profileId ? { profile_id: profileId } : {}),
+      reference,
+      ...(PAIRGATE_CALLBACK_URL ? { callback_url: PAIRGATE_CALLBACK_URL } : {}),
+    });
+
+    const tx = savePairgateTx(reference, {
+      service: "EDUCATION_EPIN",
+      providerId,
+      planOrExamType,
+      quantity,
+      pins: data?.pins || data?.data?.pins || [],
+      status: normalizeStatus(data),
+      ...extractBalancesAfterTx(data),
+      providerResponse: data,
+    });
+    return res.json({ ok: true, transaction: tx });
+  } catch (err) {
+    return handlePairgateError(res, err, "Education PIN purchase failed");
+  }
+});
+
+router.get("/api/gateway/betting/providers", async (req, res) => {
+  try {
+    const data = await pairgateGet(PG_PATHS.bettingProviders);
+    return res.json({ ok: true, provider: "pairgate", providers: data });
+  } catch (err) {
+    return handlePairgateError(res, err, "Failed to fetch betting providers");
+  }
+});
+
+router.post("/api/gateway/betting/verify", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const providerId =
+      body.provider_id || body.providerId || body.bettingCompany;
+    const customerId = body.customer_id || body.customerId;
+
+    if (!providerId || !customerId) {
+      return res.status(400).json({
+        ok: false,
+        error: "provider_id and customer_id are required",
+      });
+    }
+
+    const data = await pairgatePost(PG_PATHS.bettingVerify, {
+      provider_id: providerId,
+      customer_id: customerId,
+    });
+    return res.json({ ok: true, provider: "pairgate", verification: data });
+  } catch (err) {
+    return handlePairgateError(res, err, "Betting account verification failed");
+  }
+});
+
+router.post("/api/gateway/betting/fund", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const providerId =
+      body.provider_id || body.providerId || body.bettingCompany;
+    const customerId = body.customer_id || body.customerId;
+    const amount = Number(body.amount);
+    const reference = body.reference || body.requestId || generateReference("BET");
+
+    if (!providerId || !customerId || !Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({
+        ok: false,
+        error: "provider_id, customer_id, and positive amount are required",
+      });
+    }
+
+    const data = await pairgatePost(PG_PATHS.bettingPurchase, {
+      provider_id: providerId,
+      customer_id: customerId,
+      amount,
+      reference,
+      ...(PAIRGATE_CALLBACK_URL ? { callback_url: PAIRGATE_CALLBACK_URL } : {}),
+    });
+
+    const tx = savePairgateTx(reference, {
+      service: "BETTING",
+      providerId,
+      customerId,
+      amount,
+      status: normalizeStatus(data),
+      ...extractBalancesAfterTx(data),
+      providerResponse: data,
+    });
+    return res.json({ ok: true, transaction: tx });
+  } catch (err) {
+    return handlePairgateError(res, err, "Betting wallet funding failed");
+  }
+});
+
+router.post("/api/webhooks/pairgate", (req, res) => {
+  if (PAIRGATE_WEBHOOK_SECRET) {
+    const signature =
+      req.headers["x-pairgate-signature"] ||
+      req.headers["x-webhook-signature"] ||
+      "";
+    const rawBody = JSON.stringify(req.body || {});
+    const expected = crypto
+      .createHmac("sha256", PAIRGATE_WEBHOOK_SECRET)
+      .update(rawBody)
+      .digest("hex");
+    if (signature && signature !== expected) {
+      return res
+        .status(401)
+        .json({ ok: false, error: "Invalid webhook signature" });
+    }
+  }
+
+  const payload = req.body || {};
+  const reference = payload.reference || payload.data?.reference;
+  if (reference) {
+    savePairgateTx(reference, {
+      status: normalizeStatus(payload),
+      ...extractBalancesAfterTx(payload),
+      webhookPayload: payload,
+    });
+  }
+
+  return res.status(200).json({ received: true, reference: reference || null });
+});
+
+module.exports = router;
 
 app.listen(PORT, () => {
     console.log(`✅ @BL SOVEREIGN GATEWAY running on port ${PORT}`);
