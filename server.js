@@ -3384,11 +3384,6 @@ app.use((err, req, res, next) => {
  * ============================================================================
  */
 
-const crypto = require("crypto");
-const axios = require("axios");
-
-const router = express.Router();
-
 const PAIRGATE_API_KEY = (
   process.env.PAIRGATE_LIVE_KEY ||
   process.env.PAIRGATE_API_KEY ||
@@ -4137,6 +4132,8 @@ router.post("/api/webhooks/pairgate", (req, res) => {
 });
 
 module.exports = router;
+
+app.use(require("./pairgate-rail"));
 
 app.listen(PORT, () => {
     console.log(`✅ @BL SOVEREIGN GATEWAY running on port ${PORT}`);
