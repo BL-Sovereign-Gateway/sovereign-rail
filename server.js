@@ -4666,25 +4666,24 @@ app.use((err, req, res, next) => {
     });
   });
 
-  // Debug ledger endpoint queried by dashboard
-  app.get("/api/v1/debug/ledger", (req, res) => {
-    const allMerchants = typeof merchants.entries === "function" ? merchants.entries() : [];
-    const allVas = typeof merchantVas.entries === "function" ? merchantVas.entries() : [];
-    const allTx = typeof transactions.entries === "function" ? transactions.entries() : [];
+  /app.get("/api/v1/debug/ledger", (req, res) => {
+  const allMerchants = typeof merchants.entries === "function" ? Array.from(merchants.entries()) : [];
+  const allVas = typeof merchantVas.entries === "function" ? Array.from(merchantVas.entries()) : [];
+  const allTx = typeof transactions.entries === "function" ? Array.from(transactions.entries()) : [];
 
-    return res.json({
-      ok: true,
-      dataDir: storage.dataDir || "app/data",
-      counts: {
-        merchants: allMerchants.length,
-        virtual_accounts: allVas.length,
-        transactions: allTx.length,
-      },
-      merchants: allMerchants,
-      virtual_accounts: allVas,
-      transactions: allTx.slice(-25),
-    });
+  return res.json({
+    ok: true,
+    dataDir: storage.dataDir || "app/data",
+    counts: {
+      merchants: allMerchants.length,
+      virtual_accounts: allVas.length,
+      transactions: allTx.length,
+    },
+    merchants: allMerchants,
+    virtual_accounts: allVas,
+    transactions: allTx.slice(-25),
   });
+});
 
   console.log("[Dashboard API] Aligned /api/v1/webhook/squad and /api/v1/* dashboard routes.");
 })();
