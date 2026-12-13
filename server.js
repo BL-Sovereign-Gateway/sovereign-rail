@@ -1164,6 +1164,89 @@ app.post(['/api/v1/products/pay', '/api/products/checkout', '/api/products/pay']
     }
 });
 
+// ============================================================================
+// PERSISTENT FILE-BACKED STORAGE FOR RAILWAY VOLUME (`DATA_DIR`)
+// Entity: ALL TIME BUSINESS LTD (RC: 950444)
+// Place near top-level helpers in `server.js` (before VA / PairGate / auth routes).
+// Set `RAILWAY_VOLUME_MOUNT_PATH` or `DATA_DIR` (e.g., `/data`) in Railway Variables
+// and mount a Railway Volume at that exact path so data survives redeploys.
+// ============================================================================
+(() => {
+  const fs = require("fs");
+  const path = require("path");
+
+  const resolvedDataDir = String(
+    process.env.RAILWAY_VOLUME_MOUNT_PATH ||
+      process.env.DATA_DIR ||
+      (fs.existsSync("/data") ? "/data" : path.join(__dirname, "data"))
+  ).trim();
+
+  fs.mkdirSync(resolvedDataDir, { recursive: true });
+
+  function createPersistentMap(filename) {
+    const filePath = path.join(resolvedDataDir, filename);
+    const map = new Map();
+
+    try {
+      if (fs.existsSync(filePath)) {
+        const raw = fs.readFileSync(filePath, "utf8");
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const [k, v] of parsed) {
+            map.set(k, v);
+          }
+        } else if (parsed && typeof parsed === "object") {
+          for (const [k, v] of Object.entries(parsed)) {
+            map.set(k, v);
+          }
+        }
+      }
+    } catch (err) {
+      console.error(`[Storage] Failed reading ${filename}:`, err.message);
+    }
+
+    function flush() {
+      try {
+        const tmpPath = `${filePath}.tmp`;
+        const serialized = JSON.stringify(Array.from(map.entries()), null, 2);
+        fs.writeFileSync(tmpPath, serialized, "utf8");
+        fs.renameSync(tmpPath, filePath);
+      } catch (err) {
+        console.error(`[Storage] Failed writing ${filename}:`, err.message);
+      }
+    }
+
+    return {
+      get: (key) => map.get(key),
+      has: (key) => map.has(key),
+      set: (key, value) => {
+        map.set(key, value);
+        flush();
+        return map;
+      },
+      delete: (key) => {
+        const deleted = map.delete(key);
+        if (deleted) flush();
+        return deleted;
+      },
+      entries: () => Array.from(map.entries()),
+      values: () => Array.from(map.values()),
+      size: () => map.size,
+      filePath,
+    };
+  }
+
+  global.blsgStorage = {
+    dataDir: resolvedDataDir,
+    createPersistentMap,
+    merchantVas: createPersistentMap("merchant-vas.json"),
+    transactions: createPersistentMap("gateway-transactions.json"),
+    merchants: createPersistentMap("merchants.json"),
+  };
+
+  console.log(`[Storage] Persistent store ready at ${resolvedDataDir}`);
+})();
+
 // =========================================================================
 // UNIFIED SQUAD VA GENERATOR (BUSINESS + INDIVIDUAL)
 // =========================================================================
