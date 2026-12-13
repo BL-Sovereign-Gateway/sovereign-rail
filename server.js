@@ -4522,6 +4522,173 @@ app.use((err, req, res, next) => {
   console.log("[Squad Webhook] Incoming VA webhook & ledger routes registered at POST /api/webhooks/squad");
 })();
 
+// ============================================================================
+// DASHBOARD API & SQUAD WEBHOOK PATH ALIGNMENT FOR `sovereign-rail`
+// Entity: ALL TIME BUSINESS LTD (RC: 950444)
+// Paste directly above `app.listen(...)` in `server.js` (after `global.blsgStorage`
+// and Squad VA / webhook helpers).
+// ============================================================================
+(() => {
+  if (typeof app === "undefined" || typeof app.get !== "function") {
+    console.warn("[Dashboard API] Express `app` not in scope; skipping alignment routes.");
+    return;
+  }
+
+  const crypto = require("crypto");
+  const storage = global.blsgStorage || {};
+  const merchantVas = storage.merchantVas || new Map();
+  const merchants = storage.merchants || new Map();
+  const transactions = storage.transactions || new Map();
+
+  function resolveMerchantRecord(rawId) {
+    const id = String(rawId || "").trim();
+    const digitsOnly = id.replace(/\D/g, "");
+
+    let mRec = typeof merchants.get === "function" ? merchants.get(id) : null;
+    let vaRec = typeof merchantVas.get === "function" ? merchantVas.get(id) : null;
+
+    if (!mRec && typeof merchants.entries === "function") {
+      for (const [k, v] of merchants.entries()) {
+        const kDigits = String(k || "").replace(/\D/g, "");
+        const vPhone = String(v?.phone || v?.mobile_num || "").replace(/\D/g, "");
+        const vVa = String(v?.virtual_account_number || v?.nuban || "").replace(/\D/g, "");
+        if (
+          k === id ||
+          (digitsOnly && (kDigits === digitsOnly || vPhone === digitsOnly || vVa === digitsOnly))
+        ) {
+          mRec = v;
+          break;
+        }
+      }
+    }
+
+    if (!vaRec && typeof merchantVas.entries === "function") {
+      for (const [k, v] of merchantVas.entries()) {
+        const kDigits = String(k || "").replace(/\D/g, "");
+        const vPhone = String(v?.phone || v?.mobile_num || v?.customerIdentifier || "").replace(/\D/g, "");
+        const vVa = String(v?.virtual_account_number || v?.nuban || "").replace(/\D/g, "");
+        if (
+          k === id ||
+          (digitsOnly && (kDigits === digitsOnly || vPhone === digitsOnly || vVa === digitsOnly))
+        ) {
+          vaRec = v;
+          break;
+        }
+      }
+    }
+
+    const vaNumber = String(
+      vaRec?.virtual_account_number ||
+        vaRec?.nuban ||
+        vaRec?.account_number ||
+        mRec?.virtual_account_number ||
+        mRec?.nuban ||
+        ""
+    ).trim();
+
+    const balance = Number(
+      mRec?.balance ??
+        mRec?.ledger_balance ??
+        vaRec?.balance ??
+        0
+    );
+
+    return {
+      identifier: id || mRec?.customer_identifier || vaRec?.customer_identifier || "08022552528",
+      virtual_account_number: vaNumber,
+      bank_name: vaRec?.bank_name || mRec?.bank_name || "GTCO (Guaranty Trust Bank)",
+      balance: Number.isFinite(balance) ? balance : 0,
+      merchant: mRec || null,
+      va: vaRec || null,
+    };
+  }
+
+  // Handle `/api/v1/webhook/squad` by forwarding internally to `/api/webhooks/squad`
+  app.post("/api/v1/webhook/squad", (req, res, next) => {
+    req.url = "/api/webhooks/squad";
+    next();
+  });
+
+  // Session endpoint queried by dashboard
+  app.get("/api/v1/auth/session", (req, res) => {
+    const defaultId = String(req.query.identifier || req.query.phone || "08022552528").trim();
+    const record = resolveMerchantRecord(defaultId);
+    return res.json({
+      ok: true,
+      authenticated: true,
+      identifier: record.identifier,
+      virtual_account_number: record.virtual_account_number,
+      bank_name: record.bank_name,
+      balance: record.balance,
+      merchant: record.merchant,
+    });
+  });
+
+  // Merchant ledger balance endpoint queried by dashboard
+  app.get("/api/v1/merchant/balance/:identifier", (req, res) => {
+    const record = resolveMerchantRecord(req.params.identifier);
+    return res.json({
+      ok: true,
+      identifier: record.identifier,
+      virtual_account_number: record.virtual_account_number,
+      nuban: record.virtual_account_number,
+      bank_name: record.bank_name,
+      balance: record.balance,
+      ledger_balance: record.balance,
+      currency: "NGN",
+    });
+  });
+
+  // Credit / SAIL status endpoint queried by dashboard
+  app.get("/api/v1/credit/status/:identifier", (req, res) => {
+    const record = resolveMerchantRecord(req.params.identifier);
+    return res.json({
+      ok: true,
+      identifier: record.identifier,
+      eligible: true,
+      status: "ACTIVE",
+      available_limit: 0,
+      used_limit: 0,
+      balance: record.balance,
+    });
+  });
+
+  // AJO current-month endpoint queried by dashboard
+  app.get("/api/v1/ajo/current-month", (req, res) => {
+    const id = String(req.query.identifier || req.query.phone || "08022552528").trim();
+    const record = resolveMerchantRecord(id);
+    return res.json({
+      ok: true,
+      identifier: record.identifier,
+      month: new Date().toISOString().slice(0, 7),
+      total_contributed: 0,
+      status: "ACTIVE",
+    });
+  });
+
+  // Debug ledger endpoint queried by dashboard
+  app.get("/api/v1/debug/ledger", (req, res) => {
+    const allMerchants = typeof merchants.entries === "function" ? merchants.entries() : [];
+    const allVas = typeof merchantVas.entries === "function" ? merchantVas.entries() : [];
+    const allTx = typeof transactions.entries === "function" ? transactions.entries() : [];
+
+    return res.json({
+      ok: true,
+      dataDir: storage.dataDir || "app/data",
+      counts: {
+        merchants: allMerchants.length,
+        virtual_accounts: allVas.length,
+        transactions: allTx.length,
+      },
+      merchants: allMerchants,
+      virtual_accounts: allVas,
+      transactions: allTx.slice(-25),
+    });
+  });
+
+  console.log("[Dashboard API] Aligned /api/v1/webhook/squad and /api/v1/* dashboard routes.");
+})();
+
 app.listen(PORT, () => {
     console.log(`✅ @BL SOVEREIGN GATEWAY running on port ${PORT}`);
     console.log(`🏦 Corporate Settlement Account: ${CORPORATE_BENEFICIARY_ACCOUNT} (${CORPORATE_BENEFICIARY_BANK})`);
