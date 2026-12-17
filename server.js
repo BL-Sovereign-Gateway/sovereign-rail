@@ -1691,6 +1691,55 @@ app.get(['/api/v1/ajo/current-month', '/api/ajo/current-month'], (req, res) => {
     });
 });
 
+app.post(['/api/v1/auth/logout', '/api/auth/logout'], (req, res) => {
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        message: 'Logged out.'
+    });
+});
+
+app.get(['/api/v1/ajo/plans', '/api/v1/ajo/plans/:identifier', '/api/ajo/plans', '/api/ajo/plans/:identifier'], (req, res) => {
+    const found = findMerchantAccountByIdentifier({
+        phone: extractIdentifier(req),
+        email: req.query?.email,
+        customerIdentifier: req.query?.customerIdentifier
+    });
+    const merchantKey = found.account?.phone || found.key || normalizePhoneNumber(extractIdentifier(req)) || '';
+    const plansMap = loadAjoPlans();
+    const list = merchantKey && Array.isArray(plansMap[merchantKey]) ? plansMap[merchantKey] : [];
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        identifier: merchantKey,
+        plans: list
+    });
+});
+
+app.get(['/api/v1/merchant/statement', '/api/v1/merchant/statement/:identifier', '/api/merchant/statement', '/api/merchant/statement/:identifier'], (req, res) => {
+    const found = findMerchantAccountByIdentifier({
+        phone: extractIdentifier(req),
+        email: req.query?.email,
+        customerIdentifier: req.query?.customerIdentifier,
+        virtualNuban: req.query?.virtualNuban
+    });
+    if (!found.account || !found.key) {
+        return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
+    }
+    const merchantKey = found.account.phone || found.key;
+    const stmt = buildFilteredStatement({
+        account: found.account,
+        merchantKey,
+        fromStr: req.query.from || req.query.startDate || '',
+        toStr: req.query.to || req.query.endDate || ''
+    });
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        statement: stmt
+    });
+});
+
 app.get(['/api/v1/ajo/status', '/api/v1/ajo/status/:identifier', '/api/ajo/status', '/api/ajo/status/:identifier'], (req, res) => {
     const found = findMerchantAccountByIdentifier({
         phone: extractIdentifier(req),
