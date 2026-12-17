@@ -244,6 +244,8 @@ const AJO_PLANS_FILE = path.join(DATA_DIR, 'ajo_plans.json');
 const DISPUTES_FILE = path.join(DATA_DIR, 'disputes.json');
 const AUDIT_LOG_FILE = path.join(DATA_DIR, 'audit_events.json');
 
+console.log(`📁 Active Ledger Storage -> DB_FILE: ${DB_FILE}`);
+
 function readJsonSafe(filePath, fallback) {
     try {
         if (fs.existsSync(filePath)) {
