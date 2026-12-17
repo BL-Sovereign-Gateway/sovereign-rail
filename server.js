@@ -64,7 +64,6 @@ const SQUAD_VA_PREFIX = (process.env.SQUAD_VA_PREFIX || 'ATBL').trim().toUpperCa
 const TERMII_API_KEY = (process.env.TERMII_API_KEY || '').trim();
 const TERMII_SENDER_ID = (process.env.TERMII_SENDER_ID || 'OE Alert').trim();
 
-// Primary Corporate Settlement Account (GTBank)
 const CORPORATE_BENEFICIARY_ACCOUNT = (process.env.CORPORATE_BENEFICIARY_ACCOUNT || '3006003043').replace(/\D/g, '') || '3006003043';
 const MERCHANT_VA_BENEFICIARY_ACCOUNT = (
     process.env.MERCHANT_VA_BENEFICIARY_ACCOUNT ||
@@ -220,7 +219,7 @@ const DISPUTE_REASONS = [
 ];
 
 // =========================================================================
-// PERSISTENT STORAGE & JSON LEDGER HANDLERS
+// PERSISTENT STORAGE & JSON LEDGER HANDLERS (SINGLE SOURCE OF TRUTH)
 // =========================================================================
 
 const DATA_DIR = (
@@ -258,7 +257,9 @@ function readJsonSafe(filePath, fallback) {
 
 function writeJsonSafe(filePath, data) {
     try {
-        fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+        const tmpPath = `${filePath}.tmp`;
+        fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+        fs.renameSync(tmpPath, filePath);
     } catch (e) {
         console.error(`❌ Write error [${path.basename(filePath)}]:`, e.message);
     }
@@ -669,6 +670,200 @@ function buildProductCheckoutQuote({ productCode, quantity = 1, rawAmount }) {
 }
 
 // =========================================================================
+// UNIFIED SQUAD VA GENERATOR (BUSINESS + INDIVIDUAL + DYNAMIC CHECKOUT)
+// =========================================================================
+
+async function createSquadVirtualAccount(input = {}) {
+    const accountType = String(
+        input.account_type || input.accountType || (input.business_name || input.businessName ? "business" : "individual")
+    )
+        .trim()
+        .toLowerCase();
+
+    const cleanPhone = normalizePhoneNumber(
+        input.mobile_num || input.mobileNum || input.phone
+    );
+    const customerIdentifier = normalizeSquadCustomerIdentifier(
+        input.customer_identifier || input.customerIdentifier,
+        cleanPhone
+    );
+    const bvn = String(input.bvn || "").replace(/\D/g, "").trim();
+
+    if (!SQUAD_SECRET_KEY) {
+        return {
+            success: false,
+            error: "Missing SQUAD_SECRET_KEY in environment variables"
+        };
+    }
+
+    if (!customerIdentifier || !cleanPhone || bvn.length !== 11) {
+        return {
+            success: false,
+            error: "customer_identifier, mobile_num, and 11-digit bvn are required"
+        };
+    }
+
+    let endpoint = "";
+    let payload = {};
+
+    if (accountType === "business") {
+        const businessName = String(
+            input.business_name || input.businessName || input.merchantName || ""
+        ).trim();
+        const beneficiaryAccount = String(
+            input.beneficiary_account ||
+            input.beneficiaryAccount ||
+            MERCHANT_VA_BENEFICIARY_ACCOUNT ||
+            CORPORATE_BENEFICIARY_ACCOUNT ||
+            ""
+        )
+            .replace(/\D/g, "")
+            .trim();
+
+        if (!businessName || !beneficiaryAccount) {
+            return {
+                success: false,
+                error: "For business VA: business_name and GTBank beneficiary_account are required"
+            };
+        }
+
+        endpoint = `${SQUAD_BASE_URL}/virtual-account/business`;
+        payload = {
+            customer_identifier: customerIdentifier,
+            business_name: businessName,
+            mobile_num: cleanPhone,
+            bvn,
+            beneficiary_account: beneficiaryAccount,
+            ...(input.email ? { email: String(input.email).trim() } : {})
+        };
+    } else {
+        const firstName = String(input.first_name || input.firstName || "").trim();
+        const lastName = String(input.last_name || input.lastName || "").trim();
+        const email = String(input.email || "").trim();
+        const dob = normalizeSquadDob(input.dob);
+
+        if (!firstName || !lastName || !email || !dob) {
+            return {
+                success: false,
+                error: "For individual VA: first_name, last_name, email, and dob (MM/DD/YYYY) are required"
+            };
+        }
+
+        endpoint = `${SQUAD_BASE_URL}/virtual-account`;
+        payload = {
+            customer_identifier: customerIdentifier,
+            first_name: firstName,
+            last_name: lastName,
+            ...(input.middle_name || input.middleName
+                ? { middle_name: String(input.middle_name || input.middleName).trim() }
+                : {}),
+            mobile_num: cleanPhone,
+            email,
+            bvn,
+            dob,
+            ...(input.gender ? { gender: String(input.gender) } : {}),
+            ...(input.address ? { address: String(input.address).trim() } : {})
+        };
+    }
+
+    try {
+        const response = await axios.post(endpoint, payload, {
+            headers: {
+                Authorization: `Bearer ${SQUAD_SECRET_KEY}`,
+                "Content-Type": "application/json",
+                Accept: "application/json"
+            },
+            timeout: 20000
+        });
+
+        const vaData = response.data?.data || {};
+        const vaNumber = String(
+            vaData.virtual_account_number || vaData.account_number || ""
+        ).trim();
+
+        if (response.data?.success && vaNumber) {
+            return {
+                success: true,
+                accountType,
+                nuban: vaNumber,
+                virtualAccountNumber: vaNumber,
+                bank: vaData.bank_name || MASTER_SQUAD_BANK || "GTBank",
+                accountName: vaData.account_name || input.business_name || `${input.first_name || ""} ${input.last_name || ""}`.trim(),
+                customerIdentifier,
+                vaStatus: "ACTIVE",
+                raw: response.data
+            };
+        }
+
+        return {
+            success: false,
+            accountType,
+            error: response.data?.message || "Squad did not return a virtual_account_number",
+            details: response.data
+        };
+    } catch (error) {
+        return {
+            success: false,
+            accountType,
+            error: error.response?.data?.message || error.message || "Squad virtual account creation failed",
+            status: error.response?.status || 502,
+            details: error.response?.data || null
+        };
+    }
+}
+
+async function generateMerchantVirtualAccount(merchantData = {}) {
+    return createSquadVirtualAccount({
+        ...merchantData,
+        account_type:
+            merchantData.account_type ||
+            merchantData.accountType ||
+            "business"
+    });
+}
+
+async function createDynamicSquadCheckoutVA(opts = {}) {
+    const orderRef = String(opts.orderRef || `CHK-${Date.now()}`).trim();
+    const cleanPhone = normalizePhoneNumber(opts.mobileNum || opts.phone || '');
+    const customerIdentifier = normalizeSquadCustomerIdentifier(
+        `${orderRef}_${cleanPhone || 'GUEST'}`,
+        cleanPhone
+    );
+
+    const bvnDigits = String(opts.bvn || '').replace(/\D/g, '');
+    if (bvnDigits.length === 11) {
+        const liveVa = await createSquadVirtualAccount({
+            account_type: 'business',
+            business_name: MASTER_SQUAD_ACCOUNT_NAME,
+            beneficiary_account: MERCHANT_VA_BENEFICIARY_ACCOUNT,
+            customer_identifier: customerIdentifier,
+            mobile_num: cleanPhone || CORPORATE_MERCHANT_PHONE,
+            bvn: bvnDigits,
+            email: opts.email
+        });
+
+        if (liveVa && liveVa.success && liveVa.nuban) {
+            return {
+                nuban: liveVa.nuban,
+                bank: liveVa.bank || MASTER_SQUAD_BANK,
+                accountName: liveVa.accountName || MASTER_SQUAD_ACCOUNT_NAME,
+                customerIdentifier,
+                source: 'SQUAD_LIVE'
+            };
+        }
+    }
+
+    const fallbackNuban = buildDedicatedFallbackNuban(cleanPhone, customerIdentifier);
+    return {
+        nuban: fallbackNuban,
+        bank: MASTER_SQUAD_BANK,
+        accountName: `${MASTER_SQUAD_ACCOUNT_NAME} (${orderRef})`,
+        customerIdentifier,
+        source: 'DEDICATED_FALLBACK'
+    };
+}
+
+// =========================================================================
 // WALLET FUNDING & HARDENED WEBHOOK RECONCILIATION (DIRECT CORPORATE VA)
 // =========================================================================
 
@@ -886,6 +1081,7 @@ app.post(
 app.post(
     [
         '/api/v1/webhook/squad',
+        '/api/webhooks/squad',
         '/api/webhook/squad',
         '/api/v1/webhooks/squad',
         '/api/webhooks/squad'
@@ -893,9 +1089,10 @@ app.post(
     (req, res) => {
         try {
             const body = req.body || {};
-            const data = body.data || body;
+            const data = body.Body || body.body || body.data || body;
 
             const rawAmt =
+                data.principal_amount ??
                 data.amount ??
                 data.transaction_amount ??
                 data.settled_amount ??
@@ -903,13 +1100,15 @@ app.post(
                 body.transaction_amount;
 
             const parsedAmt = parseMoneyNumber(rawAmt);
-            const eventName = String(body.Event || body.event || '').toLowerCase();
+            const eventName = String(body.Event || body.event || body.event_type || '').toLowerCase();
             const looksLikeKobo =
-                body.isKobo === true ||
-                ((eventName.includes('charge') || eventName.includes('transfer') || eventName.includes('va')) &&
-                    Number.isFinite(parsedAmt) &&
-                    parsedAmt >= 10000 &&
-                    !String(rawAmt).includes('.'));
+                typeof data.is_kobo === 'boolean'
+                    ? data.is_kobo
+                    : (body.isKobo === true ||
+                        ((eventName.includes('charge') || eventName.includes('transfer') || eventName.includes('va')) &&
+                            Number.isFinite(parsedAmt) &&
+                            parsedAmt >= 1000 &&
+                            !String(rawAmt ?? '').includes('.')));
 
             const amountNgn = Number.isFinite(parsedAmt)
                 ? roundMoney(looksLikeKobo ? parsedAmt / 100 : parsedAmt)
@@ -923,8 +1122,11 @@ app.post(
 
             const txRef = String(
                 data.transaction_ref ||
+                data.transaction_reference ||
                 data.reference ||
+                data.payment_reference ||
                 data.gateway_ref ||
+                data.session_id ||
                 body.transaction_ref ||
                 body.reference ||
                 `SQD-${Date.now()}`
@@ -933,6 +1135,7 @@ app.post(
             const virtualNuban = String(
                 data.virtual_account_number ||
                 data.account_number ||
+                data.recipient_account ||
                 data.destination_account ||
                 body.virtualNuban ||
                 body.nuban ||
@@ -941,6 +1144,7 @@ app.post(
 
             const customerIdentifier = String(
                 data.customer_identifier ||
+                data.customerIdentifier ||
                 data.customer?.customer_identifier ||
                 body.customerIdentifier ||
                 ''
@@ -964,6 +1168,7 @@ app.post(
             if (!result.ok) {
                 return res.status(result.statusCode || 400).json({
                     status: 'error',
+                    ok: false,
                     message: result.message
                 });
             }
@@ -972,8 +1177,11 @@ app.post(
             const gatewayMargin = calculatePrescribedVaCharge(amountNgn);
             return res.status(200).json({
                 status: 'success',
+                ok: true,
+                duplicate: Boolean(result.duplicate),
                 reference: result.reference,
                 balance: result.balance,
+                new_balance: result.balance,
                 grossAmount: amountNgn,
                 gatewayMargin,
                 squadRailFee: processorFeeNgn,
@@ -984,7 +1192,7 @@ app.post(
             });
         } catch (err) {
             console.error('❌ Squad Webhook Error:', err.message);
-            return res.status(500).json({ status: 'error', message: 'Webhook processing failed.' });
+            return res.status(500).json({ status: 'error', ok: false, message: 'Webhook processing failed.' });
         }
     }
 );
@@ -1014,7 +1222,7 @@ app.get(['/api/v1/products/quote', '/api/products/quote'], (req, res) => {
     return res.status(200).json({ status: 'success', quote });
 });
 
-app.post(['/api/v1/products/pay', '/api/products/checkout', '/api/products/pay'], async (req, res) => {
+app.post(['/api/v1/products/pay', '/api/v1/products/checkout', '/api/products/pay'], async (req, res) => {
     try {
         const body = req.body || {};
         const quote = buildProductCheckoutQuote({
@@ -1163,242 +1371,6 @@ app.post(['/api/v1/products/pay', '/api/products/checkout', '/api/products/pay']
         return res.status(500).json({ status: 'error', message: 'Unable to process product checkout.' });
     }
 });
-
-// ============================================================================
-// PERSISTENT FILE-BACKED STORAGE FOR RAILWAY VOLUME (`DATA_DIR`)
-// Entity: ALL TIME BUSINESS LTD (RC: 950444)
-// Place near top-level helpers in `server.js` (before VA / PairGate / auth routes).
-// Set `RAILWAY_VOLUME_MOUNT_PATH` or `DATA_DIR` (e.g., `/data`) in Railway Variables
-// and mount a Railway Volume at that exact path so data survives redeploys.
-// ============================================================================
-(() => {
-  const fs = require("fs");
-  const path = require("path");
-
-  const resolvedDataDir = String(
-    process.env.RAILWAY_VOLUME_MOUNT_PATH ||
-      process.env.DATA_DIR ||
-      (fs.existsSync("/data") ? "/data" : path.join(__dirname, "data"))
-  ).trim();
-
-  fs.mkdirSync(resolvedDataDir, { recursive: true });
-
-  function createPersistentMap(filename) {
-    const filePath = path.join(resolvedDataDir, filename);
-    const map = new Map();
-
-    try {
-      if (fs.existsSync(filePath)) {
-        const raw = fs.readFileSync(filePath, "utf8");
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          for (const [k, v] of parsed) {
-            map.set(k, v);
-          }
-        } else if (parsed && typeof parsed === "object") {
-          for (const [k, v] of Object.entries(parsed)) {
-            map.set(k, v);
-          }
-        }
-      }
-    } catch (err) {
-      console.error(`[Storage] Failed reading ${filename}:`, err.message);
-    }
-
-    function flush() {
-      try {
-        const tmpPath = `${filePath}.tmp`;
-        const serialized = JSON.stringify(Array.from(map.entries()), null, 2);
-        fs.writeFileSync(tmpPath, serialized, "utf8");
-        fs.renameSync(tmpPath, filePath);
-      } catch (err) {
-        console.error(`[Storage] Failed writing ${filename}:`, err.message);
-      }
-    }
-
-    return {
-      get: (key) => map.get(key),
-      has: (key) => map.has(key),
-      set: (key, value) => {
-        map.set(key, value);
-        flush();
-        return map;
-      },
-      delete: (key) => {
-        const deleted = map.delete(key);
-        if (deleted) flush();
-        return deleted;
-      },
-      entries: () => Array.from(map.entries()),
-      values: () => Array.from(map.values()),
-      size: () => map.size,
-      filePath,
-    };
-  }
-
-  global.blsgStorage = {
-    dataDir: resolvedDataDir,
-    createPersistentMap,
-    merchantVas: createPersistentMap("merchant-vas.json"),
-    transactions: createPersistentMap("gateway-transactions.json"),
-    merchants: createPersistentMap("merchants.json"),
-  };
-
-  console.log(`[Storage] Persistent store ready at ${resolvedDataDir}`);
-})();
-
-// =========================================================================
-// UNIFIED SQUAD VA GENERATOR (BUSINESS + INDIVIDUAL)
-// =========================================================================
-
-async function createSquadVirtualAccount(input = {}) {
-    const accountType = String(
-        input.account_type || input.accountType || (input.business_name || input.businessName ? "business" : "individual")
-    )
-        .trim()
-        .toLowerCase();
-
-    const cleanPhone = normalizePhoneNumber(
-        input.mobile_num || input.mobileNum || input.phone
-    );
-    const customerIdentifier = normalizeSquadCustomerIdentifier(
-        input.customer_identifier || input.customerIdentifier,
-        cleanPhone
-    );
-    const bvn = String(input.bvn || "").replace(/\D/g, "").trim();
-
-    if (!SQUAD_SECRET_KEY) {
-        return {
-            success: false,
-            error: "Missing SQUAD_SECRET_KEY in environment variables"
-        };
-    }
-
-    if (!customerIdentifier || !cleanPhone || bvn.length !== 11) {
-        return {
-            success: false,
-            error: "customer_identifier, mobile_num, and 11-digit bvn are required"
-        };
-    }
-
-    let endpoint = "";
-    let payload = {};
-
-    if (accountType === "business") {
-        const businessName = String(
-            input.business_name || input.businessName || input.merchantName || ""
-        ).trim();
-        const beneficiaryAccount = String(
-            input.beneficiary_account ||
-            input.beneficiaryAccount ||
-            MERCHANT_VA_BENEFICIARY_ACCOUNT ||
-            CORPORATE_BENEFICIARY_ACCOUNT ||
-            ""
-        )
-            .replace(/\D/g, "")
-            .trim();
-
-        if (!businessName || !beneficiaryAccount) {
-            return {
-                success: false,
-                error: "For business VA: business_name and GTBank beneficiary_account are required"
-            };
-        }
-
-        endpoint = `${SQUAD_BASE_URL}/virtual-account/business`;
-        payload = {
-            customer_identifier: customerIdentifier,
-            business_name: businessName,
-            mobile_num: cleanPhone,
-            bvn,
-            beneficiary_account: beneficiaryAccount,
-            ...(input.email ? { email: String(input.email).trim() } : {})
-        };
-    } else {
-        const firstName = String(input.first_name || input.firstName || "").trim();
-        const lastName = String(input.last_name || input.lastName || "").trim();
-        const email = String(input.email || "").trim();
-        const dob = normalizeSquadDob(input.dob);
-
-        if (!firstName || !lastName || !email || !dob) {
-            return {
-                success: false,
-                error: "For individual VA: first_name, last_name, email, and dob (MM/DD/YYYY) are required"
-            };
-        }
-
-        endpoint = `${SQUAD_BASE_URL}/virtual-account`;
-        payload = {
-            customer_identifier: customerIdentifier,
-            first_name: firstName,
-            last_name: lastName,
-            ...(input.middle_name || input.middleName
-                ? { middle_name: String(input.middle_name || input.middleName).trim() }
-                : {}),
-            mobile_num: cleanPhone,
-            email,
-            bvn,
-            dob,
-            ...(input.gender ? { gender: String(input.gender) } : {}),
-            ...(input.address ? { address: String(input.address).trim() } : {})
-        };
-    }
-
-    try {
-        const response = await axios.post(endpoint, payload, {
-            headers: {
-                Authorization: `Bearer ${SQUAD_SECRET_KEY}`,
-                "Content-Type": "application/json",
-                Accept: "application/json"
-            },
-            timeout: 20000
-        });
-
-        const vaData = response.data?.data || {};
-        const vaNumber = String(
-            vaData.virtual_account_number || vaData.account_number || ""
-        ).trim();
-
-        if (response.data?.success && vaNumber) {
-            return {
-                success: true,
-                accountType,
-                nuban: vaNumber,
-                virtualAccountNumber: vaNumber,
-                bank: vaData.bank_name || MASTER_SQUAD_BANK || "GTBank",
-                accountName: vaData.account_name || input.business_name || `${input.first_name || ""} ${input.last_name || ""}`.trim(),
-                customerIdentifier,
-                vaStatus: "ACTIVE",
-                raw: response.data
-            };
-        }
-
-        return {
-            success: false,
-            accountType,
-            error: response.data?.message || "Squad did not return a virtual_account_number",
-            details: response.data
-        };
-    } catch (error) {
-        return {
-            success: false,
-            accountType,
-            error: error.response?.data?.message || error.message || "Squad virtual account creation failed",
-            status: error.response?.status || 502,
-            details: error.response?.data || null
-        };
-    }
-}
-
-async function generateMerchantVirtualAccount(merchantData = {}) {
-    return createSquadVirtualAccount({
-        ...merchantData,
-        account_type:
-            merchantData.account_type ||
-            merchantData.accountType ||
-            "business"
-    });
-}
 
 // =========================================================================
 // AJO EXPRESS THRIFT DESK (ONE-FIT-FOR-ALL)
@@ -1682,6 +1654,40 @@ app.get(['/api/v1/ajo/terms', '/api/ajo/terms'], (req, res) => {
     return res.status(200).json({
         status: 'success',
         terms: ajoGetTerms(cycleInfo)
+    });
+});
+
+app.get(['/api/v1/ajo/current-month', '/api/ajo/current-month'], (req, res) => {
+    const cycleInfo = getCurrentCalendarMonthDetails();
+    const found = findMerchantAccountByIdentifier({
+        phone: extractIdentifier(req),
+        email: req.query?.email,
+        customerIdentifier: req.query?.customerIdentifier
+    });
+    const merchantKey = found.account?.phone || found.key || found.cleanPhone || '';
+    const plansMap = loadAjoPlans();
+    const list = merchantKey && Array.isArray(plansMap[merchantKey]) ? plansMap[merchantKey] : [];
+    const cycleLabel = `${cycleInfo.monthName} ${cycleInfo.year}`;
+    const currentPlan = list.find((p) => p.cycleName === cycleLabel) || list[0] || null;
+    const planCopy = currentPlan ? { ...currentPlan } : null;
+
+    if (planCopy) {
+        ajoEnsureCalendar(planCopy);
+        planCopy.payoutProjection = ajoCalculatePayout(planCopy, 'MATURITY');
+        planCopy.earlyExitProjection = ajoCalculatePayout(planCopy, 'EARLY_EXIT');
+    }
+
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        identifier: merchantKey,
+        month: new Date().toISOString().slice(0, 7),
+        total_contributed: roundMoney(planCopy?.accumulatedAmount || 0),
+        cycle: cycleLabel,
+        cycleInfo,
+        terms: ajoGetTerms(cycleInfo),
+        plan: planCopy,
+        plans: list
     });
 });
 
@@ -2424,13 +2430,72 @@ app.post(['/api/v1/betting/topup', '/api/betting/topup'], async (req, res) => {
 });
 
 // =========================================================================
-// BANKS, SIGNIN/LOGIN & ONE-OFF MERCHANT SIGNUP / PROFILE LOOKUP
+// BANKS, SESSION, BALANCE, SIGNIN/LOGIN & MERCHANT SIGNUP / PROFILE LOOKUP
 // =========================================================================
 
 app.get(['/api/v1/banks', '/api/banks'], (req, res) => {
     return res.status(200).json({
         status: 'success',
         banks: NIGERIAN_BANKS
+    });
+});
+
+app.get(['/api/v1/auth/session', '/api/auth/session'], (req, res) => {
+    const rawId = req.query.identifier || req.query.phone || req.query.email || req.query.virtualNuban || '';
+    const found = findMerchantAccountByIdentifier({
+        phone: rawId,
+        email: req.query.email,
+        customerIdentifier: req.query.customerIdentifier,
+        virtualNuban: req.query.virtualNuban
+    });
+    const acc = found.account || null;
+    const bal = acc ? roundMoney(acc.balance || 0) : 0;
+
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        authenticated: Boolean(acc),
+        identifier: acc?.phone || rawId || '',
+        virtual_account_number: acc?.virtualNuban || '',
+        bank_name: acc?.virtualBank || MASTER_SQUAD_BANK,
+        balance: bal,
+        merchant: acc
+    });
+});
+
+app.get(['/api/v1/merchant/balance', '/api/v1/merchant/balance/:identifier', '/api/merchant/balance', '/api/merchant/balance/:identifier'], (req, res) => {
+    const found = findMerchantAccountByIdentifier({
+        phone: extractIdentifier(req),
+        email: req.query?.email,
+        customerIdentifier: req.query?.customerIdentifier,
+        virtualNuban: req.query?.virtualNuban
+    });
+
+    if (!found.account) {
+        return res.status(404).json({
+            status: 'error',
+            ok: false,
+            message: 'Merchant account not found.'
+        });
+    }
+
+    const bal = roundMoney(found.account.balance || 0);
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        identifier: found.account.phone || found.key,
+        merchantPhone: found.account.phone || found.key,
+        merchantName: found.account.merchantName || '',
+        virtualNuban: found.account.virtualNuban || '',
+        virtual_account_number: found.account.virtualNuban || '',
+        nuban: found.account.virtualNuban || '',
+        bank_name: found.account.virtualBank || MASTER_SQUAD_BANK,
+        corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+        balance: bal,
+        ledgerBalance: bal,
+        ledger_balance: bal,
+        currency: 'NGN',
+        transactions: Array.isArray(found.account.transactions) ? found.account.transactions : []
     });
 });
 
@@ -2556,7 +2621,7 @@ async function handleMerchantSignup(req, res) {
                 address: body.address,
                 customerIdentifier
             });
-            if (generated) {
+            if (generated && generated.success) {
                 vaInfo = { ...vaInfo, ...generated };
             }
         }
@@ -2568,7 +2633,7 @@ async function handleMerchantSignup(req, res) {
         const initialBalance = (!isExistingMerchant || forceZeroBalance)
             ? 0
             : roundMoney(existing.balance ?? 0);
-        
+
         const merchantRecord = {
             id: existing.id || `MCH-${Date.now()}`,
             merchantName,
@@ -2917,6 +2982,32 @@ async function handleSailCreditApply(req, res) {
     }
 }
 
+app.get(['/api/v1/credit/status', '/api/v1/credit/status/:identifier', '/api/credit/status', '/api/credit/status/:identifier'], (req, res) => {
+    const found = findMerchantAccountByIdentifier({
+        phone: extractIdentifier(req),
+        email: req.query?.email,
+        customerIdentifier: req.query?.customerIdentifier,
+        virtualNuban: req.query?.virtualNuban
+    });
+    const merchantKey = found.account?.phone || found.key || normalizePhoneNumber(extractIdentifier(req)) || '';
+    const facilitiesMap = loadCreditFacilities();
+    const list = merchantKey && Array.isArray(facilitiesMap[merchantKey]) ? facilitiesMap[merchantKey] : [];
+    const activeFacility = list[0] || null;
+
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        identifier: merchantKey,
+        eligible: true,
+        statusLabel: activeFacility?.status || 'ACTIVE',
+        available_limit: 100000,
+        used_limit: roundMoney(activeFacility?.requestedAmount || 0),
+        balance: roundMoney(found.account?.balance || 0),
+        activeFacility,
+        facilities: list
+    });
+});
+
 app.post(
     [
         '/api/v1/credit/apply',
@@ -3175,6 +3266,32 @@ app.get(['/api/v1/audit/transactions', '/api/audit/transactions'], (req, res) =>
     });
 });
 
+app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
+    const accountsMap = loadAccounts();
+    const processedTxns = loadProcessedTxns();
+    const pendingOrders = loadPendingOrders();
+    const allAccounts = Object.entries(accountsMap || {});
+    const allTx = Object.entries(processedTxns || {});
+
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        dataDir: DATA_DIR,
+        corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+        counts: {
+            merchants: allAccounts.length,
+            processed_transactions: allTx.length,
+            pending_orders: Object.keys(pendingOrders || {}).length
+        },
+        merchantCount: allAccounts.length,
+        accounts: accountsMap,
+        merchants: allAccounts,
+        transactions: allTx.slice(-25),
+        processedTransactionsCount: allTx.length,
+        pendingOrdersCount: Object.keys(pendingOrders || {}).length
+    });
+});
+
 // =========================================================================
 // DATE-RANGE PDF BANK STATEMENT GENERATOR
 // =========================================================================
@@ -3197,7 +3314,7 @@ function formatShortDate(dt) {
 }
 
 function buildFilteredStatement({ account, merchantKey, fromStr, toStr }) {
-    const allTxns = Array.isArray(account?.transactions) ? [...account.transactions] : [];
+    const allTxns = Array.isArray(account?.transactions) ? account.transactions : [];
     const sortedAsc = allTxns.sort((a, b) => {
         const ta = new Date(a.date || a.timestamp || a.createdAt || 0).getTime();
         const tb = new Date(b.date || b.timestamp || b.createdAt || 0).getTime();
@@ -3429,7 +3546,766 @@ app.get(['/api/v1/merchant/statement.pdf', '/api/merchant/statement.pdf'], (req,
 });
 
 // =========================================================================
-// PAGE ROUTES, HEALTH CHECK & SERVER STARTUP
+// PAIRGATE RAIL INTEGRATION
+// =========================================================================
+
+(() => {
+    const pgCrypto = crypto;
+    const pgAxios = axios;
+
+    const PG_API_KEY = String(
+        process.env.PAIRGATE_LIVE_KEY ||
+        process.env.PAIRGATE_API_KEY ||
+        ""
+    ).trim();
+
+    const PG_BASE_URL = String(
+        process.env.PAIRGATE_BASE_URL ||
+        "https://pairgate.com/api/v1"
+    ).replace(/\/+$/, "");
+
+    const PG_USE_TEST =
+        String(process.env.PAIRGATE_TEST_MODE || "false").toLowerCase() === "true";
+
+    const PG_WEBHOOK_SECRET = String(process.env.PAIRGATE_WEBHOOK_SECRET || "").trim();
+    const PG_CALLBACK_URL = String(process.env.PAIRGATE_CALLBACK_URL || "").trim();
+
+    const PG_ENDPOINTS = {
+        walletBalance: process.env.PAIRGATE_PATH_WALLET || "/wallet/balance",
+        providers: process.env.PAIRGATE_PATH_PROVIDERS || "/providers",
+        txStatus: process.env.PAIRGATE_PATH_TX_STATUS || "/transactions/status",
+        airtimePurchase: process.env.PAIRGATE_PATH_AIRTIME || "/airtime/purchase",
+        dataPlans: process.env.PAIRGATE_PATH_DATA_PLANS || "/data-plans",
+        dataPurchase: process.env.PAIRGATE_PATH_DATA_PURCHASE || "/data/purchase",
+        cablePackages: process.env.PAIRGATE_PATH_CABLE_PACKAGES || "/cable/packages",
+        cableVerify: process.env.PAIRGATE_PATH_CABLE_VERIFY || "/cable/verify",
+        cablePurchase: process.env.PAIRGATE_PATH_CABLE_PURCHASE || "/cable/purchase",
+        electricityProviders:
+            process.env.PAIRGATE_PATH_ELEC_PROVIDERS || "/electricity/providers",
+        electricityVerify:
+            process.env.PAIRGATE_PATH_ELEC_VERIFY || "/electricity/verify",
+        electricityPurchase:
+            process.env.PAIRGATE_PATH_ELEC_PURCHASE || "/electricity/purchase",
+        epinDenominations:
+            process.env.PAIRGATE_PATH_EPIN_DENOMS || "/epin/denominations",
+        epinPurchase: process.env.PAIRGATE_PATH_EPIN_PURCHASE || "/epin/purchase",
+        educationProviders:
+            process.env.PAIRGATE_PATH_EDU_PROVIDERS || "/education/providers",
+        educationPurchase:
+            process.env.PAIRGATE_PATH_EDU_PURCHASE || "/education/purchase",
+        bettingProviders:
+            process.env.PAIRGATE_PATH_BETTING_PROVIDERS || "/betting/providers",
+        bettingVerify: process.env.PAIRGATE_PATH_BETTING_VERIFY || "/bet/verify",
+        bettingPurchase:
+            process.env.PAIRGATE_PATH_BETTING_PURCHASE || "/bet/purchase",
+    };
+
+    const pgTxStore = new Map();
+
+    function pgGenRef(prefix = "BLSG_PG") {
+        return `${prefix}_${Date.now()}_${pgCrypto.randomBytes(3).toString("hex").toUpperCase()}`;
+    }
+
+    function pgBuildUrl(routePath, { allowTestPrefix = true } = {}) {
+        const cleanPath = String(routePath || "").startsWith("/")
+            ? String(routePath)
+            : `/${String(routePath || "")}`;
+        if (PG_USE_TEST && allowTestPrefix) {
+            return `${PG_BASE_URL}/test${cleanPath}`;
+        }
+        return `${PG_BASE_URL}${cleanPath}`;
+    }
+
+    function pgClient() {
+        if (!PG_API_KEY) {
+            const err = new Error(
+                "Missing PAIRGATE_LIVE_KEY or PAIRGATE_API_KEY in environment variables"
+            );
+            err.statusCode = 503;
+            throw err;
+        }
+        return pgAxios.create({
+            timeout: 25000,
+            headers: {
+                Authorization: `Bearer ${PG_API_KEY}`,
+                "Content-Type": "application/json",
+                Accept: "application/json",
+                "Cache-Control": "no-cache",
+            },
+        });
+    }
+
+    async function pgGet(routePath, params = {}, opts = {}) {
+        const client = pgClient();
+        const url = pgBuildUrl(routePath, { allowTestPrefix: false, ...opts });
+        const res = await client.get(url, { params });
+        return res.data;
+    }
+
+    async function pgPost(routePath, body = {}, opts = {}) {
+        const client = pgClient();
+        const url = pgBuildUrl(routePath, { allowTestPrefix: true, ...opts });
+        const res = await client.post(url, body);
+        return res.data;
+    }
+
+    function pgExtractBalance(payload) {
+        if (!payload || typeof payload !== "object") return null;
+        const candidates = [
+            payload.balance,
+            payload.wallet_balance,
+            payload.walletBalance,
+            payload.data?.balance,
+            payload.data?.wallet_balance,
+            payload.data?.walletBalance,
+        ];
+        for (const raw of candidates) {
+            if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
+                const num = Number(String(raw).replace(/,/g, ""));
+                return Number.isFinite(num) ? num : String(raw);
+            }
+        }
+        return null;
+    }
+
+    function pgExtractTxBalances(payload) {
+        const src =
+            payload?.data && typeof payload.data === "object" ? payload.data : payload;
+        return {
+            balanceBefore: src?.balance_before ?? src?.balanceBefore ?? null,
+            balanceAfter: src?.balance_after ?? src?.balanceAfter ?? null,
+        };
+    }
+
+    function pgNormalizeStatus(payload) {
+        const raw = String(
+            payload?.status ??
+            payload?.data?.status ??
+            payload?.order_status ??
+            payload?.transaction_status ??
+            ""
+        )
+            .trim()
+            .toUpperCase();
+
+        if (
+            ["SUCCESS", "SUCCESSFUL", "COMPLETED", "APPROVED", "PAID", "TRUE"].includes(
+                raw
+            )
+        ) {
+            return "COMPLETED";
+        }
+        if (["PENDING", "PROCESSING", "QUEUED", "INITIATED"].includes(raw)) {
+            return "PROCESSING";
+        }
+        if (payload?.success === true || payload?.ok === true) {
+            return "COMPLETED";
+        }
+        return raw || "UNKNOWN";
+    }
+
+    function pgSaveTx(reference, record) {
+        const prev = pgTxStore.get(reference) || {};
+        const merged = {
+            ...prev,
+            ...record,
+            reference,
+            provider: "pairgate",
+            updatedAt: new Date().toISOString(),
+        };
+        pgTxStore.set(reference, merged);
+        return merged;
+    }
+
+    function pgSendError(res, err, fallbackMessage = "PairGate request failed") {
+        if (err && err.statusCode === 503) {
+            return res.status(503).json({
+                ok: false,
+                success: false,
+                provider: "pairgate",
+                error: err.message,
+            });
+        }
+        const status =
+            err?.response?.status && err.response.status >= 400 && err.response.status < 600
+                ? err.response.status
+                : 502;
+        return res.status(status).json({
+            ok: false,
+            success: false,
+            provider: "pairgate",
+            error: fallbackMessage,
+            details: err?.response?.data || err?.message || "Unknown error",
+        });
+    }
+
+    app.get("/api/gateway/readiness", async (req, res) => {
+        const envCheck = {
+            PAIRGATE_LIVE_KEY_OR_API_KEY: Boolean(PG_API_KEY),
+            PAIRGATE_BASE_URL: Boolean(PG_BASE_URL),
+            PAIRGATE_CALLBACK_URL: Boolean(PG_CALLBACK_URL),
+            PAIRGATE_WEBHOOK_SECRET: Boolean(PG_WEBHOOK_SECRET),
+        };
+
+        if (!PG_API_KEY) {
+            return res.status(503).json({
+                ok: false,
+                ready: false,
+                provider: "pairgate",
+                envCheck,
+                error: "Set PAIRGATE_LIVE_KEY or PAIRGATE_API_KEY in environment variables",
+            });
+        }
+
+        try {
+            const data = await pgGet(PG_ENDPOINTS.walletBalance);
+            const walletBalance = pgExtractBalance(data);
+            return res.json({
+                ok: true,
+                ready: true,
+                provider: "pairgate",
+                walletBalance,
+                balance: walletBalance,
+                envCheck,
+                providerResponse: data,
+            });
+        } catch (err) {
+            return pgSendError(res, err, "Failed to read PairGate wallet balance");
+        }
+    });
+
+    app.get(
+        ["/api/gateway/wallet-balance", "/api/v1/pairgate/wallet-balance"],
+        async (req, res) => {
+            try {
+                const data = await pgGet(PG_ENDPOINTS.walletBalance);
+                const walletBalance = pgExtractBalance(data);
+                return res.json({
+                    ok: true,
+                    success: true,
+                    provider: "pairgate",
+                    walletBalance,
+                    balance: walletBalance,
+                    data,
+                });
+            } catch (err) {
+                return pgSendError(res, err, "Failed to fetch PairGate wallet balance");
+            }
+        }
+    );
+
+    app.get("/api/gateway/providers", async (req, res) => {
+        try {
+            const data = await pgGet(PG_ENDPOINTS.providers, req.query || {});
+            return res.json({ ok: true, provider: "pairgate", data });
+        } catch (err) {
+            return pgSendError(res, err, "Failed to fetch PairGate providers");
+        }
+    });
+
+    app.get("/api/gateway/transactions/:reference", async (req, res) => {
+        const { reference } = req.params;
+        const cached = pgTxStore.get(reference) || null;
+        try {
+            const data = await pgGet(PG_ENDPOINTS.txStatus, { reference });
+            const tx = pgSaveTx(reference, {
+                status: pgNormalizeStatus(data),
+                ...pgExtractTxBalances(data),
+                providerResponse: data,
+            });
+            return res.json({ ok: true, transaction: tx });
+        } catch (err) {
+            if (cached) {
+                return res.json({ ok: true, transaction: cached, warning: err.message });
+            }
+            return res.status(404).json({
+                ok: false,
+                error: "Transaction not found",
+                details: err?.response?.data || err?.message,
+            });
+        }
+    });
+
+    app.post("/api/gateway/airtime", async (req, res) => {
+        try {
+            const body = req.body || {};
+            const providerId = body.provider_id || body.providerId || body.mobileNetwork;
+            const amount = Number(body.amount);
+            const recipient = body.recipient || body.mobileNumber || body.phoneNo;
+            const reference = body.reference || body.requestId || pgGenRef("AIR");
+
+            if (!providerId || !Number.isFinite(amount) || amount <= 0 || !recipient) {
+                return res.status(400).json({
+                    ok: false,
+                    error: "provider_id, positive amount, and recipient are required",
+                });
+            }
+
+            const data = await pgPost(PG_ENDPOINTS.airtimePurchase, {
+                provider_id: providerId,
+                amount,
+                recipient,
+                reference,
+                ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
+            });
+
+            const tx = pgSaveTx(reference, {
+                service: "AIRTIME",
+                providerId,
+                recipient,
+                amount,
+                status: pgNormalizeStatus(data),
+                ...pgExtractTxBalances(data),
+                providerResponse: data,
+            });
+            return res.json({ ok: true, transaction: tx });
+        } catch (err) {
+            return pgSendError(res, err, "Airtime purchase failed");
+        }
+    });
+
+    app.get("/api/gateway/data/plans", async (req, res) => {
+        try {
+            const providerId =
+                req.query.provider_id || req.query.providerId || req.query.mobileNetwork;
+            const planType = req.query.plan_type || req.query.planType;
+            if (!providerId) {
+                return res
+                    .status(400)
+                    .json({ ok: false, error: "provider_id query parameter is required" });
+            }
+            const params = { provider_id: providerId };
+            if (planType) params.plan_type = planType;
+            const data = await pgGet(PG_ENDPOINTS.dataPlans, params);
+            return res.json({ ok: true, provider: "pairgate", plans: data });
+        } catch (err) {
+            return pgSendError(res, err, "Failed to fetch data plans");
+        }
+    });
+
+    app.post("/api/gateway/data", async (req, res) => {
+        try {
+            const body = req.body || {};
+            const providerId = body.provider_id || body.providerId || body.mobileNetwork;
+            const planId = body.plan_id || body.planId || body.dataPlan;
+            const recipient = body.recipient || body.mobileNumber || body.phoneNo;
+            const reference = body.reference || body.requestId || pgGenRef("DAT");
+
+            if (!providerId || !planId || !recipient) {
+                return res.status(400).json({
+                    ok: false,
+                    error: "provider_id, plan_id, and recipient are required",
+                });
+            }
+
+            const data = await pgPost(PG_ENDPOINTS.dataPurchase, {
+                provider_id: providerId,
+                plan_id: planId,
+                recipient,
+                reference,
+                ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
+            });
+
+            const tx = pgSaveTx(reference, {
+                service: "DATA",
+                providerId,
+                planId,
+                recipient,
+                status: pgNormalizeStatus(data),
+                ...pgExtractTxBalances(data),
+                providerResponse: data,
+            });
+            return res.json({ ok: true, transaction: tx });
+        } catch (err) {
+            return pgSendError(res, err, "Data purchase failed");
+        }
+    });
+
+    app.get("/api/gateway/bills/electricity/providers", async (req, res) => {
+        try {
+            const data = await pgGet(PG_ENDPOINTS.electricityProviders);
+            return res.json({ ok: true, provider: "pairgate", providers: data });
+        } catch (err) {
+            return pgSendError(res, err, "Failed to fetch electricity providers");
+        }
+    });
+
+    app.post("/api/gateway/bills/electricity/verify", async (req, res) => {
+        try {
+            const body = req.body || {};
+            const providerId =
+                body.provider_id || body.providerId || body.electricCompany;
+            const meterNumber =
+                body.meter_number || body.meterNo || body.customer_id;
+            const meterType = body.meter_type || body.meterType || "prepaid";
+
+            if (!providerId || !meterNumber) {
+                return res.status(400).json({
+                    ok: false,
+                    error: "provider_id and meter_number are required",
+                });
+            }
+
+            const data = await pgPost(PG_ENDPOINTS.electricityVerify, {
+                provider_id: providerId,
+                meter_number: meterNumber,
+                meter_type: meterType,
+            });
+            return res.json({ ok: true, provider: "pairgate", verification: data });
+        } catch (err) {
+            return pgSendError(res, err, "Meter verification failed");
+        }
+    });
+
+    app.post("/api/gateway/bills/electricity/pay", async (req, res) => {
+        try {
+            const body = req.body || {};
+            const providerId =
+                body.provider_id || body.providerId || body.electricCompany;
+            const meterNumber =
+                body.meter_number || body.meterNo || body.customer_id;
+            const meterType = body.meter_type || body.meterType || "prepaid";
+            const amount = Number(body.amount);
+            const phone = body.phone || body.phoneNo || body.recipient;
+            const reference = body.reference || body.requestId || pgGenRef("ELEC");
+
+            if (!providerId || !meterNumber || !Number.isFinite(amount) || amount <= 0) {
+                return res.status(400).json({
+                    ok: false,
+                    error: "provider_id, meter_number, and positive amount are required",
+                });
+            }
+
+            const data = await pgPost(PG_ENDPOINTS.electricityPurchase, {
+                provider_id: providerId,
+                meter_number: meterNumber,
+                meter_type: meterType,
+                amount,
+                ...(phone ? { phone } : {}),
+                reference,
+                ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
+            });
+
+            const tx = pgSaveTx(reference, {
+                service: "ELECTRICITY",
+                providerId,
+                meterNumber,
+                meterType,
+                amount,
+                token: data?.token || data?.data?.token || null,
+                status: pgNormalizeStatus(data),
+                ...pgExtractTxBalances(data),
+                providerResponse: data,
+            });
+            return res.json({ ok: true, transaction: tx });
+        } catch (err) {
+            return pgSendError(res, err, "Electricity payment failed");
+        }
+    });
+
+    app.get("/api/gateway/bills/cabletv/packages", async (req, res) => {
+        try {
+            const providerId =
+                req.query.provider_id || req.query.providerId || req.query.cableTV;
+            if (!providerId) {
+                return res
+                    .status(400)
+                    .json({ ok: false, error: "provider_id query parameter is required" });
+            }
+            const data = await pgGet(PG_ENDPOINTS.cablePackages, {
+                provider_id: providerId,
+            });
+            return res.json({ ok: true, provider: "pairgate", packages: data });
+        } catch (err) {
+            return pgSendError(res, err, "Failed to fetch cable packages");
+        }
+    });
+
+    app.post("/api/gateway/bills/cabletv/verify", async (req, res) => {
+        try {
+            const body = req.body || {};
+            const providerId = body.provider_id || body.providerId || body.cableTV;
+            const smartCardNumber =
+                body.smart_card_number || body.smartCardNo || body.customer_id;
+
+            if (!providerId || !smartCardNumber) {
+                return res.status(400).json({
+                    ok: false,
+                    error: "provider_id and smart_card_number are required",
+                });
+            }
+
+            const data = await pgPost(PG_ENDPOINTS.cableVerify, {
+                provider_id: providerId,
+                smart_card_number: smartCardNumber,
+            });
+            return res.json({ ok: true, provider: "pairgate", verification: data });
+        } catch (err) {
+            return pgSendError(res, err, "Smartcard verification failed");
+        }
+    });
+
+    app.post("/api/gateway/bills/cabletv/pay", async (req, res) => {
+        try {
+            const body = req.body || {};
+            const providerId = body.provider_id || body.providerId || body.cableTV;
+            const smartCardNumber =
+                body.smart_card_number || body.smartCardNo || body.customer_id;
+            const packageCode =
+                body.package_code || body.packageCode || body.plan_id;
+            const amount = body.amount !== undefined ? Number(body.amount) : undefined;
+            const reference = body.reference || body.requestId || pgGenRef("CABLE");
+
+            if (!providerId || !smartCardNumber || !packageCode) {
+                return res.status(400).json({
+                    ok: false,
+                    error: "provider_id, smart_card_number, and package_code are required",
+                });
+            }
+
+            const data = await pgPost(PG_ENDPOINTS.cablePurchase, {
+                provider_id: providerId,
+                smart_card_number: smartCardNumber,
+                package_code: packageCode,
+                ...(Number.isFinite(amount) && amount > 0 ? { amount } : {}),
+                reference,
+                ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
+            });
+
+            const tx = pgSaveTx(reference, {
+                service: "CABLE_TV",
+                providerId,
+                smartCardNumber,
+                packageCode,
+                status: pgNormalizeStatus(data),
+                ...pgExtractTxBalances(data),
+                providerResponse: data,
+            });
+            return res.json({ ok: true, transaction: tx });
+        } catch (err) {
+            return pgSendError(res, err, "Cable TV payment failed");
+        }
+    });
+
+    app.get("/api/gateway/epin/denominations", async (req, res) => {
+        try {
+            const providerId =
+                req.query.provider_id || req.query.providerId || req.query.mobileNetwork;
+            const data = await pgGet(
+                PG_ENDPOINTS.epinDenominations,
+                providerId ? { provider_id: providerId } : {}
+            );
+            return res.json({ ok: true, provider: "pairgate", denominations: data });
+        } catch (err) {
+            return pgSendError(res, err, "Failed to fetch e-PIN denominations");
+        }
+    });
+
+    app.post("/api/gateway/epin", async (req, res) => {
+        try {
+            const body = req.body || {};
+            const providerId =
+                body.provider_id || body.providerId || body.mobileNetwork;
+            const denomination = Number(
+                body.denomination || body.value || body.amount
+            );
+            const quantity = Number(body.quantity || 1);
+            const reference = body.reference || body.requestId || pgGenRef("EPIN");
+
+            if (!providerId || !Number.isFinite(denomination) || denomination <= 0) {
+                return res.status(400).json({
+                    ok: false,
+                    error: "provider_id and positive denomination/value are required",
+                });
+            }
+
+            const data = await pgPost(PG_ENDPOINTS.epinPurchase, {
+                provider_id: providerId,
+                denomination,
+                quantity,
+                reference,
+                ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
+            });
+
+            const tx = pgSaveTx(reference, {
+                service: "EPIN",
+                providerId,
+                denomination,
+                quantity,
+                pins: data?.pins || data?.data?.pins || [],
+                status: pgNormalizeStatus(data),
+                ...pgExtractTxBalances(data),
+                providerResponse: data,
+            });
+            return res.json({ ok: true, transaction: tx });
+        } catch (err) {
+            return pgSendError(res, err, "e-PIN purchase failed");
+        }
+    });
+
+    app.get("/api/gateway/education/providers", async (req, res) => {
+        try {
+            const data = await pgGet(PG_ENDPOINTS.educationProviders, req.query || {});
+            return res.json({ ok: true, provider: "pairgate", providers: data });
+        } catch (err) {
+            return pgSendError(res, err, "Failed to fetch education providers");
+        }
+    });
+
+    app.post("/api/gateway/education/epin", async (req, res) => {
+        try {
+            const body = req.body || {};
+            const providerId = body.provider_id || body.providerId || body.examBody;
+            const planOrExamType =
+                body.plan_id || body.planId || body.examType || body.package_code;
+            const quantity = Number(body.quantity || 1);
+            const recipient = body.recipient || body.phone || body.phoneNo;
+            const profileId = body.profile_id || body.profileId;
+            const reference = body.reference || body.requestId || pgGenRef("EDU");
+
+            if (!providerId) {
+                return res.status(400).json({
+                    ok: false,
+                    error: "provider_id is required",
+                });
+            }
+
+            const data = await pgPost(PG_ENDPOINTS.educationPurchase, {
+                provider_id: providerId,
+                ...(planOrExamType
+                    ? { plan_id: planOrExamType, exam_type: planOrExamType }
+                    : {}),
+                quantity,
+                ...(recipient ? { recipient, phone: recipient } : {}),
+                ...(profileId ? { profile_id: profileId } : {}),
+                reference,
+                ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
+            });
+
+            const tx = pgSaveTx(reference, {
+                service: "EDUCATION_EPIN",
+                providerId,
+                planOrExamType,
+                quantity,
+                pins: data?.pins || data?.data?.pins || [],
+                status: pgNormalizeStatus(data),
+                ...pgExtractTxBalances(data),
+                providerResponse: data,
+            });
+            return res.json({ ok: true, transaction: tx });
+        } catch (err) {
+            return pgSendError(res, err, "Education PIN purchase failed");
+        }
+    });
+
+    app.get("/api/gateway/betting/providers", async (req, res) => {
+        try {
+            const data = await pgGet(PG_ENDPOINTS.bettingProviders);
+            return res.json({ ok: true, provider: "pairgate", providers: data });
+        } catch (err) {
+            return pgSendError(res, err, "Failed to fetch betting providers");
+        }
+    });
+
+    app.post("/api/gateway/betting/verify", async (req, res) => {
+        try {
+            const body = req.body || {};
+            const providerId =
+                body.provider_id || body.providerId || body.bettingCompany;
+            const customerId = body.customer_id || body.customerId;
+
+            if (!providerId || !customerId) {
+                return res.status(400).json({
+                    ok: false,
+                    error: "provider_id and customer_id are required",
+                });
+            }
+
+            const data = await pgPost(PG_ENDPOINTS.bettingVerify, {
+                provider_id: providerId,
+                customer_id: customerId,
+            });
+            return res.json({ ok: true, provider: "pairgate", verification: data });
+        } catch (err) {
+            return pgSendError(res, err, "Betting account verification failed");
+        }
+    });
+
+    app.post("/api/gateway/betting/fund", async (req, res) => {
+        try {
+            const body = req.body || {};
+            const providerId =
+                body.provider_id || body.providerId || body.bettingCompany;
+            const customerId = body.customer_id || body.customerId;
+            const amount = Number(body.amount);
+            const reference = body.reference || body.requestId || pgGenRef("BET");
+
+            if (!providerId || !customerId || !Number.isFinite(amount) || amount <= 0) {
+                return res.status(400).json({
+                    ok: false,
+                    error: "provider_id, customer_id, and positive amount are required",
+                });
+            }
+
+            const data = await pgPost(PG_ENDPOINTS.bettingPurchase, {
+                provider_id: providerId,
+                customer_id: customerId,
+                amount,
+                reference,
+                ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
+            });
+
+            const tx = pgSaveTx(reference, {
+                service: "BETTING",
+                providerId,
+                customerId,
+                amount,
+                status: pgNormalizeStatus(data),
+                ...pgExtractTxBalances(data),
+                providerResponse: data,
+            });
+            return res.json({ ok: true, transaction: tx });
+        } catch (err) {
+            return pgSendError(res, err, "Betting wallet funding failed");
+        }
+    });
+
+    app.post("/api/webhooks/pairgate", (req, res) => {
+        if (PG_WEBHOOK_SECRET) {
+            const signature =
+                req.headers["x-pairgate-signature"] ||
+                req.headers["x-webhook-signature"] ||
+                "";
+            const rawBody = JSON.stringify(req.body || {});
+            const expected = pgCrypto
+                .createHmac("sha256", PG_WEBHOOK_SECRET)
+                .update(rawBody)
+                .digest("hex");
+            if (signature && signature !== expected) {
+                return res
+                    .status(401)
+                    .json({ ok: false, error: "Invalid webhook signature" });
+            }
+        }
+
+        const payload = req.body || {};
+        const reference = payload.reference || payload.data?.reference;
+        if (reference) {
+            pgSaveTx(reference, {
+                status: pgNormalizeStatus(payload),
+                ...pgExtractTxBalances(payload),
+                webhookPayload: payload,
+            });
+        }
+
+        return res.status(200).json({ received: true, reference: reference || null });
+    });
+
+    console.log("[PairGate] Routes registered cleanly.");
+})();
+
+// =========================================================================
+// PAGE ROUTES, HEALTH CHECK, 404 & ERROR MIDDLEWARE + SERVER STARTUP
 // =========================================================================
 
 app.get(['/login', '/login.html', '/signin', '/signin.html'], serveModuleFile('login.html', 'index.html'));
@@ -3474,1219 +4350,6 @@ app.use((err, req, res, next) => {
         message: 'Internal server error.'
     });
 });
-
-// ============================================================================
-// PAIRGATE RAIL & SAFE STARTUP GUARD FOR @BL SOVEREIGN GATEWAY
-// Entity: ALL TIME BUSINESS LTD (RC: 950444)
-// Paste directly above `app.listen(...)` in `server.js`.
-// Uses `app`, `crypto`, and `axios` already declared in `server.js`.
-// ============================================================================
-(() => {
-  if (typeof app === "undefined" || typeof app.get !== "function" || typeof app.post !== "function") {
-    console.warn("[PairGate] Express `app` not in scope at mount point; skipping PairGate route registration.");
-    return;
-  }
-
-  const pgCrypto = typeof crypto !== "undefined" ? crypto : require("crypto");
-  const pgAxios = typeof axios !== "undefined" ? axios : require("axios");
-
-  const PG_API_KEY = String(
-    process.env.PAIRGATE_LIVE_KEY ||
-      process.env.PAIRGATE_API_KEY ||
-      ""
-  ).trim();
-
-  const PG_BASE_URL = String(
-    process.env.PAIRGATE_BASE_URL ||
-      "https://pairgate.com/api/v1"
-  ).replace(/\/+$/, "");
-
-  const PG_USE_TEST =
-    String(process.env.PAIRGATE_TEST_MODE || "false").toLowerCase() === "true";
-
-  const PG_WEBHOOK_SECRET = String(process.env.PAIRGATE_WEBHOOK_SECRET || "").trim();
-  const PG_CALLBACK_URL = String(process.env.PAIRGATE_CALLBACK_URL || "").trim();
-
-  const PG_ENDPOINTS = {
-    walletBalance: process.env.PAIRGATE_PATH_WALLET || "/wallet/balance",
-    providers: process.env.PAIRGATE_PATH_PROVIDERS || "/providers",
-    txStatus: process.env.PAIRGATE_PATH_TX_STATUS || "/transactions/status",
-    airtimePurchase: process.env.PAIRGATE_PATH_AIRTIME || "/airtime/purchase",
-    dataPlans: process.env.PAIRGATE_PATH_DATA_PLANS || "/data-plans",
-    dataPurchase: process.env.PAIRGATE_PATH_DATA_PURCHASE || "/data/purchase",
-    cablePackages: process.env.PAIRGATE_PATH_CABLE_PACKAGES || "/cable/packages",
-    cableVerify: process.env.PAIRGATE_PATH_CABLE_VERIFY || "/cable/verify",
-    cablePurchase: process.env.PAIRGATE_PATH_CABLE_PURCHASE || "/cable/purchase",
-    electricityProviders:
-      process.env.PAIRGATE_PATH_ELEC_PROVIDERS || "/electricity/providers",
-    electricityVerify:
-      process.env.PAIRGATE_PATH_ELEC_VERIFY || "/electricity/verify",
-    electricityPurchase:
-      process.env.PAIRGATE_PATH_ELEC_PURCHASE || "/electricity/purchase",
-    epinDenominations:
-      process.env.PAIRGATE_PATH_EPIN_DENOMS || "/epin/denominations",
-    epinPurchase: process.env.PAIRGATE_PATH_EPIN_PURCHASE || "/epin/purchase",
-    educationProviders:
-      process.env.PAIRGATE_PATH_EDU_PROVIDERS || "/education/providers",
-    educationPurchase:
-      process.env.PAIRGATE_PATH_EDU_PURCHASE || "/education/purchase",
-    bettingProviders:
-      process.env.PAIRGATE_PATH_BETTING_PROVIDERS || "/betting/providers",
-    bettingVerify: process.env.PAIRGATE_PATH_BETTING_VERIFY || "/bet/verify",
-    bettingPurchase:
-      process.env.PAIRGATE_PATH_BETTING_PURCHASE || "/bet/purchase",
-  };
-
-  const pgTxStore = new Map();
-
-  function pgGenRef(prefix = "BLSG_PG") {
-    return `${prefix}_${Date.now()}_${pgCrypto.randomBytes(3).toString("hex").toUpperCase()}`;
-  }
-
-  function pgBuildUrl(routePath, { allowTestPrefix = true } = {}) {
-    const cleanPath = String(routePath || "").startsWith("/")
-      ? String(routePath)
-      : `/${String(routePath || "")}`;
-    if (PG_USE_TEST && allowTestPrefix) {
-      return `${PG_BASE_URL}/test${cleanPath}`;
-    }
-    return `${PG_BASE_URL}${cleanPath}`;
-  }
-
-  function pgClient() {
-    if (!PG_API_KEY) {
-      const err = new Error(
-        "Missing PAIRGATE_LIVE_KEY or PAIRGATE_API_KEY in Railway variables"
-      );
-      err.statusCode = 503;
-      throw err;
-    }
-    return pgAxios.create({
-      timeout: 25000,
-      headers: {
-        Authorization: `Bearer ${PG_API_KEY}`,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "Cache-Control": "no-cache",
-      },
-    });
-  }
-
-  async function pgGet(routePath, params = {}, opts = {}) {
-    const client = pgClient();
-    const url = pgBuildUrl(routePath, { allowTestPrefix: false, ...opts });
-    const res = await client.get(url, { params });
-    return res.data;
-  }
-
-  async function pgPost(routePath, body = {}, opts = {}) {
-    const client = pgClient();
-    const url = pgBuildUrl(routePath, { allowTestPrefix: true, ...opts });
-    const res = await client.post(url, body);
-    return res.data;
-  }
-
-  function pgExtractBalance(payload) {
-    if (!payload || typeof payload !== "object") return null;
-    const candidates = [
-      payload.balance,
-      payload.wallet_balance,
-      payload.walletBalance,
-      payload.data?.balance,
-      payload.data?.wallet_balance,
-      payload.data?.walletBalance,
-    ];
-    for (const raw of candidates) {
-      if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
-        const num = Number(String(raw).replace(/,/g, ""));
-        return Number.isFinite(num) ? num : String(raw);
-      }
-    }
-    return null;
-  }
-
-  function pgExtractTxBalances(payload) {
-    const src =
-      payload?.data && typeof payload.data === "object" ? payload.data : payload;
-    return {
-      balanceBefore: src?.balance_before ?? src?.balanceBefore ?? null,
-      balanceAfter: src?.balance_after ?? src?.balanceAfter ?? null,
-    };
-  }
-
-  function pgNormalizeStatus(payload) {
-    const raw = String(
-      payload?.status ??
-        payload?.data?.status ??
-        payload?.order_status ??
-        payload?.transaction_status ??
-        ""
-    )
-      .trim()
-      .toUpperCase();
-
-    if (
-      ["SUCCESS", "SUCCESSFUL", "COMPLETED", "APPROVED", "PAID", "TRUE"].includes(
-        raw
-      )
-    ) {
-      return "COMPLETED";
-    }
-    if (["PENDING", "PROCESSING", "QUEUED", "INITIATED"].includes(raw)) {
-      return "PROCESSING";
-    }
-    if (payload?.success === true || payload?.ok === true) {
-      return "COMPLETED";
-    }
-    return raw || "UNKNOWN";
-  }
-
-  function pgSaveTx(reference, record) {
-    const prev = pgTxStore.get(reference) || {};
-    const merged = {
-      ...prev,
-      ...record,
-      reference,
-      provider: "pairgate",
-      updatedAt: new Date().toISOString(),
-    };
-    pgTxStore.set(reference, merged);
-    return merged;
-  }
-
-  function pgSendError(res, err, fallbackMessage = "PairGate request failed") {
-    if (err && err.statusCode === 503) {
-      return res.status(503).json({
-        ok: false,
-        success: false,
-        provider: "pairgate",
-        error: err.message,
-      });
-    }
-    const status =
-      err?.response?.status && err.response.status >= 400 && err.response.status < 600
-        ? err.response.status
-        : 502;
-    return res.status(status).json({
-      ok: false,
-      success: false,
-      provider: "pairgate",
-      error: fallbackMessage,
-      details: err?.response?.data || err?.message || "Unknown error",
-    });
-  }
-
-  app.get("/api/gateway/readiness", async (req, res) => {
-    const envCheck = {
-      PAIRGATE_LIVE_KEY_OR_API_KEY: Boolean(PG_API_KEY),
-      PAIRGATE_BASE_URL: Boolean(PG_BASE_URL),
-      PAIRGATE_CALLBACK_URL: Boolean(PG_CALLBACK_URL),
-      PAIRGATE_WEBHOOK_SECRET: Boolean(PG_WEBHOOK_SECRET),
-    };
-
-    if (!PG_API_KEY) {
-      return res.status(503).json({
-        ok: false,
-        ready: false,
-        provider: "pairgate",
-        envCheck,
-        error: "Set PAIRGATE_LIVE_KEY or PAIRGATE_API_KEY in Railway Variables",
-      });
-    }
-
-    try {
-      const data = await pgGet(PG_ENDPOINTS.walletBalance);
-      const walletBalance = pgExtractBalance(data);
-      return res.json({
-        ok: true,
-        ready: true,
-        provider: "pairgate",
-        walletBalance,
-        balance: walletBalance,
-        envCheck,
-        providerResponse: data,
-      });
-    } catch (err) {
-      return pgSendError(res, err, "Failed to read PairGate wallet balance");
-    }
-  });
-
-  app.get(
-    ["/api/gateway/wallet-balance", "/api/v1/pairgate/wallet-balance"],
-    async (req, res) => {
-      try {
-        const data = await pgGet(PG_ENDPOINTS.walletBalance);
-        const walletBalance = pgExtractBalance(data);
-        return res.json({
-          ok: true,
-          success: true,
-          provider: "pairgate",
-          walletBalance,
-          balance: walletBalance,
-          data,
-        });
-      } catch (err) {
-        return pgSendError(res, err, "Failed to fetch PairGate wallet balance");
-      }
-    }
-  );
-
-  app.get("/api/gateway/providers", async (req, res) => {
-    try {
-      const data = await pgGet(PG_ENDPOINTS.providers, req.query || {});
-      return res.json({ ok: true, provider: "pairgate", data });
-    } catch (err) {
-      return pgSendError(res, err, "Failed to fetch PairGate providers");
-    }
-  });
-
-  app.get("/api/gateway/transactions/:reference", async (req, res) => {
-    const { reference } = req.params;
-    const cached = pgTxStore.get(reference) || null;
-    try {
-      const data = await pgGet(PG_ENDPOINTS.txStatus, { reference });
-      const tx = pgSaveTx(reference, {
-        status: pgNormalizeStatus(data),
-        ...pgExtractTxBalances(data),
-        providerResponse: data,
-      });
-      return res.json({ ok: true, transaction: tx });
-    } catch (err) {
-      if (cached) {
-        return res.json({ ok: true, transaction: cached, warning: err.message });
-      }
-      return res.status(404).json({
-        ok: false,
-        error: "Transaction not found",
-        details: err?.response?.data || err?.message,
-      });
-    }
-  });
-
-  app.post("/api/gateway/airtime", async (req, res) => {
-    try {
-      const body = req.body || {};
-      const providerId = body.provider_id || body.providerId || body.mobileNetwork;
-      const amount = Number(body.amount);
-      const recipient = body.recipient || body.mobileNumber || body.phoneNo;
-      const reference = body.reference || body.requestId || pgGenRef("AIR");
-
-      if (!providerId || !Number.isFinite(amount) || amount <= 0 || !recipient) {
-        return res.status(400).json({
-          ok: false,
-          error: "provider_id, positive amount, and recipient are required",
-        });
-      }
-
-      const data = await pgPost(PG_ENDPOINTS.airtimePurchase, {
-        provider_id: providerId,
-        amount,
-        recipient,
-        reference,
-        ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
-      });
-
-      const tx = pgSaveTx(reference, {
-        service: "AIRTIME",
-        providerId,
-        recipient,
-        amount,
-        status: pgNormalizeStatus(data),
-        ...pgExtractTxBalances(data),
-        providerResponse: data,
-      });
-      return res.json({ ok: true, transaction: tx });
-    } catch (err) {
-      return pgSendError(res, err, "Airtime purchase failed");
-    }
-  });
-
-  app.get("/api/gateway/data/plans", async (req, res) => {
-    try {
-      const providerId =
-        req.query.provider_id || req.query.providerId || req.query.mobileNetwork;
-      const planType = req.query.plan_type || req.query.planType;
-      if (!providerId) {
-        return res
-          .status(400)
-          .json({ ok: false, error: "provider_id query parameter is required" });
-      }
-      const params = { provider_id: providerId };
-      if (planType) params.plan_type = planType;
-      const data = await pgGet(PG_ENDPOINTS.dataPlans, params);
-      return res.json({ ok: true, provider: "pairgate", plans: data });
-    } catch (err) {
-      return pgSendError(res, err, "Failed to fetch data plans");
-    }
-  });
-
-  app.post("/api/gateway/data", async (req, res) => {
-    try {
-      const body = req.body || {};
-      const providerId = body.provider_id || body.providerId || body.mobileNetwork;
-      const planId = body.plan_id || body.planId || body.dataPlan;
-      const recipient = body.recipient || body.mobileNumber || body.phoneNo;
-      const reference = body.reference || body.requestId || pgGenRef("DAT");
-
-      if (!providerId || !planId || !recipient) {
-        return res.status(400).json({
-          ok: false,
-          error: "provider_id, plan_id, and recipient are required",
-        });
-      }
-
-      const data = await pgPost(PG_ENDPOINTS.dataPurchase, {
-        provider_id: providerId,
-        plan_id: planId,
-        recipient,
-        reference,
-        ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
-      });
-
-      const tx = pgSaveTx(reference, {
-        service: "DATA",
-        providerId,
-        planId,
-        recipient,
-        status: pgNormalizeStatus(data),
-        ...pgExtractTxBalances(data),
-        providerResponse: data,
-      });
-      return res.json({ ok: true, transaction: tx });
-    } catch (err) {
-      return pgSendError(res, err, "Data purchase failed");
-    }
-  });
-
-  app.get("/api/gateway/bills/electricity/providers", async (req, res) => {
-    try {
-      const data = await pgGet(PG_ENDPOINTS.electricityProviders);
-      return res.json({ ok: true, provider: "pairgate", providers: data });
-    } catch (err) {
-      return pgSendError(res, err, "Failed to fetch electricity providers");
-    }
-  });
-
-  app.post("/api/gateway/bills/electricity/verify", async (req, res) => {
-    try {
-      const body = req.body || {};
-      const providerId =
-        body.provider_id || body.providerId || body.electricCompany;
-      const meterNumber =
-        body.meter_number || body.meterNo || body.customer_id;
-      const meterType = body.meter_type || body.meterType || "prepaid";
-
-      if (!providerId || !meterNumber) {
-        return res.status(400).json({
-          ok: false,
-          error: "provider_id and meter_number are required",
-        });
-      }
-
-      const data = await pgPost(PG_ENDPOINTS.electricityVerify, {
-        provider_id: providerId,
-        meter_number: meterNumber,
-        meter_type: meterType,
-      });
-      return res.json({ ok: true, provider: "pairgate", verification: data });
-    } catch (err) {
-      return pgSendError(res, err, "Meter verification failed");
-    }
-  });
-
-  app.post("/api/gateway/bills/electricity/pay", async (req, res) => {
-    try {
-      const body = req.body || {};
-      const providerId =
-        body.provider_id || body.providerId || body.electricCompany;
-      const meterNumber =
-        body.meter_number || body.meterNo || body.customer_id;
-      const meterType = body.meter_type || body.meterType || "prepaid";
-      const amount = Number(body.amount);
-      const phone = body.phone || body.phoneNo || body.recipient;
-      const reference = body.reference || body.requestId || pgGenRef("ELEC");
-
-      if (!providerId || !meterNumber || !Number.isFinite(amount) || amount <= 0) {
-        return res.status(400).json({
-          ok: false,
-          error: "provider_id, meter_number, and positive amount are required",
-        });
-      }
-
-      const data = await pgPost(PG_ENDPOINTS.electricityPurchase, {
-        provider_id: providerId,
-        meter_number: meterNumber,
-        meter_type: meterType,
-        amount,
-        ...(phone ? { phone } : {}),
-        reference,
-        ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
-      });
-
-      const tx = pgSaveTx(reference, {
-        service: "ELECTRICITY",
-        providerId,
-        meterNumber,
-        meterType,
-        amount,
-        token: data?.token || data?.data?.token || null,
-        status: pgNormalizeStatus(data),
-        ...pgExtractTxBalances(data),
-        providerResponse: data,
-      });
-      return res.json({ ok: true, transaction: tx });
-    } catch (err) {
-      return pgSendError(res, err, "Electricity payment failed");
-    }
-  });
-
-  app.get("/api/gateway/bills/cabletv/packages", async (req, res) => {
-    try {
-      const providerId =
-        req.query.provider_id || req.query.providerId || req.query.cableTV;
-      if (!providerId) {
-        return res
-          .status(400)
-          .json({ ok: false, error: "provider_id query parameter is required" });
-      }
-      const data = await pgGet(PG_ENDPOINTS.cablePackages, {
-        provider_id: providerId,
-      });
-      return res.json({ ok: true, provider: "pairgate", packages: data });
-    } catch (err) {
-      return pgSendError(res, err, "Failed to fetch cable packages");
-    }
-  });
-
-  app.post("/api/gateway/bills/cabletv/verify", async (req, res) => {
-    try {
-      const body = req.body || {};
-      const providerId = body.provider_id || body.providerId || body.cableTV;
-      const smartCardNumber =
-        body.smart_card_number || body.smartCardNo || body.customer_id;
-
-      if (!providerId || !smartCardNumber) {
-        return res.status(400).json({
-          ok: false,
-          error: "provider_id and smart_card_number are required",
-        });
-      }
-
-      const data = await pgPost(PG_ENDPOINTS.cableVerify, {
-        provider_id: providerId,
-        smart_card_number: smartCardNumber,
-      });
-      return res.json({ ok: true, provider: "pairgate", verification: data });
-    } catch (err) {
-      return pgSendError(res, err, "Smartcard verification failed");
-    }
-  });
-
-  app.post("/api/gateway/bills/cabletv/pay", async (req, res) => {
-    try {
-      const body = req.body || {};
-      const providerId = body.provider_id || body.providerId || body.cableTV;
-      const smartCardNumber =
-        body.smart_card_number || body.smartCardNo || body.customer_id;
-      const packageCode =
-        body.package_code || body.packageCode || body.plan_id;
-      const amount = body.amount !== undefined ? Number(body.amount) : undefined;
-      const reference = body.reference || body.requestId || pgGenRef("CABLE");
-
-      if (!providerId || !smartCardNumber || !packageCode) {
-        return res.status(400).json({
-          ok: false,
-          error: "provider_id, smart_card_number, and package_code are required",
-        });
-      }
-
-      const data = await pgPost(PG_ENDPOINTS.cablePurchase, {
-        provider_id: providerId,
-        smart_card_number: smartCardNumber,
-        package_code: packageCode,
-        ...(Number.isFinite(amount) && amount > 0 ? { amount } : {}),
-        reference,
-        ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
-      });
-
-      const tx = pgSaveTx(reference, {
-        service: "CABLE_TV",
-        providerId,
-        smartCardNumber,
-        packageCode,
-        status: pgNormalizeStatus(data),
-        ...pgExtractTxBalances(data),
-        providerResponse: data,
-      });
-      return res.json({ ok: true, transaction: tx });
-    } catch (err) {
-      return pgSendError(res, err, "Cable TV payment failed");
-    }
-  });
-
-  app.get("/api/gateway/epin/denominations", async (req, res) => {
-    try {
-      const providerId =
-        req.query.provider_id || req.query.providerId || req.query.mobileNetwork;
-      const data = await pgGet(
-        PG_ENDPOINTS.epinDenominations,
-        providerId ? { provider_id: providerId } : {}
-      );
-      return res.json({ ok: true, provider: "pairgate", denominations: data });
-    } catch (err) {
-      return pgSendError(res, err, "Failed to fetch e-PIN denominations");
-    }
-  });
-
-  app.post("/api/gateway/epin", async (req, res) => {
-    try {
-      const body = req.body || {};
-      const providerId =
-        body.provider_id || body.providerId || body.mobileNetwork;
-      const denomination = Number(
-        body.denomination || body.value || body.amount
-      );
-      const quantity = Number(body.quantity || 1);
-      const reference = body.reference || body.requestId || pgGenRef("EPIN");
-
-      if (!providerId || !Number.isFinite(denomination) || denomination <= 0) {
-        return res.status(400).json({
-          ok: false,
-          error: "provider_id and positive denomination/value are required",
-        });
-      }
-
-      const data = await pgPost(PG_ENDPOINTS.epinPurchase, {
-        provider_id: providerId,
-        denomination,
-        quantity,
-        reference,
-        ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
-      });
-
-      const tx = pgSaveTx(reference, {
-        service: "EPIN",
-        providerId,
-        denomination,
-        quantity,
-        pins: data?.pins || data?.data?.pins || [],
-        status: pgNormalizeStatus(data),
-        ...pgExtractTxBalances(data),
-        providerResponse: data,
-      });
-      return res.json({ ok: true, transaction: tx });
-    } catch (err) {
-      return pgSendError(res, err, "e-PIN purchase failed");
-    }
-  });
-
-  app.get("/api/gateway/education/providers", async (req, res) => {
-    try {
-      const data = await pgGet(PG_ENDPOINTS.educationProviders, req.query || {});
-      return res.json({ ok: true, provider: "pairgate", providers: data });
-    } catch (err) {
-      return pgSendError(res, err, "Failed to fetch education providers");
-    }
-  });
-
-  app.post("/api/gateway/education/epin", async (req, res) => {
-    try {
-      const body = req.body || {};
-      const providerId = body.provider_id || body.providerId || body.examBody;
-      const planOrExamType =
-        body.plan_id || body.planId || body.examType || body.package_code;
-      const quantity = Number(body.quantity || 1);
-      const recipient = body.recipient || body.phone || body.phoneNo;
-      const profileId = body.profile_id || body.profileId;
-      const reference = body.reference || body.requestId || pgGenRef("EDU");
-
-      if (!providerId) {
-        return res.status(400).json({
-          ok: false,
-          error: "provider_id is required",
-        });
-      }
-
-      const data = await pgPost(PG_ENDPOINTS.educationPurchase, {
-        provider_id: providerId,
-        ...(planOrExamType
-          ? { plan_id: planOrExamType, exam_type: planOrExamType }
-          : {}),
-        quantity,
-        ...(recipient ? { recipient, phone: recipient } : {}),
-        ...(profileId ? { profile_id: profileId } : {}),
-        reference,
-        ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
-      });
-
-      const tx = pgSaveTx(reference, {
-        service: "EDUCATION_EPIN",
-        providerId,
-        planOrExamType,
-        quantity,
-        pins: data?.pins || data?.data?.pins || [],
-        status: pgNormalizeStatus(data),
-        ...pgExtractTxBalances(data),
-        providerResponse: data,
-      });
-      return res.json({ ok: true, transaction: tx });
-    } catch (err) {
-      return pgSendError(res, err, "Education PIN purchase failed");
-    }
-  });
-
-  app.get("/api/gateway/betting/providers", async (req, res) => {
-    try {
-      const data = await pgGet(PG_ENDPOINTS.bettingProviders);
-      return res.json({ ok: true, provider: "pairgate", providers: data });
-    } catch (err) {
-      return pgSendError(res, err, "Failed to fetch betting providers");
-    }
-  });
-
-  app.post("/api/gateway/betting/verify", async (req, res) => {
-    try {
-      const body = req.body || {};
-      const providerId =
-        body.provider_id || body.providerId || body.bettingCompany;
-      const customerId = body.customer_id || body.customerId;
-
-      if (!providerId || !customerId) {
-        return res.status(400).json({
-          ok: false,
-          error: "provider_id and customer_id are required",
-        });
-      }
-
-      const data = await pgPost(PG_ENDPOINTS.bettingVerify, {
-        provider_id: providerId,
-        customer_id: customerId,
-      });
-      return res.json({ ok: true, provider: "pairgate", verification: data });
-    } catch (err) {
-      return pgSendError(res, err, "Betting account verification failed");
-    }
-  });
-
-  app.post("/api/gateway/betting/fund", async (req, res) => {
-    try {
-      const body = req.body || {};
-      const providerId =
-        body.provider_id || body.providerId || body.bettingCompany;
-      const customerId = body.customer_id || body.customerId;
-      const amount = Number(body.amount);
-      const reference = body.reference || body.requestId || pgGenRef("BET");
-
-      if (!providerId || !customerId || !Number.isFinite(amount) || amount <= 0) {
-        return res.status(400).json({
-          ok: false,
-          error: "provider_id, customer_id, and positive amount are required",
-        });
-      }
-
-      const data = await pgPost(PG_ENDPOINTS.bettingPurchase, {
-        provider_id: providerId,
-        customer_id: customerId,
-        amount,
-        reference,
-        ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
-      });
-
-      const tx = pgSaveTx(reference, {
-        service: "BETTING",
-        providerId,
-        customerId,
-        amount,
-        status: pgNormalizeStatus(data),
-        ...pgExtractTxBalances(data),
-        providerResponse: data,
-      });
-      return res.json({ ok: true, transaction: tx });
-    } catch (err) {
-      return pgSendError(res, err, "Betting wallet funding failed");
-    }
-  });
-
-  app.post("/api/webhooks/pairgate", (req, res) => {
-    if (PG_WEBHOOK_SECRET) {
-      const signature =
-        req.headers["x-pairgate-signature"] ||
-        req.headers["x-webhook-signature"] ||
-        "";
-      const rawBody = JSON.stringify(req.body || {});
-      const expected = pgCrypto
-        .createHmac("sha256", PG_WEBHOOK_SECRET)
-        .update(rawBody)
-        .digest("hex");
-      if (signature && signature !== expected) {
-        return res
-          .status(401)
-          .json({ ok: false, error: "Invalid webhook signature" });
-      }
-    }
-
-    const payload = req.body || {};
-    const reference = payload.reference || payload.data?.reference;
-    if (reference) {
-      pgSaveTx(reference, {
-        status: pgNormalizeStatus(payload),
-        ...pgExtractTxBalances(payload),
-        webhookPayload: payload,
-      });
-    }
-
-    return res.status(200).json({ received: true, reference: reference || null });
-  });
-
-  console.log("[PairGate] Routes registered cleanly.");
-})();
-
-// ============================================================================
-// SQUAD INCOMING VIRTUAL ACCOUNT WEBHOOK HANDLER + LEDGER CREDIT
-// Entity: ALL TIME BUSINESS LTD (RC: 950444)
-// Endpoint: POST /api/webhooks/squad
-// Paste directly above `app.listen(...)` in `server.js` (after `app.use(...)` and
-// after `global.blsgStorage` is initialized).
-// ============================================================================
-(() => {
-  if (typeof app === "undefined" || typeof app.post !== "function") {
-    console.warn("[Squad Webhook] Express `app` not in scope; skipping route.");
-    return;
-  }
-
-  const crypto = require("crypto");
-
-  const SQUAD_WEBHOOK_SECRET = String(
-    process.env.SQUAD_WEBHOOK_SECRET ||
-      process.env.SQUAD_LIVE_SECRET_KEY ||
-      process.env.SQUAD_SECRET_KEY ||
-      ""
-  ).trim();
-
-  // Ensure persistent storage maps exist even if called standalone
-  const storage = global.blsgStorage || {};
-  const merchantVas = storage.merchantVas || new Map();
-  const merchants = storage.merchants || new Map();
-  const transactions = storage.transactions || new Map();
-
-  function verifySquadSignature(rawBodyBufferOrString, signatureHeader) {
-    if (!SQUAD_WEBHOOK_SECRET) {
-      // Allow testing if secret is not yet set, while logging a warning
-      console.warn("[Squad Webhook] No SQUAD_WEBHOOK_SECRET / SQUAD_SECRET_KEY set; skipping signature check.");
-      return true;
-    }
-    if (!signatureHeader) return false;
-
-    const rawStr = Buffer.isBuffer(rawBodyBufferOrString)
-      ? rawBodyBufferOrString.toString("utf8")
-      : typeof rawBodyBufferOrString === "string"
-      ? rawBodyBufferOrString
-      : JSON.stringify(rawBodyBufferOrString || {});
-
-    const expectedHex = crypto
-      .createHmac("sha512", SQUAD_WEBHOOK_SECRET)
-      .update(rawStr)
-      .digest("hex");
-
-    const received = String(signatureHeader).trim().toLowerCase();
-    const expected = expectedHex.toLowerCase();
-
-    if (received.length !== expected.length) return false;
-    return crypto.timingSafeEqual(Buffer.from(received), Buffer.from(expected));
-  }
-
-  function findMerchantByVaOrIdentifier(vaNumber, customerIdentifier) {
-    const cleanVa = String(vaNumber || "").trim();
-    const cleanId = String(customerIdentifier || "").trim();
-
-    if (cleanVa && typeof merchantVas.entries === "function") {
-      for (const [key, record] of merchantVas.entries()) {
-        const recVa = String(
-          record?.virtual_account_number || record?.nuban || record?.account_number || ""
-        ).trim();
-        const recId = String(record?.customer_identifier || record?.customerIdentifier || key || "").trim();
-        if (recVa && recVa === cleanVa) {
-          return {
-            customerIdentifier: recId || cleanId || cleanVa,
-            vaNumber: cleanVa,
-            vaRecord: record,
-          };
-        }
-      }
-    }
-
-    if (cleanId) {
-      const vaRec = typeof merchantVas.get === "function" ? merchantVas.get(cleanId) : null;
-      return {
-        customerIdentifier: cleanId,
-        vaNumber: cleanVa || String(vaRec?.virtual_account_number || vaRec?.nuban || "").trim(),
-        vaRecord: vaRec || null,
-      };
-    }
-
-    if (cleanVa) {
-      return {
-        customerIdentifier: cleanVa,
-        vaNumber: cleanVa,
-        vaRecord: null,
-      };
-    }
-
-    return null;
-  }
-
-  function creditMerchantLedger({ customerIdentifier, vaNumber, amountNaira, reference, eventType, rawPayload }) {
-    const existingMerchant =
-      (typeof merchants.get === "function" && merchants.get(customerIdentifier)) || {
-        customer_identifier: customerIdentifier,
-        virtual_account_number: vaNumber || "",
-        balance: 0,
-        ledger_balance: 0,
-        created_at: new Date().toISOString(),
-      };
-
-    const currentBalance = Number(
-      existingMerchant.balance ?? existingMerchant.ledger_balance ?? 0
-    );
-    const creditAmount = Number(amountNaira || 0);
-    const nextBalance = Number((currentBalance + creditAmount).toFixed(2));
-
-    const updatedMerchant = {
-      ...existingMerchant,
-      customer_identifier: customerIdentifier,
-      virtual_account_number: vaNumber || existingMerchant.virtual_account_number || "",
-      balance: nextBalance,
-      ledger_balance: nextBalance,
-      last_credit_at: new Date().toISOString(),
-      last_reference: reference,
-    };
-
-    if (typeof merchants.set === "function") {
-      merchants.set(customerIdentifier, updatedMerchant);
-    }
-
-    const txRecord = {
-      reference,
-      event: eventType,
-      customer_identifier: customerIdentifier,
-      virtual_account_number: vaNumber || "",
-      amount: creditAmount,
-      currency: "NGN",
-      balance_before: currentBalance,
-      balance_after: nextBalance,
-      status: "CREDITED",
-      credited_at: new Date().toISOString(),
-      raw: rawPayload,
-    };
-
-    if (typeof transactions.set === "function") {
-      transactions.set(reference, txRecord);
-    }
-
-    return { merchant: updatedMerchant, transaction: txRecord };
-  }
-
-  // POST /api/webhooks/squad
-  app.post("/api/webhooks/squad", async (req, res) => {
-    try {
-      const signature =
-        req.headers["x-squad-signature"] ||
-        req.headers["X-Squad-Signature"] ||
-        "";
-
-      const rawSource = req.rawBody || req.body;
-      if (!verifySquadSignature(rawSource, signature)) {
-        console.warn("[Squad Webhook] Invalid signature rejected.");
-        return res.status(401).json({ ok: false, error: "Invalid Squad signature" });
-      }
-
-      const payload = req.body || {};
-      const eventType = String(
-        payload.Event || payload.event || payload.event_type || "virtual_account.transfer"
-      ).trim();
-
-      const data = payload.Body || payload.body || payload.data || payload;
-
-      const reference = String(
-        data.transaction_reference ||
-          data.reference ||
-          data.payment_reference ||
-          data.session_id ||
-          ""
-      ).trim();
-
-      const vaNumber = String(
-        data.virtual_account_number ||
-          data.account_number ||
-          data.recipient_account ||
-          data.destination_account ||
-          ""
-      ).trim();
-
-      const customerIdentifier = String(
-        data.customer_identifier || data.customerIdentifier || ""
-      ).trim();
-
-      // Squad amounts are often in kobo (principal_amount / amount); normalize cleanly
-      const rawAmount = Number(
-        data.principal_amount ?? data.amount ?? data.settled_amount ?? 0
-      );
-      const isExplicitKobo =
-        typeof data.is_kobo === "boolean"
-          ? data.is_kobo
-          : Number.isInteger(rawAmount) && rawAmount >= 1000 && !String(data.amount ?? "").includes(".");
-      const amountNaira = isExplicitKobo ? Number((rawAmount / 100).toFixed(2)) : Number(rawAmount.toFixed(2));
-
-      if (!reference) {
-        return res.status(400).json({ ok: false, error: "Missing transaction reference in webhook payload" });
-      }
-
-      // Idempotency guard: never double-credit the same transaction reference
-      if (typeof transactions.has === "function" && transactions.has(reference)) {
-        return res.status(200).json({
-          ok: true,
-          duplicate: true,
-          reference,
-          message: "Transaction already credited",
-        });
-      }
-
-      if (!Number.isFinite(amountNaira) || amountNaira <= 0) {
-        return res.status(400).json({ ok: false, error: "Invalid or non-positive transfer amount" });
-      }
-
-      const matched = findMerchantByVaOrIdentifier(vaNumber, customerIdentifier);
-      if (!matched || !matched.customerIdentifier) {
-        console.warn(`[Squad Webhook] Unmatched VA/identifier for ref ${reference}: va=${vaNumber}, id=${customerIdentifier}`);
-        return res.status(200).json({
-          ok: true,
-          unmatched: true,
-          reference,
-          virtual_account_number: vaNumber,
-          message: "Webhook received; no matching merchant VA found yet",
-        });
-      }
-
-      const result = creditMerchantLedger({
-        customerIdentifier: matched.customerIdentifier,
-        vaNumber: matched.vaNumber,
-        amountNaira,
-        reference,
-        eventType,
-        rawPayload: payload,
-      });
-
-      console.log(
-        `[Squad Webhook] Credited NGN ${amountNaira.toFixed(2)} to VA ${matched.vaNumber || matched.customerIdentifier} (ref: ${reference}). New balance: NGN ${result.merchant.balance.toFixed(2)}`
-      );
-
-      return res.status(200).json({
-        ok: true,
-        duplicate: false,
-        reference,
-        customer_identifier: matched.customerIdentifier,
-        virtual_account_number: matched.vaNumber,
-        credited_amount: amountNaira,
-        new_balance: result.merchant.balance,
-      });
-    } catch (err) {
-      console.error("[Squad Webhook] Processing error:", err);
-      return res.status(500).json({
-        ok: false,
-        error: "Failed to process Squad webhook",
-        details: err?.message || "Unknown error",
-      });
-    }
-  });
-
-  // Helper endpoint to inspect a merchant's persisted balance & VA
-  app.get("/api/ledger/merchant/:customerIdentifier", (req, res) => {
-    const id = String(req.params.customerIdentifier || "").trim();
-    const merchant = typeof merchants.get === "function" ? merchants.get(id) : null;
-    const va = typeof merchantVas.get === "function" ? merchantVas.get(id) : null;
-
-    if (!merchant && !va) {
-      return res.status(404).json({ ok: false, error: "Merchant not found in persistent store" });
-    }
-
-    return res.json({
-      ok: true,
-      customer_identifier: id,
-      virtual_account_number: va?.virtual_account_number || va?.nuban || merchant?.virtual_account_number || "",
-      balance: Number(merchant?.balance ?? merchant?.ledger_balance ?? 0),
-      merchant: merchant || null,
-      va: va || null,
-    });
-  });
-
-  console.log("[Squad Webhook] Incoming VA webhook & ledger routes registered at POST /api/webhooks/squad");
-})();
-
-// ============================================================================
-// DASHBOARD API & SQUAD WEBHOOK PATH ALIGNMENT FOR `sovereign-rail`
-// Entity: ALL TIME BUSINESS LTD (RC: 950444)
-// Paste directly above `app.listen(...)` in `server.js` (after `global.blsgStorage`
-// and Squad VA / webhook helpers).
-// ============================================================================
-(() => {
-  if (typeof app === "undefined" || typeof app.get !== "function") {
-    console.warn("[Dashboard API] Express `app` not in scope; skipping alignment routes.");
-    return;
-  }
-
-  const crypto = require("crypto");
-  const storage = global.blsgStorage || {};
-  const merchantVas = storage.merchantVas || new Map();
-  const merchants = storage.merchants || new Map();
-  const transactions = storage.transactions || new Map();
-
-  function resolveMerchantRecord(rawId) {
-    const id = String(rawId || "").trim();
-    const digitsOnly = id.replace(/\D/g, "");
-
-    let mRec = typeof merchants.get === "function" ? merchants.get(id) : null;
-    let vaRec = typeof merchantVas.get === "function" ? merchantVas.get(id) : null;
-
-    if (!mRec && typeof merchants.entries === "function") {
-      for (const [k, v] of merchants.entries()) {
-        const kDigits = String(k || "").replace(/\D/g, "");
-        const vPhone = String(v?.phone || v?.mobile_num || "").replace(/\D/g, "");
-        const vVa = String(v?.virtual_account_number || v?.nuban || "").replace(/\D/g, "");
-        if (
-          k === id ||
-          (digitsOnly && (kDigits === digitsOnly || vPhone === digitsOnly || vVa === digitsOnly))
-        ) {
-          mRec = v;
-          break;
-        }
-      }
-    }
-
-    if (!vaRec && typeof merchantVas.entries === "function") {
-      for (const [k, v] of merchantVas.entries()) {
-        const kDigits = String(k || "").replace(/\D/g, "");
-        const vPhone = String(v?.phone || v?.mobile_num || v?.customerIdentifier || "").replace(/\D/g, "");
-        const vVa = String(v?.virtual_account_number || v?.nuban || "").replace(/\D/g, "");
-        if (
-          k === id ||
-          (digitsOnly && (kDigits === digitsOnly || vPhone === digitsOnly || vVa === digitsOnly))
-        ) {
-          vaRec = v;
-          break;
-        }
-      }
-    }
-
-    const vaNumber = String(
-      vaRec?.virtual_account_number ||
-        vaRec?.nuban ||
-        vaRec?.account_number ||
-        mRec?.virtual_account_number ||
-        mRec?.nuban ||
-        ""
-    ).trim();
-
-    const balance = Number(
-      mRec?.balance ??
-        mRec?.ledger_balance ??
-        vaRec?.balance ??
-        0
-    );
-
-    return {
-      identifier: id || mRec?.customer_identifier || vaRec?.customer_identifier || "08022552528",
-      virtual_account_number: vaNumber,
-      bank_name: vaRec?.bank_name || mRec?.bank_name || "GTCO (Guaranty Trust Bank)",
-      balance: Number.isFinite(balance) ? balance : 0,
-      merchant: mRec || null,
-      va: vaRec || null,
-    };
-  }
-
-  // Handle `/api/v1/webhook/squad` by forwarding internally to `/api/webhooks/squad`
-  app.post("/api/v1/webhook/squad", (req, res, next) => {
-    req.url = "/api/webhooks/squad";
-    next();
-  });
-
-  // Session endpoint queried by dashboard
-  app.get("/api/v1/auth/session", (req, res) => {
-    const defaultId = String(req.query.identifier || req.query.phone || "08022552528").trim();
-    const record = resolveMerchantRecord(defaultId);
-    return res.json({
-      ok: true,
-      authenticated: true,
-      identifier: record.identifier,
-      virtual_account_number: record.virtual_account_number,
-      bank_name: record.bank_name,
-      balance: record.balance,
-      merchant: record.merchant,
-    });
-  });
-
-  // Merchant ledger balance endpoint queried by dashboard
-  app.get("/api/v1/merchant/balance/:identifier", (req, res) => {
-    const record = resolveMerchantRecord(req.params.identifier);
-    return res.json({
-      ok: true,
-      identifier: record.identifier,
-      virtual_account_number: record.virtual_account_number,
-      nuban: record.virtual_account_number,
-      bank_name: record.bank_name,
-      balance: record.balance,
-      ledger_balance: record.balance,
-      currency: "NGN",
-    });
-  });
-
-  // Credit / SAIL status endpoint queried by dashboard
-  app.get("/api/v1/credit/status/:identifier", (req, res) => {
-    const record = resolveMerchantRecord(req.params.identifier);
-    return res.json({
-      ok: true,
-      identifier: record.identifier,
-      eligible: true,
-      status: "ACTIVE",
-      available_limit: 0,
-      used_limit: 0,
-      balance: record.balance,
-    });
-  });
-
-  // AJO current-month endpoint queried by dashboard
-  app.get("/api/v1/ajo/current-month", (req, res) => {
-    const id = String(req.query.identifier || req.query.phone || "08022552528").trim();
-    const record = resolveMerchantRecord(id);
-    return res.json({
-      ok: true,
-      identifier: record.identifier,
-      month: new Date().toISOString().slice(0, 7),
-      total_contributed: 0,
-      status: "ACTIVE",
-    });
-  });
-
-  app.get("/api/v1/debug/ledger", (req, res) => {
-  const allMerchants = typeof merchants.entries === "function" ? Array.from(merchants.entries()) : [];
-  const allVas = typeof merchantVas.entries === "function" ? Array.from(merchantVas.entries()) : [];
-  const allTx = typeof transactions.entries === "function" ? Array.from(transactions.entries()) : [];
-
-  return res.json({
-    ok: true,
-    dataDir: storage.dataDir || "app/data",
-    counts: {
-      merchants: allMerchants.length,
-      virtual_accounts: allVas.length,
-      transactions: allTx.length,
-    },
-    merchants: allMerchants,
-    virtual_accounts: allVas,
-    transactions: allTx.slice(-25),
-  });
-});
-
-  console.log("[Dashboard API] Aligned /api/v1/webhook/squad and /api/v1/* dashboard routes.");
-})();
 
 app.listen(PORT, () => {
     console.log(`✅ @BL SOVEREIGN GATEWAY running on port ${PORT}`);
