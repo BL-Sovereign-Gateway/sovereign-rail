@@ -1373,6 +1373,14 @@ app.post(['/api/v1/products/pay', '/api/v1/products/checkout', '/api/products/pa
             status: 'SETTLED_IN_CORPORATE_ACCOUNT'
         });
 
+        recordCorporateRevenue({
+            reference: orderRef,
+            merchantPhone: activeAccount.phone || merchantKey,
+            service: quote.productCode,
+            productAmount: quote.productAmount,
+            gatewayCharge: quote.gatewayCharge
+        });
+
         found.map[merchantKey] = activeAccount;
         saveAccounts(found.map);
 
