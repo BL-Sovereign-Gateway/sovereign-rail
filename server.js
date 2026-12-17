@@ -2612,6 +2612,36 @@ app.post(
                 virtualNuban: body.virtualNuban || body.nuban || ''
             });
 
+            function handleMerchantLogin(req, res) {
+    const body = req.body || {};
+    const identifier = extractIdentifier(req) || body.identifier || body.phone || body.email || '';
+    const found = findMerchantAccountByIdentifier({
+        phone: identifier,
+        email: body.email || identifier,
+        customerIdentifier: body.customerIdentifier || identifier,
+        virtualNuban: body.virtualNuban
+    });
+
+    if (!found.account || !found.key) {
+        return res.status(404).json({
+            status: 'error',
+            message: 'No existing merchant account found for that phone or email.'
+        });
+    }
+
+    const acct = found.account;
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        merchant: acct,
+        account: acct,
+        balance: roundMoney(acct.balance || 0),
+        virtualNuban: acct.virtualNuban || acct.nuban || ''
+    });
+}
+
+app.post(['/api/v1/auth/signin', '/api/v1/auth/login', '/api/auth/signin', '/api/auth/login'], handleMerchantLogin);
+            
             if (!found.account) {
                 return res.status(404).json({
                     status: 'error',
