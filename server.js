@@ -1014,6 +1014,26 @@ function creditMerchantWallet({
         status: 'SUCCESS'
     });
 
+    function recordCorporateRevenue({ reference, merchantPhone, service, productAmount, gatewayCharge = 0 }) {
+    const prodAmt = roundMoney(parseMoneyNumber(productAmount) || 0);
+    const feeAmt = roundMoney(parseMoneyNumber(gatewayCharge) || 0);
+    const totalSettledRevenue = roundMoney(prodAmt + feeAmt);
+
+    return recordAuditTransaction(`${reference}-CORP-REV`, {
+        type: 'CORPORATE_PRODUCT_SETTLEMENT',
+        sourceReference: reference,
+        service,
+        merchantPhone,
+        productAmount: prodAmt,
+        gatewayCharge: feeAmt,
+        amount: totalSettledRevenue,
+        principalAmount: prodAmt,
+        corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+        fundCustody: 'CORPORATE_SETTLED_REVENUE',
+        status: 'SETTLED_IN_CORPORATE_ACCOUNT'
+    });
+}
+    
     found.map[merchantKey] = activeAccount;
     saveAccounts(found.map);
 
