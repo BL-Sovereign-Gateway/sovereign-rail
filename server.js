@@ -869,6 +869,45 @@ async function createDynamicSquadCheckoutVA(opts = {}) {
 // WALLET FUNDING & HARDENED WEBHOOK RECONCILIATION (DIRECT CORPORATE VA)
 // =========================================================================
 
+function recordWalletFundingCustody({ reference, merchantPhone, virtualNuban, amount, railFee = 0 }) {
+    const grossAmt = roundMoney(parseMoneyNumber(amount) || 0);
+    const feeAmt = roundMoney(parseMoneyNumber(railFee) || 0);
+    const netMerchantCredit = roundMoney(Math.max(0, grossAmt - feeAmt));
+
+    return recordAuditTransaction(`${reference}-WALLET-FUNDING`, {
+        type: 'WALLET_FUNDING_IN_CUSTODY',
+        sourceReference: reference,
+        merchantPhone,
+        virtualNuban,
+        grossAmount: grossAmt,
+        railFee: feeAmt,
+        amount: netMerchantCredit,
+        corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+        fundCustody: 'MERCHANT_WALLET_UNSPENT',
+        status: 'CREDITED_TO_MERCHANT_LEDGER'
+    });
+}
+
+function recordCorporateRevenue({ reference, merchantPhone, service, productAmount, gatewayCharge = 0 }) {
+    const prodAmt = roundMoney(parseMoneyNumber(productAmount) || 0);
+    const feeAmt = roundMoney(parseMoneyNumber(gatewayCharge) || 0);
+    const totalSettledRevenue = roundMoney(prodAmt + feeAmt);
+
+    return recordAuditTransaction(`${reference}-CORP-REV`, {
+        type: 'CORPORATE_PRODUCT_SETTLEMENT',
+        sourceReference: reference,
+        service,
+        merchantPhone,
+        productAmount: prodAmt,
+        gatewayCharge: feeAmt,
+        amount: totalSettledRevenue,
+        principalAmount: prodAmt,
+        corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+        fundCustody: 'CORPORATE_SETTLED_REVENUE',
+        status: 'SETTLED_IN_CORPORATE_ACCOUNT'
+    });
+}
+
 function ensureMerchantForCredit({ phone, email, customerIdentifier, virtualNuban }) {
     const found = findMerchantAccountByIdentifier({
         phone,
@@ -906,7 +945,7 @@ function ensureMerchantForCredit({ phone, email, customerIdentifier, virtualNuba
         virtualBank: MASTER_SQUAD_BANK,
         virtualAccountName: `${MASTER_SQUAD_ACCOUNT_NAME} (${custId})`,
         vaStatus: cleanNuban ? 'LINKED_VA' : 'PROVISIONED_LOCAL',
-        fundCustody: 'CORPORATE_SETTLED_LEDGER',
+        fundCustody: 'MERCHANT_WALLET_UNSPENT',
         passwordHash: null,
         balance: 0,
         transactions: [],
@@ -934,7 +973,7 @@ function creditMerchantWallet({
     processorFee = 0,
     reference,
     service = 'WALLET_FUNDING',
-    description = `VA Inflow Settled to Corporate Account ${CORPORATE_BENEFICIARY_ACCOUNT}`
+    description = `VA Funding in Merchant Custody (Settled in Corporate Account ${CORPORATE_BENEFICIARY_ACCOUNT})`
 }) {
     const grossAmt = roundMoney(parseMoneyNumber(amount));
     const railFee = roundMoney(Math.max(0, parseMoneyNumber(processorFee) || 0));
@@ -981,7 +1020,7 @@ function creditMerchantWallet({
     const nextBalance = roundMoney(Number(activeAccount.balance || 0) + amt);
 
     activeAccount.balance = nextBalance;
-    activeAccount.fundCustody = 'CORPORATE_SETTLED_LEDGER';
+    activeAccount.fundCustody = 'MERCHANT_WALLET_UNSPENT';
     activeAccount.updatedAt = new Date().toISOString();
 
     appendMerchantTransaction(activeAccount, {
@@ -998,7 +1037,7 @@ function creditMerchantWallet({
         gatewayCharge: 0,
         newBalance: nextBalance,
         reference: txRef,
-        fundCustody: 'CORPORATE_SETTLED_LEDGER',
+        fundCustody: 'MERCHANT_WALLET_UNSPENT',
         status: 'SUCCESS'
     });
 
@@ -1011,31 +1050,19 @@ function creditMerchantWallet({
         grossAmount: grossAmt,
         principalAmount: amt,
         processorFee: railFee,
-        fundCustody: 'CORPORATE_SETTLED_LEDGER',
+        fundCustody: 'MERCHANT_WALLET_UNSPENT',
         credited: true,
         status: 'SUCCESS'
     });
 
-    function recordCorporateRevenue({ reference, merchantPhone, service, productAmount, gatewayCharge = 0 }) {
-    const prodAmt = roundMoney(parseMoneyNumber(productAmount) || 0);
-    const feeAmt = roundMoney(parseMoneyNumber(gatewayCharge) || 0);
-    const totalSettledRevenue = roundMoney(prodAmt + feeAmt);
-
-    return recordAuditTransaction(`${reference}-CORP-REV`, {
-        type: 'CORPORATE_PRODUCT_SETTLEMENT',
-        sourceReference: reference,
-        service,
-        merchantPhone,
-        productAmount: prodAmt,
-        gatewayCharge: feeAmt,
-        amount: totalSettledRevenue,
-        principalAmount: prodAmt,
-        corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
-        fundCustody: 'CORPORATE_SETTLED_REVENUE',
-        status: 'SETTLED_IN_CORPORATE_ACCOUNT'
+    recordWalletFundingCustody({
+        reference: txRef,
+        merchantPhone: activeAccount.phone || merchantKey,
+        virtualNuban: activeAccount.virtualNuban || '',
+        amount: grossAmt,
+        railFee
     });
-}
-    
+
     found.map[merchantKey] = activeAccount;
     saveAccounts(found.map);
 
@@ -1049,7 +1076,7 @@ function creditMerchantWallet({
         netCredited: amt,
         balance: nextBalance,
         merchant: activeAccount,
-        message: `Credited ₦${formatMoneyNgn(amt)} to ${activeAccount.merchantName || merchantKey} Gateway Ledger (Ref: ${txRef}). Already settled in Corporate Account ${CORPORATE_BENEFICIARY_ACCOUNT}.`
+        message: `Credited ₦${formatMoneyNgn(amt)} to ${activeAccount.merchantName || merchantKey} Gateway Ledger (Ref: ${txRef}). Funds remain in merchant wallet custody until spent on a product.`
     };
 }
 
@@ -1072,7 +1099,7 @@ app.post(
                 processorFee: body.processorFee ?? body.squadFee ?? body.fee ?? 0,
                 reference: body.reference || body.txRef,
                 service: body.service || 'DIRECT_WALLET_FUNDING',
-                description: body.description || `VA Top-Up Settled in Corporate Account ${CORPORATE_BENEFICIARY_ACCOUNT}`
+                description: body.description || `VA Wallet Top-Up (Corporate Account ${CORPORATE_BENEFICIARY_ACCOUNT})`
             });
 
             if (!result.ok) {
@@ -1088,7 +1115,7 @@ app.post(
                 reference: result.reference,
                 balance: result.balance,
                 newBalance: result.balance,
-                fundCustody: 'CORPORATE_SETTLED_LEDGER',
+                fundCustody: 'MERCHANT_WALLET_UNSPENT',
                 corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
                 merchant: result.merchant,
                 message: result.message
@@ -1105,8 +1132,7 @@ app.post(
         '/api/v1/webhook/squad',
         '/api/webhooks/squad',
         '/api/webhook/squad',
-        '/api/v1/webhooks/squad',
-        '/api/webhooks/squad'
+        '/api/v1/webhooks/squad'
     ],
     (req, res) => {
         try {
@@ -1184,7 +1210,7 @@ app.post(
                 processorFee: processorFeeNgn,
                 reference: txRef,
                 service: 'SQUAD_VA_SETTLEMENT',
-                description: `VA Inflow (${virtualNuban || customerIdentifier || 'Squad'}) -> Corporate ${CORPORATE_BENEFICIARY_ACCOUNT}`
+                description: `VA Wallet Funding (${virtualNuban || customerIdentifier || 'Squad'}) -> Corporate ${CORPORATE_BENEFICIARY_ACCOUNT}`
             });
 
             if (!result.ok) {
@@ -1208,7 +1234,7 @@ app.post(
                 gatewayMargin,
                 squadRailFee: processorFeeNgn,
                 totalPayableQuote,
-                fundCustody: 'CORPORATE_SETTLED_LEDGER',
+                fundCustody: 'MERCHANT_WALLET_UNSPENT',
                 corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
                 message: result.message
             });
