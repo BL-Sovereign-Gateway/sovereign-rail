@@ -257,6 +257,26 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
 window.onload = () => {
     populateBanksDropdown();
 };
+    window.onload = async () => {
+    let preferredBank = '';
+    try {
+        const raw = localStorage.getItem('activeMerchant');
+        if (raw) {
+            const m = JSON.parse(raw);
+            if (m.merchantName) document.getElementById('merchantName').value = m.merchantName;
+            if (m.phone) document.getElementById('phone').value = m.phone;
+            if (m.customerIdentifier) document.getElementById('customerIdentifier').value = m.customerIdentifier;
+            if (m.email) document.getElementById('email').value = m.email;
+            if (m.bvn) document.getElementById('bvn').value = m.bvn;
+            if (m.dob) document.getElementById('dob').value = m.dob;
+            if (m.gender) document.getElementById('gender').value = m.gender;
+            if (m.address) document.getElementById('address').value = m.address;
+            if (m.settlementAccount) document.getElementById('settlementAccount').value = m.settlementAccount;
+            preferredBank = m.bankName || '';
+        }
+    } catch (_) {}
+    await populateBanksDropdown(preferredBank);
+};
 </script>
 
 </body>
