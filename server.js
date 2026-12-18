@@ -908,6 +908,86 @@ function recordCorporateRevenue({ reference, merchantPhone, service, productAmou
     });
 }
 
+function ensurePrimaryMerchantSeeded() {
+    const accountsMap = loadAccounts();
+    const primaryPhone = normalizePhoneNumber(CORPORATE_MERCHANT_PHONE || '08022552528') || '08022552528';
+    const primaryNuban = String(CORPORATE_VIRTUAL_NUBAN || '5007913282').replace(/\D/g, '') || '5007913282';
+    const nowIso = new Date().toISOString();
+
+    const existingMatch = findMerchantAccountByIdentifier({
+        phone: primaryPhone,
+        virtualNuban: primaryNuban
+    });
+
+    if (existingMatch.account && existingMatch.key) {
+        const current = existingMatch.map[existingMatch.key] || existingMatch.account;
+        current.phone = current.phone || primaryPhone;
+        current.virtualNuban = current.virtualNuban || primaryNuban;
+        current.virtualBank = current.virtualBank || MASTER_SQUAD_BANK;
+        current.settlementAccount = current.settlementAccount || CORPORATE_BENEFICIARY_ACCOUNT;
+        current.bankName = current.bankName || CORPORATE_BENEFICIARY_BANK;
+        current.merchantName = current.merchantName || MASTER_SQUAD_ACCOUNT_NAME;
+        current.updatedAt = nowIso;
+        existingMatch.map[existingMatch.key] = current;
+        saveAccounts(existingMatch.map);
+        return { key: existingMatch.key, account: current, map: existingMatch.map, cleanPhone: primaryPhone };
+    }
+
+    const seededAccount = {
+        id: 'MCH-PRIMARY-08022552528',
+        merchantName: MASTER_SQUAD_ACCOUNT_NAME,
+        customerIdentifier: normalizeSquadCustomerIdentifier(primaryPhone, primaryPhone),
+        email: process.env.PRIMARY_MERCHANT_EMAIL || 'admin@alltimebusiness.com.ng',
+        phone: primaryPhone,
+        bankName: CORPORATE_BENEFICIARY_BANK,
+        settlementAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+        virtualNuban: primaryNuban,
+        virtualBank: MASTER_SQUAD_BANK,
+        virtualAccountName: `${MASTER_SQUAD_ACCOUNT_NAME} (${primaryNuban})`,
+        vaStatus: 'ACTIVE',
+        fundCustody: 'MERCHANT_WALLET_UNSPENT',
+        passwordHash: null,
+        balance: 0,
+        transactions: [],
+        createdAt: nowIso,
+        updatedAt: nowIso
+    };
+
+    function ensureMerchantForCredit({ phone, email, customerIdentifier, virtualNuban }) {
+    const found = findMerchantAccountByIdentifier({
+        phone,
+        email,
+        customerIdentifier,
+        virtualNuban
+    });
+
+    if (found.account && found.key) {
+        return found;
+    }
+
+    const cleanNuban = String(virtualNuban || '').replace(/\D/g, '');
+    const cleanPhone = normalizePhoneNumber(phone || '');
+    const primaryPhone = normalizePhoneNumber(CORPORATE_MERCHANT_PHONE || '08022552528') || '08022552528';
+    const primaryNuban = String(CORPORATE_VIRTUAL_NUBAN || '5007913282').replace(/\D/g, '') || '5007913282';
+
+    if (
+        (cleanNuban && cleanNuban === primaryNuban) ||
+        (cleanPhone && cleanPhone === primaryPhone)
+    ) {
+        return ensurePrimaryMerchantSeeded();
+    }
+
+    const cleanCust = String(customerIdentifier || '').trim();
+    if (!cleanNuban && !cleanPhone && !cleanCust && !email) {
+        return found;
+    }
+    // ...keep existing secondary-merchant creation below...
+}
+    accountsMap[primaryPhone] = seededAccount;
+    saveAccounts(accountsMap);
+    return { key: primaryPhone, account: seededAccount, map: accountsMap, cleanPhone: primaryPhone };
+}
+
 function ensureMerchantForCredit({ phone, email, customerIdentifier, virtualNuban }) {
     const found = findMerchantAccountByIdentifier({
         phone,
@@ -4487,8 +4567,10 @@ app.use((err, req, res, next) => {
 });
 
 app.listen(PORT, () => {
+    const seeded = ensurePrimaryMerchantSeeded();
     console.log(`✅ @BL SOVEREIGN GATEWAY running on port ${PORT}`);
     console.log(`🏦 Corporate Settlement Account: ${CORPORATE_BENEFICIARY_ACCOUNT} (${CORPORATE_BENEFICIARY_BANK})`);
+    console.log(`👤 Primary Merchant Ready: ${seeded.key} -> VA ${seeded.account.virtualNuban}`);
     console.log(`📁 Persistent Data Directory: ${DATA_DIR}`);
 });
 
