@@ -7,7 +7,7 @@
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
         body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
-        .card { background: #1e293b; border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; padding: 30px; width: 100%; max-width: 440px; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.5); }
+        .card { background: #1e293b; border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 16px; padding: 30px; width: 100%; max-width: 440px; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.5); }
         .header { text-align: center; margin-bottom: 24px; }
         .header h2 { color: #38bdf8; font-size: 1.5rem; margin-bottom: 6px; }
         .header p { color: #94a3b8; font-size: 0.85rem; }
@@ -21,6 +21,8 @@
         .password-wrapper input { padding-right: 42px; }
         .toggle-password-btn { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 1.1rem; line-height: 1; }
         .toggle-password-btn:hover { color: #38bdf8; }
+
+        .status-msg { margin-top: 12px; font-size: 0.84rem; line-height: 1.45; min-height: 18px; }
 
         .auth-links-row { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 0.82rem; }
         .auth-links-row a { color: #38bdf8; text-decoration: none; font-weight: 600; }
@@ -54,8 +56,8 @@
 
     <form id="loginForm">
         <div class="form-group">
-            <label>Phone Number (Username) *</label>
-            <input type="tel" id="phone" placeholder="08022552528" autocomplete="username" required>
+            <label>Phone Number, Email, or Virtual NUBAN *</label>
+            <input type="text" id="phone" placeholder="08022552528" autocomplete="username" required>
         </div>
 
         <div class="form-group">
@@ -67,10 +69,11 @@
         </div>
 
         <button type="submit" class="btn" id="signInBtn">Sign In to Dashboard</button>
+        <div class="status-msg" id="statusMsg"></div>
 
         <div class="auth-links-row">
             <a href="/register">Create Account (Sign Up)</a>
-            <a href="#" onclick="alert('Please contact @BL Sovereign Gateway support or use your dashboard PIN reset.')">Forgot Password?</a>
+            <a href="#" onclick="event.preventDefault(); alert('Please contact @BL Sovereign Gateway support or re-verify via onboarding to update credentials.');">Forgot Password?</a>
         </div>
     </form>
 
@@ -80,20 +83,31 @@
 </div>
 
 <script>
-function normalizePhone(rawPhone) {
-    if (!rawPhone) return '';
-    let cleaned = String(rawPhone).trim().replace(/\s+/g, '').replace(/-/g, '');
+const DEFAULT_PRIMARY_IDENTIFIER = '08022552528';
+
+function normalizePhone(rawValue) {
+    if (!rawValue) return '';
+    const trimmed = String(rawValue).trim();
+    if (trimmed.includes('@')) return trimmed.toLowerCase();
+    let cleaned = trimmed.replace(/\s+/g, '').replace(/-/g, '');
     if (cleaned.startsWith('+234')) return '0' + cleaned.slice(4);
     if (cleaned.startsWith('234')) return '0' + cleaned.slice(3);
     return cleaned;
 }
 
-function persistMerchantSession(merchantObj) {
+function setStatus(message, color = '#94a3b8') {
+    const el = document.getElementById('statusMsg');
+    if (!el) return;
+    el.style.color = color;
+    el.textContent = message;
+}
+
+function persistMerchantSession(merchantObj, fallbackIdentifier = '') {
     if (!merchantObj || typeof merchantObj !== 'object') return;
-    const normalizedPhone = normalizePhone(merchantObj.phone || '');
+    const normalizedPhone = normalizePhone(merchantObj.phone || fallbackIdentifier || '');
     const enriched = {
         ...merchantObj,
-        ...(normalizedPhone ? { phone: normalizedPhone } : {})
+        ...(normalizedPhone && !normalizedPhone.includes('@') ? { phone: normalizedPhone } : {})
     };
     const serialized = JSON.stringify(enriched);
     localStorage.setItem('activeMerchant', serialized);
@@ -123,28 +137,51 @@ async function tryOneOffSessionResume() {
 
     const stored = readStoredSession();
     const identifier = normalizePhone(
-        localStorage.getItem('merchantPhone') || stored?.phone || stored?.email || ''
+        localStorage.getItem('merchantPhone') ||
+        stored?.phone ||
+        stored?.email ||
+        DEFAULT_PRIMARY_IDENTIFIER
     );
     const hasOneOffFlag = localStorage.getItem('oneOffAuthenticated') === 'true';
-
-    if (!identifier && !hasOneOffFlag) {
-        return;
-    }
 
     const phoneInput = document.getElementById('phone');
     if (phoneInput && identifier) {
         phoneInput.value = identifier;
     }
 
+    if (!hasOneOffFlag && !stored) {
+        return;
+    }
+
     if (identifier) {
         try {
-            const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(identifier)}`, {
+            const sessionRes = await fetch(`/api/v1/auth/session?identifier=${encodeURIComponent(identifier)}`, {
                 cache: 'no-store'
             });
-            if (res.ok) {
-                const data = await res.json();
-                if (data.status === 'success' && data.merchant) {
-                    persistMerchantSession(data.merchant);
+            if (sessionRes.ok) {
+                const sessionData = await sessionRes.json();
+                if (sessionData.status === 'success' && sessionData.authenticated && sessionData.merchant) {
+                    persistMerchantSession(sessionData.merchant, identifier);
+                    window.location.replace('/dashboard');
+                    return;
+                }
+            }
+
+            const balRes = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(identifier)}`, {
+                cache: 'no-store'
+            });
+            if (balRes.ok) {
+                const balData = await balRes.json();
+                if (balData.status === 'success') {
+                    const resolvedMerchant = balData.merchant || {
+                        ...(stored || {}),
+                        phone: balData.merchantPhone || balData.identifier || identifier,
+                        merchantName: balData.merchantName || stored?.merchantName || 'ALL TIME BUSINESS LTD',
+                        virtualNuban: balData.virtualNuban || balData.virtual_account_number || stored?.virtualNuban || '',
+                        virtualBank: balData.bank_name || stored?.virtualBank || 'GTCO (Guaranty Trust Bank)',
+                        balance: balData.balance ?? 0
+                    };
+                    persistMerchantSession(resolvedMerchant, identifier);
                     window.location.replace('/dashboard');
                     return;
                 }
@@ -154,14 +191,15 @@ async function tryOneOffSessionResume() {
         }
     }
 
-    if (stored && (stored.phone || stored.email)) {
-        persistMerchantSession(stored);
+    if (stored && (stored.phone || stored.email || stored.virtualNuban)) {
+        persistMerchantSession(stored, identifier);
         window.location.replace('/dashboard');
     }
 }
 
 function togglePasswordVisibility(inputId, btn) {
     const input = document.getElementById(inputId);
+    if (!input) return;
     if (input.type === 'password') {
         input.type = 'text';
         btn.innerText = '🙈';
@@ -181,24 +219,28 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
     const originalText = submitBtn.textContent;
     submitBtn.disabled = true;
     submitBtn.textContent = 'Signing In...';
+    setStatus('Authenticating with @BL Sovereign Gateway...', '#38bdf8');
 
+    const rawIdentifier = normalizePhone(document.getElementById('phone').value.trim());
     const payload = {
-        phone: normalizePhone(document.getElementById('phone').value.trim()),
+        identifier: rawIdentifier,
+        phone: rawIdentifier,
+        ...(rawIdentifier.includes('@') ? { email: rawIdentifier } : {}),
+        ...(/^\d{10}$/.test(rawIdentifier) ? { virtualNuban: rawIdentifier } : {}),
         password: document.getElementById('password').value
     };
 
-    try {
-        let response = await fetch('/api/v1/auth/signin', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json'
-            },
-            body: JSON.stringify(payload)
-        });
+    const endpoints = [
+        '/api/v1/auth/signin',
+        '/api/v1/auth/login',
+        '/api/auth/signin',
+        '/api/auth/login'
+    ];
 
-        if (response.status === 404) {
-            response = await fetch('/api/v1/auth/login', {
+    try {
+        let response = null;
+        for (const url of endpoints) {
+            response = await fetch(url, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -206,19 +248,26 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
                 },
                 body: JSON.stringify(payload)
             });
+            if (response.status !== 404) break;
         }
 
-        const result = await response.json();
+        const result = await response.json().catch(() => ({}));
 
-        if (response.ok && result.status === 'success') {
-            persistMerchantSession(result.merchant);
+        if (response && response.ok && result.status === 'success') {
+            const merchantObj = result.merchant || result.account || {
+                phone: rawIdentifier,
+                balance: result.balance ?? 0,
+                virtualNuban: result.virtualNuban || ''
+            };
+            persistMerchantSession(merchantObj, rawIdentifier);
+            setStatus('✅ Authenticated! Redirecting to dashboard...', '#10b981');
             window.location.replace('/dashboard');
         } else {
-            alert(`Error: ${result.message || 'Invalid credentials'}`);
+            setStatus(`❌ ${result.message || 'Invalid credentials or merchant account not found.'}`, '#ef4444');
         }
     } catch (err) {
         console.error('Sign in submit error:', err);
-        alert('Failed to connect to authentication server.');
+        setStatus('❌ Failed to connect to authentication server.', '#ef4444');
     } finally {
         submitBtn.disabled = false;
         submitBtn.textContent = originalText;
