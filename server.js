@@ -4442,6 +4442,7 @@ app.get(['/api/v1/merchant/statement.pdf', '/api/merchant/statement.pdf'], (req,
 // PAGE ROUTES, HEALTH CHECK, 404 & ERROR MIDDLEWARE + SERVER STARTUP
 // =========================================================================
 
+app.get(['/private', '/private.html'], serveModuleFile('private.html'));
 app.get(['/login', '/login.html', '/signin', '/signin.html'], serveModuleFile('login.html', 'index.html'));
 app.get(['/credit-support', '/credit-support.html'], serveModuleFile('credit-support.html', 'index.html'));
 app.get(['/vtu-support', '/vtu-support.html'], serveModuleFile('vtu-support.html', 'index.html'));
