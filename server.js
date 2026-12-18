@@ -997,7 +997,12 @@ function ensurePrimaryMerchantSeeded() {
         updatedAt: nowIso
     };
 
-    function ensureMerchantForCredit({ phone, email, customerIdentifier, virtualNuban }) {
+    accountsMap[primaryPhone] = seededAccount;
+    saveAccounts(accountsMap);
+    return { key: primaryPhone, account: seededAccount, map: accountsMap, cleanPhone: primaryPhone };
+}
+
+function ensureMerchantForCredit({ phone, email, customerIdentifier, virtualNuban }) {
     const found = findMerchantAccountByIdentifier({
         phone,
         email,
@@ -1022,32 +1027,6 @@ function ensurePrimaryMerchantSeeded() {
     }
 
     const cleanCust = String(customerIdentifier || '').trim();
-    if (!cleanNuban && !cleanPhone && !cleanCust && !email) {
-        return found;
-    }
-    // ...keep existing secondary-merchant creation below...
-}
-    accountsMap[primaryPhone] = seededAccount;
-    saveAccounts(accountsMap);
-    return { key: primaryPhone, account: seededAccount, map: accountsMap, cleanPhone: primaryPhone };
-}
-
-function ensureMerchantForCredit({ phone, email, customerIdentifier, virtualNuban }) {
-    const found = findMerchantAccountByIdentifier({
-        phone,
-        email,
-        customerIdentifier,
-        virtualNuban
-    });
-
-    if (found.account && found.key) {
-        return found;
-    }
-
-    const cleanNuban = String(virtualNuban || '').replace(/\D/g, '');
-    const cleanPhone = normalizePhoneNumber(phone || '');
-    const cleanCust = String(customerIdentifier || '').trim();
-
     if (!cleanNuban && !cleanPhone && !cleanCust && !email) {
         return found;
     }
@@ -1130,6 +1109,9 @@ function creditMerchantWallet({
             statusCode: 200,
             duplicate: true,
             reference: txRef,
+            grossAmount: grossAmt,
+            processorFee: railFee,
+            netCredited: amt,
             balance: roundMoney(found.account.balance || 0),
             merchant: found.account,
             message: `Transaction ${txRef} already settled in Gateway Ledger.`
@@ -1237,6 +1219,9 @@ app.post(
                 status: 'success',
                 duplicate: result.duplicate,
                 reference: result.reference,
+                grossAmount: result.grossAmount,
+                processorFee: result.processorFee,
+                netCredited: result.netCredited,
                 balance: result.balance,
                 newBalance: result.balance,
                 fundCustody: 'MERCHANT_WALLET_UNSPENT',
@@ -1272,24 +1257,19 @@ app.post(
                 body.transaction_amount;
 
             const parsedAmt = parseMoneyNumber(rawAmt);
-            const eventName = String(body.Event || body.event || body.event_type || '').toLowerCase();
-            const looksLikeKobo =
+            const isKobo =
                 typeof data.is_kobo === 'boolean'
                     ? data.is_kobo
-                    : (body.isKobo === true ||
-                        ((eventName.includes('charge') || eventName.includes('transfer') || eventName.includes('va')) &&
-                            Number.isFinite(parsedAmt) &&
-                            parsedAmt >= 1000 &&
-                            !String(rawAmt ?? '').includes('.')));
+                    : (body.isKobo === true || body.is_kobo === true);
 
             const amountNgn = Number.isFinite(parsedAmt)
-                ? roundMoney(looksLikeKobo ? parsedAmt / 100 : parsedAmt)
+                ? roundMoney(isKobo ? parsedAmt / 100 : parsedAmt)
                 : NaN;
 
             const rawFee = data.fee ?? data.squad_fee ?? body.processorFee ?? body.squadFee ?? 0;
             const parsedFee = parseMoneyNumber(rawFee);
             const processorFeeNgn = Number.isFinite(parsedFee) && parsedFee > 0
-                ? roundMoney(looksLikeKobo ? parsedFee / 100 : parsedFee)
+                ? roundMoney(isKobo ? parsedFee / 100 : parsedFee)
                 : (body.applyDefaultSquadFee === true ? DEFAULT_SQUAD_VAM_FEE : 0);
 
             const txRef = String(
@@ -1354,9 +1334,10 @@ app.post(
                 reference: result.reference,
                 balance: result.balance,
                 new_balance: result.balance,
-                grossAmount: amountNgn,
+                grossAmount: result.grossAmount,
+                squadRailFee: result.processorFee,
+                netCredited: result.netCredited,
                 gatewayMargin,
-                squadRailFee: processorFeeNgn,
                 totalPayableQuote,
                 fundCustody: 'MERCHANT_WALLET_UNSPENT',
                 corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
