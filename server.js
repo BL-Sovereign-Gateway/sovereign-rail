@@ -909,9 +909,13 @@ async function createDynamicSquadCheckoutVA(opts = {}) {
     };
 }
 
-// =========================================================================
+/// =========================================================================
 // WALLET FUNDING & HARDENED WEBHOOK RECONCILIATION (DIRECT CORPORATE VA)
 // =========================================================================
+
+const SQUAD_VAM_FALLBACK_FEE_NGN = roundMoney(
+    parseMoneyNumber(process.env.SQUAD_VAM_FALLBACK_FEE_NGN ?? 0) || 0
+);
 
 function recordWalletFundingCustody({ reference, merchantPhone, virtualNuban, amount, railFee = 0 }) {
     const grossAmt = roundMoney(parseMoneyNumber(amount) || 0);
@@ -956,6 +960,7 @@ function ensurePrimaryMerchantSeeded() {
     const accountsMap = loadAccounts();
     const primaryPhone = normalizePhoneNumber(CORPORATE_MERCHANT_PHONE || '08022552528') || '08022552528';
     const primaryNuban = String(CORPORATE_VIRTUAL_NUBAN || '5007913282').replace(/\D/g, '') || '5007913282';
+    const primaryMerchantName = String(process.env.PRIMARY_MERCHANT_NAME || 'Tope Ogegbo').trim();
     const nowIso = new Date().toISOString();
 
     const existingMatch = findMerchantAccountByIdentifier({
@@ -969,8 +974,12 @@ function ensurePrimaryMerchantSeeded() {
         current.virtualNuban = current.virtualNuban || primaryNuban;
         current.virtualBank = current.virtualBank || MASTER_SQUAD_BANK;
         current.settlementAccount = current.settlementAccount || CORPORATE_BENEFICIARY_ACCOUNT;
+        current.settlementAccountName = MASTER_SQUAD_ACCOUNT_NAME;
         current.bankName = current.bankName || CORPORATE_BENEFICIARY_BANK;
-        current.merchantName = current.merchantName || MASTER_SQUAD_ACCOUNT_NAME;
+        if (!current.merchantName || current.merchantName === MASTER_SQUAD_ACCOUNT_NAME) {
+            current.merchantName = primaryMerchantName;
+        }
+        current.virtualAccountName = `${primaryMerchantName} (${current.virtualNuban})`;
         current.updatedAt = nowIso;
         existingMatch.map[existingMatch.key] = current;
         saveAccounts(existingMatch.map);
@@ -979,7 +988,8 @@ function ensurePrimaryMerchantSeeded() {
 
     const seededAccount = {
         id: 'MCH-PRIMARY-08022552528',
-        merchantName: MASTER_SQUAD_ACCOUNT_NAME,
+        merchantName: primaryMerchantName,
+        settlementAccountName: MASTER_SQUAD_ACCOUNT_NAME,
         customerIdentifier: normalizeSquadCustomerIdentifier(primaryPhone, primaryPhone),
         email: process.env.PRIMARY_MERCHANT_EMAIL || 'admin@alltimebusiness.com.ng',
         phone: primaryPhone,
@@ -987,7 +997,7 @@ function ensurePrimaryMerchantSeeded() {
         settlementAccount: CORPORATE_BENEFICIARY_ACCOUNT,
         virtualNuban: primaryNuban,
         virtualBank: MASTER_SQUAD_BANK,
-        virtualAccountName: `${MASTER_SQUAD_ACCOUNT_NAME} (${primaryNuban})`,
+        virtualAccountName: `${primaryMerchantName} (${primaryNuban})`,
         vaStatus: 'ACTIVE',
         fundCustody: 'MERCHANT_WALLET_UNSPENT',
         passwordHash: null,
@@ -1104,6 +1114,7 @@ function creditMerchantWallet({
     const txRef = String(reference || `BLSG-FND-${Date.now()}`).trim();
     const processedTxns = loadProcessedTxns();
     if (processedTxns[txRef] && processedTxns[txRef].credited === true) {
+        const currentAcct = found.map?.[found.key] || found.account;
         return {
             ok: true,
             statusCode: 200,
@@ -1112,8 +1123,8 @@ function creditMerchantWallet({
             grossAmount: grossAmt,
             processorFee: railFee,
             netCredited: amt,
-            balance: roundMoney(found.account.balance || 0),
-            merchant: found.account,
+            balance: roundMoney(currentAcct.balance || 0),
+            merchant: currentAcct,
             message: `Transaction ${txRef} already settled in Gateway Ledger.`
         };
     }
@@ -1257,6 +1268,7 @@ app.post(
                 body.transaction_amount;
 
             const parsedAmt = parseMoneyNumber(rawAmt);
+            const eventName = String(body.Event || body.event || body.event_type || '').toLowerCase();
             const isKobo =
                 typeof data.is_kobo === 'boolean'
                     ? data.is_kobo
@@ -1266,11 +1278,29 @@ app.post(
                 ? roundMoney(isKobo ? parsedAmt / 100 : parsedAmt)
                 : NaN;
 
-            const rawFee = data.fee ?? data.squad_fee ?? body.processorFee ?? body.squadFee ?? 0;
-            const parsedFee = parseMoneyNumber(rawFee);
-            const processorFeeNgn = Number.isFinite(parsedFee) && parsedFee > 0
-                ? roundMoney(isKobo ? parsedFee / 100 : parsedFee)
-                : (body.applyDefaultSquadFee === true ? DEFAULT_SQUAD_VAM_FEE : 0);
+            const rawFee =
+                data.fee ??
+                data.squad_fee ??
+                data.transaction_fee ??
+                body.processorFee ??
+                body.squadFee ??
+                null;
+
+            const hasExplicitFee = rawFee !== null && rawFee !== undefined && String(rawFee).trim() !== '';
+            const parsedFee = hasExplicitFee ? parseMoneyNumber(rawFee) : NaN;
+
+            let processorFeeNgn = 0;
+            if (Number.isFinite(parsedFee) && parsedFee > 0) {
+                processorFeeNgn = roundMoney(isKobo ? parsedFee / 100 : parsedFee);
+            } else if (body.applyDefaultSquadFee === true) {
+                processorFeeNgn = roundMoney(DEFAULT_SQUAD_VAM_FEE || SQUAD_VAM_FALLBACK_FEE_NGN || 0);
+            } else if (
+                !hasExplicitFee &&
+                SQUAD_VAM_FALLBACK_FEE_NGN > 0 &&
+                (eventName.includes('vam') || eventName.includes('virtual'))
+            ) {
+                processorFeeNgn = SQUAD_VAM_FALLBACK_FEE_NGN;
+            }
 
             const txRef = String(
                 data.transaction_ref ||
