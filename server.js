@@ -2640,15 +2640,36 @@ app.post(
                 virtualNuban: body.virtualNuban || body.nuban || ''
             });
 
-            function handleMerchantLogin(req, res) {
-    const body = req.body || {};
-    const identifier = extractIdentifier(req) || body.identifier || body.phone || body.email || '';
-    const found = findMerchantAccountByIdentifier({
-        phone: identifier,
-        email: body.email || identifier,
-        customerIdentifier: body.customerIdentifier || identifier,
-        virtualNuban: body.virtualNuban
-    });
+            if (!found.account) {
+                return res.status(404).json({
+                    status: 'error',
+                    message: 'Merchant account not found. Please register first.'
+                });
+            }
+
+            const rawPassword = String(body.password || body.pin || '').trim();
+            if (rawPassword && found.account.passwordHash) {
+                const validPass = bcrypt.compareSync(rawPassword, found.account.passwordHash);
+                if (!validPass) {
+                    return res.status(401).json({
+                        status: 'error',
+                        message: 'Invalid credentials.'
+                    });
+                }
+            }
+
+            return res.status(200).json({
+                status: 'success',
+                message: 'Signed in successfully.',
+                merchant: found.account,
+                balance: roundMoney(found.account.balance || 0)
+            });
+        } catch (err) {
+            console.error('❌ Auth Signin Error:', err.message);
+            return res.status(500).json({ status: 'error', message: 'Unable to sign in.' });
+        }
+    }
+);
 
     if (!found.account || !found.key) {
         return res.status(404).json({
