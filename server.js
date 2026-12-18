@@ -222,18 +222,61 @@ const DISPUTE_REASONS = [
 // PERSISTENT STORAGE & JSON LEDGER HANDLERS (SINGLE SOURCE OF TRUTH)
 // =========================================================================
 
-const DATA_DIR = (
-    process.env.RAILWAY_VOLUME_MOUNT_PATH ||
-    process.env.DATA_DIR ||
-    __dirname
-).trim();
+const RAW_VOLUME_DIR = String(process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim();
+const RAW_DATA_DIR = String(process.env.DATA_DIR || '').trim();
+const RAW_STORAGE_DIR = RAW_VOLUME_DIR || RAW_DATA_DIR;
 
-if (!process.env.RAILWAY_VOLUME_MOUNT_PATH && !process.env.DATA_DIR) {
-    console.warn('⚠️ WARNING: No persistent volume path set (RAILWAY_VOLUME_MOUNT_PATH / DATA_DIR). Ledger data will reset on redeploy.');
+function resolvePersistentDataDir(rawDir) {
+    if (!rawDir) {
+        return path.resolve('/app/data');
+    }
+    const normalized = rawDir.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (rawDir.startsWith('/')) {
+        return path.resolve(rawDir);
+    }
+    // Prevent "app/data" from resolving to "/app/app/data" when CWD is "/app"
+    if (normalized === 'app' || normalized.startsWith('app/')) {
+        return path.resolve('/', normalized);
+    }
+    return path.resolve('/app', normalized);
+}
+
+const DATA_DIR = resolvePersistentDataDir(RAW_STORAGE_DIR);
+
+if (!RAW_STORAGE_DIR) {
+    console.warn('⚠️ WARNING: No persistent volume path set (RAILWAY_VOLUME_MOUNT_PATH / DATA_DIR). Defaulting to /app/data.');
+} else if (!RAW_STORAGE_DIR.startsWith('/')) {
+    console.warn(`⚠️ Normalized relative storage path "${RAW_STORAGE_DIR}" -> "${DATA_DIR}". Update Railway Variables to "${DATA_DIR}".`);
 }
 
 if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+// One-time migration if an earlier deploy accidentally wrote JSON files under /app/app/data
+const LEGACY_NESTED_DIR = path.resolve('/app/app/data');
+if (DATA_DIR !== LEGACY_NESTED_DIR && fs.existsSync(LEGACY_NESTED_DIR)) {
+    const ledgerFiles = [
+        'database.json',
+        'processed_txns.json',
+        'pending_orders.json',
+        'credit_facilities.json',
+        'ajo_plans.json',
+        'disputes.json',
+        'audit_events.json'
+    ];
+    for (const fileName of ledgerFiles) {
+        const legacyFile = path.join(LEGACY_NESTED_DIR, fileName);
+        const targetFile = path.join(DATA_DIR, fileName);
+        if (fs.existsSync(legacyFile) && !fs.existsSync(targetFile)) {
+            try {
+                fs.copyFileSync(legacyFile, targetFile);
+                console.log(`♻️ Migrated legacy ledger file: ${legacyFile} -> ${targetFile}`);
+            } catch (err) {
+                console.error(`⚠️ Migration failed for ${fileName}:`, err.message);
+            }
+        }
+    }
 }
 
 const DB_FILE = path.join(DATA_DIR, 'database.json');
@@ -259,6 +302,7 @@ function readJsonSafe(filePath, fallback) {
 
 function writeJsonSafe(filePath, data) {
     try {
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
         const tmpPath = `${filePath}.tmp`;
         fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
         fs.renameSync(tmpPath, filePath);
