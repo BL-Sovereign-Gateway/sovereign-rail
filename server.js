@@ -1380,6 +1380,51 @@ app.post(
     }
 );
 
+// Inside POST /api/v1/webhook/squad
+const settledRaw =
+    data.settled_amount ??
+    data.settlement_amount ??
+    data.Settled_Amount ??
+    body.settled_amount ??
+    null;
+
+const grossRaw =
+    data.transaction_amount ??
+    data.amount ??
+    data.principal_amount ??
+    body.amount ??
+    body.transaction_amount;
+
+const feeRaw =
+    data.transaction_fee ??
+    data.fee ??
+    data.squad_fee ??
+    data.Transaction_Fee ??
+    body.processorFee ??
+    body.squadFee ??
+    null;
+
+const parsedGross = parseMoneyNumber(grossRaw);
+const parsedSettled = settledRaw !== null && settledRaw !== undefined ? parseMoneyNumber(settledRaw) : NaN;
+const parsedFee = feeRaw !== null && feeRaw !== undefined ? parseMoneyNumber(feeRaw) : NaN;
+
+const amountNgn = Number.isFinite(parsedGross)
+    ? roundMoney(isKobo ? parsedGross / 100 : parsedGross)
+    : NaN;
+
+const settledNgn = Number.isFinite(parsedSettled)
+    ? roundMoney(isKobo ? parsedSettled / 100 : parsedSettled)
+    : NaN;
+
+let processorFeeNgn = 0;
+if (Number.isFinite(parsedFee) && parsedFee > 0) {
+    processorFeeNgn = roundMoney(isKobo ? parsedFee / 100 : parsedFee);
+} else if (Number.isFinite(amountNgn) && Number.isFinite(settledNgn) && settledNgn <= amountNgn) {
+    processorFeeNgn = roundMoney(Math.max(0, amountNgn - settledNgn));
+} else if (body.applyDefaultSquadFee === true) {
+    processorFeeNgn = roundMoney(DEFAULT_SQUAD_VAM_FEE || SQUAD_VAM_FALLBACK_FEE_NGN || 0);
+}
+
 // =========================================================================
 // PRODUCT + GATEWAY CHARGE QUOTE & EXACT PAYOUT SETTLEMENT ENDPOINTS
 // =========================================================================
