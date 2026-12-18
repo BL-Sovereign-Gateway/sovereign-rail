@@ -2634,7 +2634,7 @@ app.post(
         try {
             const body = req.body || {};
             const found = findMerchantAccountByIdentifier({
-                phone: body.phone || body.mobile_num || body.identifier || '',
+                phone: body.phone || body.mobile_num || body.identifier || extractIdentifier(req) || '',
                 email: body.email || '',
                 customerIdentifier: body.customerIdentifier || body.customer_identifier || '',
                 virtualNuban: body.virtualNuban || body.nuban || ''
@@ -2660,59 +2660,12 @@ app.post(
 
             return res.status(200).json({
                 status: 'success',
+                ok: true,
                 message: 'Signed in successfully.',
                 merchant: found.account,
-                balance: roundMoney(found.account.balance || 0)
-            });
-        } catch (err) {
-            console.error('❌ Auth Signin Error:', err.message);
-            return res.status(500).json({ status: 'error', message: 'Unable to sign in.' });
-        }
-    }
-);
-
-    if (!found.account || !found.key) {
-        return res.status(404).json({
-            status: 'error',
-            message: 'No existing merchant account found for that phone or email.'
-        });
-    }
-
-    const acct = found.account;
-    return res.status(200).json({
-        status: 'success',
-        ok: true,
-        merchant: acct,
-        account: acct,
-        balance: roundMoney(acct.balance || 0),
-        virtualNuban: acct.virtualNuban || acct.nuban || ''
-    });
-
-app.post(['/api/v1/auth/signin', '/api/v1/auth/login', '/api/auth/signin', '/api/auth/login'], handleMerchantLogin);
-            
-            if (!found.account) {
-                return res.status(404).json({
-                    status: 'error',
-                    message: 'Merchant account not found. Please register first.'
-                });
-            }
-
-            const rawPassword = String(body.password || body.pin || '').trim();
-            if (rawPassword && found.account.passwordHash) {
-                const validPass = bcrypt.compareSync(rawPassword, found.account.passwordHash);
-                if (!validPass) {
-                    return res.status(401).json({
-                        status: 'error',
-                        message: 'Invalid credentials.'
-                    });
-                }
-            }
-
-            return res.status(200).json({
-                status: 'success',
-                message: 'Signed in successfully.',
-                merchant: found.account,
-                balance: roundMoney(found.account.balance || 0)
+                account: found.account,
+                balance: roundMoney(found.account.balance || 0),
+                virtualNuban: found.account.virtualNuban || found.account.nuban || ''
             });
         } catch (err) {
             console.error('❌ Auth Signin Error:', err.message);
