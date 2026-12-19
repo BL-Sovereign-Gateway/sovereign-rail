@@ -2687,6 +2687,69 @@ removeConflictingBettingPageRoutes(app, ['/betting-topup', '/betting']);
 app.get(['/betting-topup', '/betting'], serveBettingTopupPage);
 
 // =========================================================================
+// STANDALONE BETTING PROVIDERS & BALANCE FALLBACK ROUTES (PRE-404 GUARD)
+// =========================================================================
+
+app.get(['/api/v1/betting/providers', '/api/betting/providers'], async (req, res) => {
+    try {
+        const list = typeof syncClubKonnectBettingProviders === 'function'
+            ? await syncClubKonnectBettingProviders()
+            : (typeof STANDALONE_BETTING_BOOKMAKERS !== 'undefined' ? STANDALONE_BETTING_BOOKMAKERS : []);
+
+        return res.status(200).json({
+            status: 'success',
+            ok: true,
+            count: list.length,
+            bookmakers: list
+        });
+    } catch (err) {
+        console.error('❌ Betting Providers Error:', err.message);
+        return res.status(200).json({
+            status: 'success',
+            ok: true,
+            count: typeof STANDALONE_BETTING_BOOKMAKERS !== 'undefined' ? STANDALONE_BETTING_BOOKMAKERS.length : 0,
+            bookmakers: typeof STANDALONE_BETTING_BOOKMAKERS !== 'undefined' ? STANDALONE_BETTING_BOOKMAKERS : []
+        });
+    }
+});
+
+// Only add this guard if /api/v1/merchant/balance/:phone is missing or returning 404
+const hasMerchantBalanceRoute = Array.isArray(app?._router?.stack) && app._router.stack.some((layer) => {
+    const p = layer?.route?.path;
+    return layer?.route?.methods?.get && (
+        p === '/api/v1/merchant/balance/:phone' ||
+        (Array.isArray(p) && p.includes('/api/v1/merchant/balance/:phone'))
+    );
+});
+
+if (!hasMerchantBalanceRoute) {
+    app.get(['/api/v1/merchant/balance/:phone', '/api/merchant/balance/:phone'], (req, res) => {
+        const rawPhone = String(req.params.phone || '').trim();
+        const found = typeof findMerchantAccountByIdentifier === 'function'
+            ? findMerchantAccountByIdentifier({ phone: rawPhone })
+            : { account: null };
+
+        if (!found?.account) {
+            return res.status(200).json({
+                status: 'success',
+                ok: true,
+                phone: rawPhone,
+                balance: 0,
+                found: false
+            });
+        }
+
+        return res.status(200).json({
+            status: 'success',
+            ok: true,
+            phone: found.account.phone || rawPhone,
+            balance: Number(found.account.balance || 0),
+            found: true
+        });
+    });
+}
+
+// =========================================================================
 // MERCHANT REGISTRATION ROUTE & API
 // =========================================================================
 
