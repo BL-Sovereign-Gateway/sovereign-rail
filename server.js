@@ -2702,7 +2702,50 @@ app.get(['/register', '/register.html'], (req, res) => {
     return res.status(404).send('Registration page not found.');
 });
 
-app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'], handleMerchantSignup);
+const merchantRegisterHandler =
+    typeof handleMerchantSignup === 'function'
+        ? handleMerchantSignup
+        : async (req, res) => {
+            try {
+                const body = req.body || {};
+                const phone = typeof normalizePhoneNumber === 'function'
+                    ? normalizePhoneNumber(body.phone || body.merchantPhone || '')
+                    : String(body.phone || body.merchantPhone || '').trim();
+                const fullName = String(body.fullName || body.name || body.businessName || '').trim();
+
+                if (!phone) {
+                    return res.status(400).json({ status: 'error', message: 'Phone number is required.' });
+                }
+
+                const accounts = typeof loadAccounts === 'function' ? loadAccounts() : {};
+                if (accounts[phone]) {
+                    return res.status(409).json({ status: 'error', message: 'Merchant account already exists.' });
+                }
+
+                accounts[phone] = {
+                    phone,
+                    fullName: fullName || `Merchant ${phone}`,
+                    email: String(body.email || '').trim(),
+                    balance: 0,
+                    transactions: [],
+                    createdAt: new Date().toISOString()
+                };
+
+                if (typeof saveAccounts === 'function') {
+                    saveAccounts(accounts);
+                }
+
+                return res.status(201).json({
+                    status: 'success',
+                    merchant: accounts[phone]
+                });
+            } catch (err) {
+                console.error('❌ Merchant Register Fallback Error:', err.message);
+                return res.status(500).json({ status: 'error', message: 'Unable to register merchant.' });
+            }
+        };
+
+app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'], merchantRegisterHandler);
 
 // =========================================================================
 // SAIL CREDIT FACILITY APPLICATION, CORPORATE FEE SETTLEMENT & REVIEW
