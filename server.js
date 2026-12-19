@@ -2687,14 +2687,22 @@ removeConflictingBettingPageRoutes(app, ['/betting-topup', '/betting']);
 app.get(['/betting-topup', '/betting'], serveBettingTopupPage);
 
 // =========================================================================
-// STANDALONE BETTING PROVIDERS & BALANCE FALLBACK ROUTES (PRE-404 GUARD)
+// STANDALONE BETTING PAGE, PROVIDERS & BALANCE ROUTES (PRE-404 GUARD)
 // =========================================================================
 
+removeConflictingBettingPageRoutes(app, ['/betting-topup', '/betting', '/betting-support']);
+app.get(['/betting-topup', '/betting', '/betting-support'], serveBettingTopupPage);
+
+// Strip any duplicate/shadowed providers GET handler before registering
+removeConflictingBettingPageRoutes(app, ['/api/v1/betting/providers', '/api/betting/providers']);
 app.get(['/api/v1/betting/providers', '/api/betting/providers'], async (req, res) => {
+    const fallbackList = Array.isArray(typeof STANDALONE_BETTING_BOOKMAKERS !== 'undefined' ? STANDALONE_BETTING_BOOKMAKERS : null)
+        ? STANDALONE_BETTING_BOOKMAKERS
+        : [];
     try {
         const list = typeof syncClubKonnectBettingProviders === 'function'
             ? await syncClubKonnectBettingProviders()
-            : (typeof STANDALONE_BETTING_BOOKMAKERS !== 'undefined' ? STANDALONE_BETTING_BOOKMAKERS : []);
+            : fallbackList;
 
         return res.status(200).json({
             status: 'success',
@@ -2707,13 +2715,13 @@ app.get(['/api/v1/betting/providers', '/api/betting/providers'], async (req, res
         return res.status(200).json({
             status: 'success',
             ok: true,
-            count: typeof STANDALONE_BETTING_BOOKMAKERS !== 'undefined' ? STANDALONE_BETTING_BOOKMAKERS.length : 0,
-            bookmakers: typeof STANDALONE_BETTING_BOOKMAKERS !== 'undefined' ? STANDALONE_BETTING_BOOKMAKERS : []
+            count: fallbackList.length,
+            bookmakers: fallbackList
         });
     }
 });
 
-// Only add this guard if /api/v1/merchant/balance/:phone is missing or returning 404
+// Only register balance fallback if /api/v1/merchant/balance/:phone is missing from the stack
 const hasMerchantBalanceRoute = Array.isArray(app?._router?.stack) && app._router.stack.some((layer) => {
     const p = layer?.route?.path;
     return layer?.route?.methods?.get && (
