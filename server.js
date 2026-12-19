@@ -3063,6 +3063,12 @@ app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'
 // SAIL CREDIT FACILITY APPLICATION, CORPORATE FEE SETTLEMENT & REVIEW
 // =========================================================================
 
+function stripApplicationWarningPrefix(msg) {
+    return String(msg || '')
+        .replace(/^(?:\s*application\s+warning\s*:\s*)+/i, '')
+        .trim();
+}
+
 function parseSailFacilityAmount(rawAmount) {
     if (typeof rawAmount === 'number') {
         return Number.isFinite(rawAmount) ? roundMoney(rawAmount) : NaN;
@@ -3187,6 +3193,18 @@ function settleUpfrontFeeToCorporateWallet({
     };
 }
 
+function removeConflictingCreditApplyRoutes(expressApp, pathsToRemove = []) {
+    const stack = expressApp?._router?.stack;
+    if (!Array.isArray(stack)) return;
+    const targetSet = new Set(pathsToRemove);
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+        const layer = stack[i];
+        if (layer?.route?.methods?.post && targetSet.has(layer.route.path)) {
+            stack.splice(i, 1);
+        }
+    }
+}
+
 async function handleSailCreditApply(req, res) {
     try {
         const body = req.body || {};
@@ -3207,7 +3225,10 @@ async function handleSailCreditApply(req, res) {
         );
 
         if (!terms.valid) {
-            return res.status(400).json({ status: 'error', message: terms.message });
+            return res.status(400).json({
+                status: 'error',
+                message: stripApplicationWarningPrefix(terms.message)
+            });
         }
 
         const found = findSailMerchant(req, body);
@@ -3222,11 +3243,11 @@ async function handleSailCreditApply(req, res) {
         const nowIso = new Date().toISOString();
         const creditId = `SAIL-${Date.now()}`;
         const explicitApproval = Boolean(body.approve === true || body.approved === true || body.disburse === true);
+        // Only settle upfront fee when explicitly requested; standard submits stay PENDING_REVIEW
         const payUpfrontFeeNow = Boolean(
             body.payUpfrontFee === true ||
             body.pay_upfront_fee === true ||
-            body.settleUpfrontFee === true ||
-            explicitApproval
+            body.settleUpfrontFee === true
         );
 
         let upfrontSettlement = null;
@@ -3241,7 +3262,7 @@ async function handleSailCreditApply(req, res) {
             if (!upfrontSettlement.ok) {
                 return res.status(400).json({
                     status: 'error',
-                    message: upfrontSettlement.message
+                    message: stripApplicationWarningPrefix(upfrontSettlement.message)
                 });
             }
         }
@@ -3273,15 +3294,17 @@ async function handleSailCreditApply(req, res) {
         if (explicitApproval) {
             const refreshedMap = loadAccounts();
             const refreshedAccount = refreshedMap[merchantKey] || activeAccount;
-            const nextBalance = roundMoney(Number(refreshedAccount.balance || 0) + terms.netDisbursedToLedger);
+            const payoutAmt = payUpfrontFeeNow ? terms.requestedAmount : terms.netDisbursedToLedger;
+            const nextBalance = roundMoney(Number(refreshedAccount.balance || 0) + payoutAmt);
+            facilityRecord.disbursedAmount = payoutAmt;
             refreshedAccount.balance = nextBalance;
             appendMerchantTransaction(refreshedAccount, {
                 type: 'CREDIT',
                 service: 'SAIL_WORKING_CAPITAL_DISBURSEMENT',
                 target: creditId,
-                amount: terms.netDisbursedToLedger,
+                amount: payoutAmt,
                 principalAmount: terms.requestedAmount,
-                gatewayCharge: terms.totalUpfrontFee,
+                gatewayCharge: payUpfrontFeeNow ? 0 : terms.totalUpfrontFee,
                 newBalance: nextBalance,
                 reference: creditId,
                 status: 'SUCCESS'
@@ -3293,10 +3316,10 @@ async function handleSailCreditApply(req, res) {
                 merchantPhone: refreshedAccount.phone || merchantKey,
                 creditId,
                 requestedAmount: terms.requestedAmount,
-                amount: terms.requestedAmount,
+                amount: payoutAmt,
                 principalAmount: terms.requestedAmount,
                 upfrontFee: terms.totalUpfrontFee,
-                netDisbursedToLedger: terms.netDisbursedToLedger,
+                netDisbursedToLedger: payoutAmt,
                 dailyRepaymentTarget: terms.dailyRepaymentTarget,
                 status: 'APPROVED_DISBURSED'
             });
@@ -3335,6 +3358,18 @@ async function handleSailCreditApply(req, res) {
     }
 }
 
+const SAIL_CREDIT_APPLY_PATHS = [
+    '/api/v1/credit/apply',
+    '/api/v1/credit/request',
+    '/api/v1/sail/apply',
+    '/api/credit/apply',
+    '/api/credit/request',
+    '/api/sail/apply'
+];
+
+removeConflictingCreditApplyRoutes(app, SAIL_CREDIT_APPLY_PATHS);
+app.post(SAIL_CREDIT_APPLY_PATHS, handleSailCreditApply);
+
 app.get(['/api/v1/credit/status', '/api/v1/credit/status/:identifier', '/api/credit/status', '/api/credit/status/:identifier'], (req, res) => {
     const found = findSailMerchant(req);
     const merchantKey = found.account?.phone || found.key || normalizePhoneNumber(extractIdentifier(req)) || '';
@@ -3356,18 +3391,6 @@ app.get(['/api/v1/credit/status', '/api/v1/credit/status/:identifier', '/api/cre
         facilities: list
     });
 });
-
-app.post(
-    [
-        '/api/v1/credit/apply',
-        '/api/v1/credit/request',
-        '/api/v1/sail/apply',
-        '/api/credit/apply',
-        '/api/credit/request',
-        '/api/sail/apply'
-    ],
-    handleSailCreditApply
-);
 
 app.get(['/api/v1/credit/applications', '/api/v1/credit/requests', '/api/credit/applications'], (req, res) => {
     try {
