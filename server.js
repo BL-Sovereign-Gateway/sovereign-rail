@@ -913,7 +913,7 @@ async function createDynamicSquadCheckoutVA(opts = {}) {
 // MERCHANT AUTHENTICATION & SESSION MODULE (PRE-404 GUARD)
 // =========================================================================
 
-const crypto = typeof crypto !== 'undefined' ? crypto : require('crypto');
+const authCrypto = typeof crypto !== 'undefined' ? crypto : require('crypto');
 
 const AUTH_SESSION_COOKIE = 'blsg_session';
 const activeSessions = new Map(); // token -> { phone, createdAt }
@@ -933,7 +933,7 @@ function parseAuthCookies(req) {
 }
 
 function hashMerchantPinOrPassword(secret) {
-    return crypto.createHash('sha256').update(String(secret || '').trim()).digest('hex');
+    return authCrypto.createHash('sha256').update(String(secret || '').trim()).digest('hex');
 }
 
 function sanitizeMerchantForClient(account, fallbackPhone = '') {
@@ -947,7 +947,7 @@ function sanitizeMerchantForClient(account, fallbackPhone = '') {
 }
 
 function issueAuthSession(res, phone) {
-    const token = crypto.randomBytes(24).toString('hex');
+    const token = authCrypto.randomBytes(24).toString('hex');
     activeSessions.set(token, { phone, createdAt: Date.now() });
     res.setHeader(
         'Set-Cookie',
