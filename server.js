@@ -2332,8 +2332,11 @@ app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (r
 });
 
 // =========================================================================
-// BETTING TOPUP (STANDALONE & ISOLATED MODULE — FULL CATALOG)
+// BETTING TOPUP (STANDALONE & ISOLATED MODULE — FULL CATALOG + ROUTE GUARD)
 // =========================================================================
+
+const path = require('path');
+const fs = require('fs');
 
 const STANDALONE_BETTING_BOOKMAKERS = [
     // ClubKonnect / Nellobyte native API codes (13 providers)
@@ -2415,6 +2418,43 @@ function resolveBettingBookmaker(rawCode) {
         channel: found?.channel || 'DIRECT_OR_QUEUED'
     };
 }
+
+function resolveBettingTemplatePath() {
+    const candidates = [
+        path.join(__dirname, 'betting.html'),
+        path.join(__dirname, 'public', 'betting.html'),
+        path.join(__dirname, 'views', 'betting.html'),
+        path.join(__dirname, 'app', 'betting.html'),
+        path.join(__dirname, 'betting-topup.html'),
+        path.join(__dirname, 'public', 'betting-topup.html')
+    ];
+    return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+function removeConflictingBettingPageRoutes(expressApp, pathsToRemove = ['/betting-topup', '/betting']) {
+    const stack = expressApp?._router?.stack;
+    if (!Array.isArray(stack)) return;
+    const targetSet = new Set(pathsToRemove);
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+        const layer = stack[i];
+        const routePath = layer?.route?.path;
+        if (!routePath || !layer?.route?.methods?.get) continue;
+        const routePaths = Array.isArray(routePath) ? routePath : [routePath];
+        if (routePaths.some((p) => targetSet.has(p))) {
+            stack.splice(i, 1);
+        }
+    }
+}
+
+removeConflictingBettingPageRoutes(app, ['/betting-topup', '/betting']);
+app.get(['/betting-topup', '/betting'], (req, res) => {
+    const templatePath = resolveBettingTemplatePath();
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    if (!templatePath) {
+        return res.status(404).send('betting.html not found on server.');
+    }
+    return res.sendFile(templatePath);
+});
 
 async function syncClubKonnectBettingProviders() {
     if (typeof CK_CONFIG === 'undefined' || !CK_CONFIG.enabled || !CK_CONFIG.userId || !CK_CONFIG.apiKey) {
