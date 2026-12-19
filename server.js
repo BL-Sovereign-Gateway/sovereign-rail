@@ -1592,6 +1592,12 @@ function ajoMonthIndex(monthName) {
     return idx >= 0 ? idx : new Date().getUTCMonth();
 }
 
+function ajoFormatCycleLabel(cycleInfo = getCurrentCalendarMonthDetails()) {
+    const monthName = String(cycleInfo?.monthName || 'December').trim();
+    const year = Number(cycleInfo?.year || 2026);
+    return `${monthName} ${year}`;
+}
+
 function ajoBuildCalendar(cycleInfo = getCurrentCalendarMonthDetails(), dailyAmount = 1000) {
     const daysInMonth = Math.max(1, Math.min(31, Number(cycleInfo.daysInMonth || 31)));
     const year = Number(cycleInfo.year || 2026);
@@ -1621,7 +1627,7 @@ function ajoEnsureCalendar(plan) {
     const dailyAmt = roundMoney(plan.dailyAmount || 1000);
     const cycleDays = Number(plan.cycleDays || 31);
     if (!Array.isArray(plan.calendar) || plan.calendar.length !== cycleDays) {
-        const parts = String(plan.cycleName || 'December 2026').split(/\s+/);
+        const parts = String(plan.cycleName || ajoFormatCycleLabel()).split(/\s+/);
         plan.calendar = ajoBuildCalendar(
             {
                 monthName: parts[0] || 'December',
@@ -1654,7 +1660,7 @@ function ajoCalculatePayout(plan, exitType = 'MATURITY') {
 function ajoGetTerms(cycleInfo = getCurrentCalendarMonthDetails()) {
     return {
         termsVersion: AJO_TERMS_VERSION,
-        cycleName: `${cycleInfo.monthName} ${cycleInfo.year}`,
+        cycleName: ajoFormatCycleLabel(cycleInfo),
         cycleDays: cycleInfo.daysInMonth,
         firstContributionBelongsToGateway: true,
         earlyExitPenaltyRate: AJO_EARLY_EXIT_PENALTY_RATE,
@@ -1666,6 +1672,44 @@ function ajoGetTerms(cycleInfo = getCurrentCalendarMonthDetails()) {
             'Actual payout equals accumulated member contributions minus any applicable 5% early-exit penalty.'
         ]
     };
+}
+
+function findAjoMerchant(req, body = {}) {
+    const q = req.query || {};
+    return findMerchantAccountByIdentifier({
+        phone:
+            body.merchantPhone ||
+            body.phone ||
+            body.mobile_num ||
+            q.merchantPhone ||
+            q.phone ||
+            extractIdentifier(req),
+        email: body.email || q.email,
+        customerIdentifier:
+            body.customerIdentifier ||
+            body.customer_identifier ||
+            q.customerIdentifier ||
+            q.customer_identifier,
+        virtualNuban:
+            body.virtualNuban ||
+            body.nuban ||
+            q.virtualNuban ||
+            q.nuban
+    });
+}
+
+function ajoHydratePlan(plan) {
+    if (!plan) return null;
+    const copy = { ...plan };
+    ajoEnsureCalendar(copy);
+    copy.cycleName = ajoFormatCycleLabel({
+        monthName: String(copy.cycleName || '').split(/\s+/)[0] || 'December',
+        year: Number(String(copy.cycleName || '').split(/\s+/)[1]) || 2026,
+        daysInMonth: Number(copy.cycleDays || 31)
+    });
+    copy.payoutProjection = ajoCalculatePayout(copy, 'MATURITY');
+    copy.earlyExitProjection = ajoCalculatePayout(copy, 'EARLY_EXIT');
+    return copy;
 }
 
 function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp) {
@@ -1811,13 +1855,7 @@ function ajoBuildStatement(merchantKey, merchantAccount, plansMap, planIdFilter 
     const selected = planIdFilter
         ? (list.find((p) => p.planId === planIdFilter) || list[0] || null)
         : (list[0] || null);
-    const activePlan = selected ? { ...selected } : null;
-
-    if (activePlan) {
-        ajoEnsureCalendar(activePlan);
-        activePlan.payoutProjection = ajoCalculatePayout(activePlan, 'MATURITY');
-        activePlan.earlyExitProjection = ajoCalculatePayout(activePlan, 'EARLY_EXIT');
-    }
+    const activePlan = ajoHydratePlan(selected);
 
     const csvRows = [
         ['Plan ID', 'Cycle', 'Day #', 'Date', 'Allocation', 'Mark', 'Amount (NGN)', 'Reference', 'Marked At']
@@ -1844,11 +1882,12 @@ function ajoBuildStatement(merchantKey, merchantAccount, plansMap, planIdFilter 
 
     return {
         status: 'success',
+        ok: true,
         merchantPhone: merchantKey,
         merchantName: merchantAccount?.merchantName || '',
         ledgerBalance: roundMoney(merchantAccount?.balance || 0),
         activePlan,
-        plans: list,
+        plans: list.map(ajoHydratePlan),
         statementCsv
     };
 }
@@ -1857,58 +1896,39 @@ app.get(['/api/v1/ajo/terms', '/api/ajo/terms'], (req, res) => {
     const cycleInfo = getCurrentCalendarMonthDetails();
     return res.status(200).json({
         status: 'success',
+        ok: true,
         terms: ajoGetTerms(cycleInfo)
     });
 });
 
 app.get(['/api/v1/ajo/current-month', '/api/ajo/current-month'], (req, res) => {
     const cycleInfo = getCurrentCalendarMonthDetails();
-    const found = findMerchantAccountByIdentifier({
-        phone: extractIdentifier(req),
-        email: req.query?.email,
-        customerIdentifier: req.query?.customerIdentifier
-    });
+    const found = findAjoMerchant(req);
     const merchantKey = found.account?.phone || found.key || found.cleanPhone || '';
     const plansMap = loadAjoPlans();
     const list = merchantKey && Array.isArray(plansMap[merchantKey]) ? plansMap[merchantKey] : [];
-    const cycleLabel = `${cycleInfo.monthName} ${cycleInfo.year}`;
+    const cycleLabel = ajoFormatCycleLabel(cycleInfo);
     const currentPlan = list.find((p) => p.cycleName === cycleLabel) || list[0] || null;
-    const planCopy = currentPlan ? { ...currentPlan } : null;
-
-    if (planCopy) {
-        ajoEnsureCalendar(planCopy);
-        planCopy.payoutProjection = ajoCalculatePayout(planCopy, 'MATURITY');
-        planCopy.earlyExitProjection = ajoCalculatePayout(planCopy, 'EARLY_EXIT');
-    }
+    const planCopy = ajoHydratePlan(currentPlan);
 
     return res.status(200).json({
         status: 'success',
         ok: true,
         identifier: merchantKey,
-        month: new Date().toISOString().slice(0, 7),
+        merchantName: found.account?.merchantName || '',
+        monthKey: new Date().toISOString().slice(0, 7),
         total_contributed: roundMoney(planCopy?.accumulatedAmount || 0),
+        gateway_first_contribution: roundMoney(planCopy?.gatewayFirstContributionTotal || 0),
         cycle: cycleLabel,
         cycleInfo,
         terms: ajoGetTerms(cycleInfo),
         plan: planCopy,
-        plans: list
-    });
-});
-
-app.post(['/api/v1/auth/logout', '/api/auth/logout'], (req, res) => {
-    return res.status(200).json({
-        status: 'success',
-        ok: true,
-        message: 'Logged out.'
+        plans: list.map(ajoHydratePlan)
     });
 });
 
 app.get(['/api/v1/ajo/plans', '/api/v1/ajo/plans/:identifier', '/api/ajo/plans', '/api/ajo/plans/:identifier'], (req, res) => {
-    const found = findMerchantAccountByIdentifier({
-        phone: extractIdentifier(req),
-        email: req.query?.email,
-        customerIdentifier: req.query?.customerIdentifier
-    });
+    const found = findAjoMerchant(req);
     const merchantKey = found.account?.phone || found.key || normalizePhoneNumber(extractIdentifier(req)) || '';
     const plansMap = loadAjoPlans();
     const list = merchantKey && Array.isArray(plansMap[merchantKey]) ? plansMap[merchantKey] : [];
@@ -1916,17 +1936,12 @@ app.get(['/api/v1/ajo/plans', '/api/v1/ajo/plans/:identifier', '/api/ajo/plans',
         status: 'success',
         ok: true,
         identifier: merchantKey,
-        plans: list
+        plans: list.map(ajoHydratePlan)
     });
 });
 
 app.get(['/api/v1/merchant/statement', '/api/v1/merchant/statement/:identifier', '/api/merchant/statement', '/api/merchant/statement/:identifier'], (req, res) => {
-    const found = findMerchantAccountByIdentifier({
-        phone: extractIdentifier(req),
-        email: req.query?.email,
-        customerIdentifier: req.query?.customerIdentifier,
-        virtualNuban: req.query?.virtualNuban
-    });
+    const found = findAjoMerchant(req);
     if (!found.account || !found.key) {
         return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
     }
@@ -1945,39 +1960,27 @@ app.get(['/api/v1/merchant/statement', '/api/v1/merchant/statement/:identifier',
 });
 
 app.get(['/api/v1/ajo/status', '/api/v1/ajo/status/:identifier', '/api/ajo/status', '/api/ajo/status/:identifier'], (req, res) => {
-    const found = findMerchantAccountByIdentifier({
-        phone: extractIdentifier(req),
-        email: req.query?.email,
-        customerIdentifier: req.query?.customerIdentifier
-    });
+    const found = findAjoMerchant(req);
     const merchantKey = found.account?.phone || found.cleanPhone || 'unassigned';
     const plansMap = loadAjoPlans();
     const list = Array.isArray(plansMap[merchantKey]) ? plansMap[merchantKey] : [];
     const cycleInfo = getCurrentCalendarMonthDetails();
-    const activePlan = list[0] ? { ...list[0] } : null;
-
-    if (activePlan) {
-        ajoEnsureCalendar(activePlan);
-        activePlan.payoutProjection = ajoCalculatePayout(activePlan, 'MATURITY');
-        activePlan.earlyExitProjection = ajoCalculatePayout(activePlan, 'EARLY_EXIT');
-    }
+    const activePlan = ajoHydratePlan(list[0] || null);
 
     return res.status(200).json({
         status: 'success',
+        ok: true,
         merchantPhone: merchantKey,
         cycle: cycleInfo,
+        cycleLabel: ajoFormatCycleLabel(cycleInfo),
         termsVersion: AJO_TERMS_VERSION,
-        plans: list,
+        plans: list.map(ajoHydratePlan),
         activePlan
     });
 });
 
 app.get(['/api/v1/ajo/statement', '/api/v1/ajo/statement/:identifier', '/api/ajo/statement', '/api/ajo/statement/:identifier'], (req, res) => {
-    const found = findMerchantAccountByIdentifier({
-        phone: extractIdentifier(req),
-        email: req.query?.email,
-        customerIdentifier: req.query?.customerIdentifier
-    });
+    const found = findAjoMerchant(req);
     if (!found.account) {
         return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
     }
@@ -2015,11 +2018,7 @@ app.post(['/api/v1/ajo/enroll', '/api/v1/ajo/authenticate', '/api/ajo/enroll'], 
             });
         }
 
-        const found = findMerchantAccountByIdentifier({
-            phone: extractIdentifier(req),
-            email: body.email,
-            customerIdentifier: body.customerIdentifier
-        });
+        const found = findAjoMerchant(req, body);
         if (!found.account || !found.key) {
             return res.status(404).json({
                 status: 'error',
@@ -2041,7 +2040,7 @@ app.post(['/api/v1/ajo/enroll', '/api/v1/ajo/authenticate', '/api/ajo/enroll'], 
             planId,
             merchantPhone: merchantKey,
             merchantName: found.account.merchantName || body.merchantName || '',
-            cycleName: `${cycleInfo.monthName} ${cycleInfo.year}`,
+            cycleName: ajoFormatCycleLabel(cycleInfo),
             cycleDays,
             dailyAmount,
             gatewayFirstContributionAmount: gatewayFirstDayAmount,
@@ -2102,8 +2101,9 @@ app.post(['/api/v1/ajo/enroll', '/api/v1/ajo/authenticate', '/api/ajo/enroll'], 
 
         return res.status(201).json({
             status: 'success',
+            ok: true,
             message: `Authenticated ${planId} for ${newPlan.cycleName} (${cycleDays} days) at ₦${formatMoneyNgn(dailyAmount)}/day (Day 1 -> Gateway).`,
-            plan: newPlan,
+            plan: ajoHydratePlan(newPlan),
             terms: ajoGetTerms(cycleInfo)
         });
     } catch (err) {
@@ -2115,11 +2115,7 @@ app.post(['/api/v1/ajo/enroll', '/api/v1/ajo/authenticate', '/api/ajo/enroll'], 
 app.post(['/api/v1/ajo/auto-debit/run', '/api/v1/ajo/auto-debit', '/api/ajo/auto-debit'], (req, res) => {
     try {
         const body = req.body || {};
-        const found = findMerchantAccountByIdentifier({
-            phone: extractIdentifier(req),
-            email: body.email,
-            customerIdentifier: body.customerIdentifier
-        });
+        const found = findAjoMerchant(req, body);
         if (!found.account || !found.key) {
             return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
         }
@@ -2155,8 +2151,9 @@ app.post(['/api/v1/ajo/auto-debit/run', '/api/v1/ajo/auto-debit', '/api/ajo/auto
 
         return res.status(200).json({
             status: outcome.status === 'MARKED_MISSED' ? 'warning' : 'success',
+            ok: outcome.status !== 'MARKED_MISSED',
             outcome,
-            plan,
+            plan: ajoHydratePlan(plan),
             balance: activeAccount.balance
         });
     } catch (err) {
@@ -2168,11 +2165,7 @@ app.post(['/api/v1/ajo/auto-debit/run', '/api/v1/ajo/auto-debit', '/api/ajo/auto
 app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (req, res) => {
     try {
         const body = req.body || {};
-        const found = findMerchantAccountByIdentifier({
-            phone: extractIdentifier(req),
-            email: body.email,
-            customerIdentifier: body.customerIdentifier
-        });
+        const found = findAjoMerchant(req, body);
         if (!found.account || !found.key) {
             return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
         }
@@ -2280,11 +2273,12 @@ app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (r
 
         return res.status(200).json({
             status: 'success',
+            ok: true,
             message: `${effectiveExitType === 'EARLY_EXIT' ? 'Early exit (5% penalty)' : 'Monthly'} payout of ₦${formatMoneyNgn(calc.actualPayout)} settled to Gateway Ledger (${payoutRef}).`,
             payoutReference: payoutRef,
             breakdown: calc,
             balance: nextBalance,
-            plan
+            plan: ajoHydratePlan(plan)
         });
     } catch (err) {
         console.error('❌ AJO Payout Error:', err.message);
