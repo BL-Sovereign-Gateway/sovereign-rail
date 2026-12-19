@@ -16,7 +16,7 @@
         .banner h4 { color: #f59e0b; font-size: 0.9rem; margin-bottom: 4px; }
         .banner p { font-size: 0.8rem; color: #cbd5e1; }
 
-        .merchant-profile-bar { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; }
+        .merchant-profile-bar { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
         .merchant-profile-bar div { font-size: 0.85rem; color: #cbd5e1; }
         .merchant-profile-bar strong { color: #38bdf8; font-size: 0.95rem; }
 
@@ -35,6 +35,11 @@
 
         .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; margin-top: 10px; }
         .btn-submit:hover { background: #059669; }
+        .btn-fee { width: 100%; padding: 11px; background: #f59e0b; color: #0f172a; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 0.88rem; margin-top: 8px; }
+        .btn-fee:hover { background: #d97706; }
+
+        .status-note { font-size: 0.78rem; color: #94a3b8; text-align: center; margin-top: 10px; }
+        .back-link { display: block; text-align: center; margin-top: 14px; font-size: 0.82rem; color: #38bdf8; text-decoration: none; font-weight: 600; }
 
         .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); align-items: center; justify-content: center; z-index: 1000; }
         .modal-box { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 24px; width: 90%; max-width: 460px; text-align: center; }
@@ -50,7 +55,7 @@
 
     <!-- Onboarded Merchant Identity Bar -->
     <div class="merchant-profile-bar">
-        <div>Merchant Account: <strong id="merchantDisplayName">Authenticated Merchant</strong></div>
+        <div>Merchant Account: <strong id="merchantDisplayName">Tope Ogegbo</strong></div>
         <span style="font-size:0.7rem; background:rgba(16,185,129,0.15); color:#10b981; border:1px solid #10b981; padding:3px 8px; border-radius:6px; font-weight:700;">VERIFIED GATEWAY PROFILE</span>
     </div>
 
@@ -60,13 +65,13 @@
     </div>
 
     <form id="creditForm">
-        <input type="hidden" id="merchantId" value="Authenticated Merchant">
-        <input type="hidden" id="merchantPhone" value="">
+        <input type="hidden" id="merchantId" value="Tope Ogegbo">
+        <input type="hidden" id="merchantPhone" value="08022552528">
         <input type="hidden" id="merchantEmail" value="">
 
         <div class="form-group">
             <label>Facility Amount Requested (Maximum ₦100,000) *</label>
-            <input type="number" id="creditAmount" min="5000" max="100000" value="50000" oninput="calculateBreakdown()" required>
+            <input type="number" id="creditAmount" min="5000" max="100000" step="100" value="50000" oninput="calculateBreakdown()" required>
             <small style="color:#94a3b8; font-size:0.75rem;">Limit: ₦5,000 – ₦100,000 max accessibility.</small>
         </div>
 
@@ -86,7 +91,7 @@
             </div>
             <div class="calc-divider"></div>
             <div class="calc-row total">
-                <span>Total Upfront Fee to Collect:</span>
+                <span>Total Upfront Fee (16%):</span>
                 <strong id="dispUpfrontTotal">₦8,000.00</strong>
             </div>
             <div class="calc-row daily">
@@ -106,7 +111,10 @@
             <input type="hidden" id="turnover" value="100000">
         </div>
 
-        <button type="submit" class="btn-submit">Apply for Credit Line</button>
+        <button type="submit" class="btn-submit" id="submitCreditBtn">Apply for Credit Line (Pending Review)</button>
+        <button type="button" class="btn-fee" id="payFeeBtn" onclick="submitCreditApplication(true)">Pay Upfront Fee Now &amp; Apply</button>
+        <div class="status-note" id="creditStatusNote">Standard applications log as PENDING_REVIEW without blocking on wallet balance.</div>
+        <a href="/dashboard" class="back-link">← Back to Dashboard Desk</a>
     </form>
 </div>
 
@@ -116,11 +124,29 @@
         <h3 style="color:#38bdf8; margin-bottom:10px;">⚡ @BL SOVEREIGN GATEWAY</h3>
         <p style="font-size:0.75rem; color:#94a3b8; margin-bottom:15px; text-transform:uppercase; letter-spacing:1px;">ALL TIME BUSINESS LTD</p>
         <div id="modalBody" style="font-size:0.9rem; color:#cbd5e1; line-height:1.5; margin-bottom:15px;"></div>
-        <button onclick="document.getElementById('customModal').style.display='none'" style="padding:10px 24px; background:#10b981; color:#fff; font-weight:800; border:none; border-radius:8px; cursor:pointer;">Acknowledge & Close</button>
+        <button onclick="document.getElementById('customModal').style.display='none'" style="padding:10px 24px; background:#10b981; color:#fff; font-weight:800; border:none; border-radius:8px; cursor:pointer;">Acknowledge &amp; Close</button>
     </div>
 </div>
 
 <script>
+function stripWarningPrefix(msg) {
+    return String(msg || '').replace(/^(?:\s*application\s+warning\s*:\s*)+/i, '').trim();
+}
+
+function normalizePhone(rawPhone) {
+    if (!rawPhone) return '08022552528';
+    let cleaned = String(rawPhone).trim().replace(/\s+/g, '').replace(/-/g, '');
+    if (cleaned.startsWith('+234')) cleaned = '0' + cleaned.slice(4);
+    else if (cleaned.startsWith('234')) cleaned = '0' + cleaned.slice(3);
+    return cleaned || '08022552528';
+}
+
+function formatNaira(amount) {
+    const num = Number(amount);
+    const safe = Number.isFinite(num) ? num : 0;
+    return `₦${safe.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 function calculateBreakdown() {
     let amount = parseFloat(document.getElementById('creditAmount').value) || 0;
     if (amount > 100000) {
@@ -133,42 +159,72 @@ function calculateBreakdown() {
     const upfrontTotal = interest + insurance;
     const dailyTarget = amount * 0.05;
 
-    document.getElementById('dispApplied').textContent = `₦${amount.toLocaleString('en-NG', {minimumFractionDigits: 2})}`;
-    document.getElementById('dispInterest').textContent = `₦${interest.toLocaleString('en-NG', {minimumFractionDigits: 2})}`;
-    document.getElementById('dispInsurance').textContent = `₦${insurance.toLocaleString('en-NG', {minimumFractionDigits: 2})}`;
-    document.getElementById('dispUpfrontTotal').textContent = `₦${upfrontTotal.toLocaleString('en-NG', {minimumFractionDigits: 2})}`;
-    document.getElementById('dispDailyTarget').textContent = `₦${dailyTarget.toLocaleString('en-NG', {minimumFractionDigits: 2})} / working day`;
+    document.getElementById('dispApplied').textContent = formatNaira(amount);
+    document.getElementById('dispInterest').textContent = formatNaira(interest);
+    document.getElementById('dispInsurance').textContent = formatNaira(insurance);
+    document.getElementById('dispUpfrontTotal').textContent = formatNaira(upfrontTotal);
+    document.getElementById('dispDailyTarget').textContent = `${formatNaira(dailyTarget)} / working day`;
 }
 
-window.onload = () => {
+async function hydrateMerchantIdentity() {
     const rawSession = localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession');
     if (rawSession) {
         try {
             const merchant = JSON.parse(rawSession);
-            if (merchant.merchantName) {
-                document.getElementById('merchantDisplayName').textContent = merchant.merchantName;
-                document.getElementById('merchantId').value = merchant.merchantName;
+            const name = merchant.merchantName || merchant.fullName || merchant.name;
+            if (name) {
+                document.getElementById('merchantDisplayName').textContent = name;
+                document.getElementById('merchantId').value = name;
             }
-            if (merchant.phone) document.getElementById('merchantPhone').value = merchant.phone;
+            const phone = normalizePhone(merchant.phone || localStorage.getItem('merchantPhone') || '08022552528');
+            document.getElementById('merchantPhone').value = phone;
             if (merchant.email) document.getElementById('merchantEmail').value = merchant.email;
         } catch (e) {
-            console.error('Session parse error:', e);
+            console.warn('Session parse error:', e);
         }
     }
+
+    try {
+        const res = await fetch('/api/v1/auth/session', { cache: 'no-store', credentials: 'include' });
+        const data = await res.json().catch(() => null);
+        const srv = data?.merchant || data?.user || null;
+        if (data?.status === 'success' && srv) {
+            const name = srv.merchantName || srv.fullName || srv.name;
+            if (name) {
+                document.getElementById('merchantDisplayName').textContent = name;
+                document.getElementById('merchantId').value = name;
+            }
+            if (srv.phone) document.getElementById('merchantPhone').value = normalizePhone(srv.phone);
+            if (srv.email) document.getElementById('merchantEmail').value = srv.email;
+        }
+    } catch (_) {}
+}
+
+window.onload = async () => {
+    await hydrateMerchantIdentity();
     calculateBreakdown();
 };
 
-document.getElementById('creditForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const btn = e.target.querySelector('button[type="submit"]');
-    btn.disabled = true;
-    btn.textContent = 'Submitting Application...';
+async function submitCreditApplication(payUpfrontFee = false) {
+    const submitBtn = document.getElementById('submitCreditBtn');
+    const feeBtn = document.getElementById('payFeeBtn');
+    const noteEl = document.getElementById('creditStatusNote');
 
-    const merchantName = document.getElementById('merchantId').value;
-    const merchantPhone = document.getElementById('merchantPhone').value;
-    const merchantEmail = document.getElementById('merchantEmail').value;
-    const creditAmount = parseFloat(document.getElementById('creditAmount').value);
-    const turnover = document.getElementById('turnover').value;
+    const merchantName = (document.getElementById('merchantId').value || 'Tope Ogegbo').trim();
+    const merchantPhone = normalizePhone(document.getElementById('merchantPhone').value || '08022552528');
+    const merchantEmail = (document.getElementById('merchantEmail').value || '').trim();
+    const creditAmount = Number(document.getElementById('creditAmount').value);
+    const turnover = Number(document.getElementById('turnover').value || 100000);
+
+    if (!Number.isFinite(creditAmount) || creditAmount < 5000 || creditAmount > 100000) {
+        alert('⚠️ Application Warning: Facility amount must be between ₦5,000 and ₦100,000.');
+        return;
+    }
+
+    submitBtn.disabled = true;
+    feeBtn.disabled = true;
+    const prevText = submitBtn.textContent;
+    submitBtn.textContent = payUpfrontFee ? 'Settling Upfront Fee...' : 'Submitting Application...';
 
     const interest = creditAmount * 0.15;
     const insurance = creditAmount * 0.01;
@@ -179,46 +235,66 @@ document.getElementById('creditForm').addEventListener('submit', async (e) => {
         const response = await fetch('/api/v1/credit/apply', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
             body: JSON.stringify({
-                merchantName,
+                phone: merchantPhone,
                 merchantPhone,
+                merchantName,
                 merchantEmail,
+                requestedAmount: creditAmount,
+                amount: creditAmount,
                 creditAmount,
+                payUpfrontFee: Boolean(payUpfrontFee),
+                settleUpfrontFee: Boolean(payUpfrontFee),
                 interest,
                 insurance,
                 upfrontTotal,
                 dailyTarget,
+                tenorDays: 20,
                 tenor: '20 Working Days (Starts Day 2 Post-Disbursement)',
                 turnover
             })
         });
 
-        const resData = await response.json();
+        const resData = await response.json().catch(() => ({}));
 
         if (response.ok && resData.status === 'success') {
-            const modalBody = document.getElementById('modalBody');
-            modalBody.innerHTML = `
+            const fac = resData.facility || {};
+            const statusLabel = fac.status || 'PENDING_REVIEW';
+            const creditId = fac.creditId || 'SAIL-PENDING';
+            noteEl.textContent = `Logged ${creditId} (${statusLabel}) • Balance: ${formatNaira(resData.balance ?? 0)}`;
+
+            document.getElementById('modalBody').innerHTML = `
                 <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid #10b981; text-align:left;">
-                    <p style="color:#10b981; font-weight:800; margin-bottom:8px;">✅ CREDIT APPLICATION RECEIVED</p>
-                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Merchant:</strong> ${merchantName}</p>
-                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Facility Amount:</strong> ₦${creditAmount.toLocaleString('en-NG', {minimumFractionDigits: 2})}</p>
-                    <p style="font-size:0.85rem; color:#f59e0b; margin-bottom:4px;"><strong>Upfront Fee (16%):</strong> ₦${upfrontTotal.toLocaleString('en-NG', {minimumFractionDigits: 2})}</p>
-                    <p style="font-size:0.85rem; color:#10b981; margin-bottom:8px;"><strong>Daily Target (5%):</strong> ₦${dailyTarget.toLocaleString('en-NG', {minimumFractionDigits: 2})} / working day</p>
-                    <p style="font-size:0.8rem; color:#38bdf8; margin-bottom:8px;"><strong>Evaluation Mode:</strong> Live Gateway Transaction Volume</p>
-                    <p style="font-size:0.8rem; color:#94a3b8; margin-top:8px;">A breakdown has been sent to your email address. Our risk underwriting engine is assessing your live settlement turnover.</p>
+                    <p style="color:#10b981; font-weight:800; margin-bottom:8px;">✅ CREDIT APPLICATION RECEIVED (${statusLabel})</p>
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Reference:</strong> ${creditId}</p>
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Merchant:</strong> ${merchantName} (${merchantPhone})</p>
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Facility Amount:</strong> ${formatNaira(creditAmount)}</p>
+                    <p style="font-size:0.85rem; color:#f59e0b; margin-bottom:4px;"><strong>Upfront Fee (16%):</strong> ${formatNaira(upfrontTotal)} (${fac.upfrontFeePaid ? 'Settled' : 'Pending Review'})</p>
+                    <p style="font-size:0.85rem; color:#10b981; margin-bottom:8px;"><strong>Daily Target (5%):</strong> ${formatNaira(dailyTarget)} / working day</p>
+                    <p style="font-size:0.8rem; color:#38bdf8; margin-bottom:4px;"><strong>Updated Ledger Balance:</strong> ${formatNaira(resData.balance ?? 0)}</p>
+                    <p style="font-size:0.8rem; color:#94a3b8; margin-top:8px;">${resData.message || 'Application queued for review.'}</p>
                 </div>
             `;
             document.getElementById('customModal').style.display = 'flex';
         } else {
-            alert(`⚠️ Application Warning: ${resData.message || 'Submission failed.'}`);
+            const cleanMsg = stripWarningPrefix(resData.message || 'Submission failed.');
+            noteEl.textContent = `⚠️ ${cleanMsg}`;
+            alert(`⚠️ Application Warning: ${cleanMsg}`);
         }
-
     } catch (err) {
+        noteEl.textContent = '❌ Connection error. Please try submitting again.';
         alert('❌ Connection error. Please try submitting again.');
     }
 
-    btn.disabled = false;
-    btn.textContent = 'Apply for Credit Line';
+    submitBtn.disabled = false;
+    feeBtn.disabled = false;
+    submitBtn.textContent = prevText;
+}
+
+document.getElementById('creditForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await submitCreditApplication(false);
 });
 </script>
 
