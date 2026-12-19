@@ -3061,6 +3061,7 @@ app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'
 
 // =========================================================================
 // SAIL CREDIT FACILITY APPLICATION, CORPORATE FEE SETTLEMENT & REVIEW
+// (ONE-FIT-FOR-ALL)
 // =========================================================================
 
 function stripApplicationWarningPrefix(msg) {
@@ -3080,6 +3081,35 @@ function parseSailFacilityAmount(rawAmount) {
     if (!cleaned) return NaN;
     const num = Number(cleaned);
     return Number.isFinite(num) ? roundMoney(num) : NaN;
+}
+
+function extractSailRequestedAmount(body = {}) {
+    let payload = body;
+    if (typeof payload === 'string') {
+        try {
+            payload = JSON.parse(payload);
+        } catch (_) {
+            payload = {};
+        }
+    }
+    const candidateKeys = [
+        'requestedAmount', 'requested_amount', 'amount',
+        'facilityAmount', 'facility_amount', 'facilityLimit', 'facility_limit',
+        'loanAmount', 'loan_amount', 'creditAmount', 'credit_amount',
+        'principal', 'principalAmount', 'capital', 'value', 'sum'
+    ];
+    for (const key of candidateKeys) {
+        if (payload && payload[key] !== undefined && payload[key] !== null && String(payload[key]).trim() !== '') {
+            const parsed = parseSailFacilityAmount(payload[key]);
+            if (Number.isFinite(parsed) && parsed > 0) return parsed;
+        }
+    }
+    for (const [k, v] of Object.entries(payload || {})) {
+        if (/phone|mobile|nuban|pin|tenor|days|account|id|code/i.test(k)) continue;
+        const parsed = parseSailFacilityAmount(v);
+        if (Number.isFinite(parsed) && parsed >= 1000 && parsed <= 10000000) return parsed;
+    }
+    return NaN;
 }
 
 function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
@@ -3116,24 +3146,32 @@ function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
 }
 
 function findSailMerchant(req, body = {}) {
+    let payload = body;
+    if (typeof payload === 'string') {
+        try {
+            payload = JSON.parse(payload);
+        } catch (_) {
+            payload = {};
+        }
+    }
     const q = req.query || {};
     return findMerchantAccountByIdentifier({
         phone:
-            body.merchantPhone ||
-            body.phone ||
-            body.mobile_num ||
+            payload.merchantPhone ||
+            payload.phone ||
+            payload.mobile_num ||
             q.merchantPhone ||
             q.phone ||
             extractIdentifier(req),
-        email: body.email || q.email,
+        email: payload.email || q.email,
         customerIdentifier:
-            body.customerIdentifier ||
-            body.customer_identifier ||
+            payload.customerIdentifier ||
+            payload.customer_identifier ||
             q.customerIdentifier ||
             q.customer_identifier,
         virtualNuban:
-            body.virtualNuban ||
-            body.nuban ||
+            payload.virtualNuban ||
+            payload.nuban ||
             q.virtualNuban ||
             q.nuban
     });
@@ -3193,13 +3231,16 @@ function settleUpfrontFeeToCorporateWallet({
     };
 }
 
-function removeConflictingCreditApplyRoutes(expressApp, pathsToRemove = []) {
+function removeConflictingCreditRoutes(expressApp, pathsToRemove = []) {
     const stack = expressApp?._router?.stack;
     if (!Array.isArray(stack)) return;
     const targetSet = new Set(pathsToRemove);
     for (let i = stack.length - 1; i >= 0; i -= 1) {
         const layer = stack[i];
-        if (layer?.route?.methods?.post && targetSet.has(layer.route.path)) {
+        const routePath = layer?.route?.path;
+        if (!routePath) continue;
+        const routePaths = Array.isArray(routePath) ? routePath : [routePath];
+        if (routePaths.some((p) => targetSet.has(p))) {
             stack.splice(i, 1);
         }
     }
@@ -3207,27 +3248,27 @@ function removeConflictingCreditApplyRoutes(expressApp, pathsToRemove = []) {
 
 async function handleSailCreditApply(req, res) {
     try {
-        const body = req.body || {};
-        const rawRequested =
-            body.requestedAmount ??
-            body.requested_amount ??
-            body.amount ??
-            body.facilityAmount ??
-            body.facility_amount ??
-            body.loanAmount ??
-            body.loan_amount ??
-            body.principal ??
-            body.capital;
+        let body = req.body || {};
+        if (typeof body === 'string') {
+            try {
+                body = JSON.parse(body);
+            } catch (_) {
+                body = {};
+            }
+        }
 
+        const rawRequested = extractSailRequestedAmount(body);
         const terms = evaluateSailCreditTerms(
             rawRequested,
             body.tenorDays ?? body.tenor ?? 20
         );
 
         if (!terms.valid) {
+            console.warn('⚠️ SAIL Credit Apply 400 payload:', JSON.stringify(body));
             return res.status(400).json({
                 status: 'error',
-                message: stripApplicationWarningPrefix(terms.message)
+                message: stripApplicationWarningPrefix(terms.message),
+                receivedKeys: Object.keys(body || {})
             });
         }
 
@@ -3243,7 +3284,7 @@ async function handleSailCreditApply(req, res) {
         const nowIso = new Date().toISOString();
         const creditId = `SAIL-${Date.now()}`;
         const explicitApproval = Boolean(body.approve === true || body.approved === true || body.disburse === true);
-        // Only settle upfront fee when explicitly requested; standard submits stay PENDING_REVIEW
+        // Keep initial applications PENDING_REVIEW without blocking on wallet balance unless explicitly requested
         const payUpfrontFeeNow = Boolean(
             body.payUpfrontFee === true ||
             body.pay_upfront_fee === true ||
@@ -3298,6 +3339,7 @@ async function handleSailCreditApply(req, res) {
             const nextBalance = roundMoney(Number(refreshedAccount.balance || 0) + payoutAmt);
             facilityRecord.disbursedAmount = payoutAmt;
             refreshedAccount.balance = nextBalance;
+
             appendMerchantTransaction(refreshedAccount, {
                 type: 'CREDIT',
                 service: 'SAIL_WORKING_CAPITAL_DISBURSEMENT',
@@ -3367,7 +3409,7 @@ const SAIL_CREDIT_APPLY_PATHS = [
     '/api/sail/apply'
 ];
 
-removeConflictingCreditApplyRoutes(app, SAIL_CREDIT_APPLY_PATHS);
+removeConflictingCreditRoutes(app, SAIL_CREDIT_APPLY_PATHS);
 app.post(SAIL_CREDIT_APPLY_PATHS, handleSailCreditApply);
 
 app.get(['/api/v1/credit/status', '/api/v1/credit/status/:identifier', '/api/credit/status', '/api/credit/status/:identifier'], (req, res) => {
