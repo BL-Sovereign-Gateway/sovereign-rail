@@ -3063,15 +3063,28 @@ app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'
 // SAIL CREDIT FACILITY APPLICATION, CORPORATE FEE SETTLEMENT & REVIEW
 // =========================================================================
 
+function parseSailFacilityAmount(rawAmount) {
+    if (typeof rawAmount === 'number') {
+        return Number.isFinite(rawAmount) ? roundMoney(rawAmount) : NaN;
+    }
+    if (rawAmount === null || rawAmount === undefined) return NaN;
+    const cleaned = String(rawAmount)
+        .replace(/₦|NGN|naira|,|\s+/gi, '')
+        .trim();
+    if (!cleaned) return NaN;
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? roundMoney(num) : NaN;
+}
+
 function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
-    const amount = roundMoney(parseFlexibleNairaAmount(rawAmount));
+    const amount = parseSailFacilityAmount(rawAmount);
     const minLimit = 5000;
     const maxLimit = 100000;
 
     if (!Number.isFinite(amount) || amount < minLimit || amount > maxLimit) {
         return {
             valid: false,
-            message: `Application Warning: Facility amount must be between ₦${minLimit.toLocaleString()} and ₦${maxLimit.toLocaleString()}.`
+            message: `Facility amount must be between ₦${minLimit.toLocaleString()} and ₦${maxLimit.toLocaleString()}.`
         };
     }
 
@@ -3096,6 +3109,30 @@ function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
     };
 }
 
+function findSailMerchant(req, body = {}) {
+    const q = req.query || {};
+    return findMerchantAccountByIdentifier({
+        phone:
+            body.merchantPhone ||
+            body.phone ||
+            body.mobile_num ||
+            q.merchantPhone ||
+            q.phone ||
+            extractIdentifier(req),
+        email: body.email || q.email,
+        customerIdentifier:
+            body.customerIdentifier ||
+            body.customer_identifier ||
+            q.customerIdentifier ||
+            q.customer_identifier,
+        virtualNuban:
+            body.virtualNuban ||
+            body.nuban ||
+            q.virtualNuban ||
+            q.nuban
+    });
+}
+
 function settleUpfrontFeeToCorporateWallet({
     merchantKey,
     merchantAccount,
@@ -3104,9 +3141,7 @@ function settleUpfrontFeeToCorporateWallet({
     terms
 }) {
     const feeAmount = roundMoney(terms.totalUpfrontFee || 0);
-    if (feeAmount <= 0) {
-        return { ok: true, feeAmount: 0 };
-    }
+    if (feeAmount <= 0) return { ok: true, feeAmount: 0 };
 
     const currentMerchantBal = roundMoney(merchantAccount.balance || 0);
     if (currentMerchantBal < feeAmount) {
@@ -3175,12 +3210,7 @@ async function handleSailCreditApply(req, res) {
             return res.status(400).json({ status: 'error', message: terms.message });
         }
 
-        const found = findMerchantAccountByIdentifier({
-            phone: extractIdentifier(req),
-            email: body.email,
-            customerIdentifier: body.customerIdentifier,
-            virtualNuban: body.virtualNuban
-        });
+        const found = findSailMerchant(req, body);
         if (!found.account || !found.key) {
             return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
         }
@@ -3276,6 +3306,7 @@ async function handleSailCreditApply(req, res) {
 
             return res.status(201).json({
                 status: 'success',
+                ok: true,
                 message: `SAIL Credit Line (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} approved and disbursed.`,
                 requestedAmount: terms.requestedAmount,
                 upfrontSettlement,
@@ -3289,6 +3320,7 @@ async function handleSailCreditApply(req, res) {
 
         return res.status(201).json({
             status: 'success',
+            ok: true,
             message: upfrontSettlement && upfrontSettlement.ok
                 ? `SAIL Credit Line (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} logged as PENDING_REVIEW and ₦${formatMoneyNgn(terms.totalUpfrontFee)} upfront fee settled to corporate account.`
                 : `SAIL Credit Line request (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} logged as PENDING_REVIEW.`,
@@ -3304,12 +3336,7 @@ async function handleSailCreditApply(req, res) {
 }
 
 app.get(['/api/v1/credit/status', '/api/v1/credit/status/:identifier', '/api/credit/status', '/api/credit/status/:identifier'], (req, res) => {
-    const found = findMerchantAccountByIdentifier({
-        phone: extractIdentifier(req),
-        email: req.query?.email,
-        customerIdentifier: req.query?.customerIdentifier,
-        virtualNuban: req.query?.virtualNuban
-    });
+    const found = findSailMerchant(req);
     const merchantKey = found.account?.phone || found.key || normalizePhoneNumber(extractIdentifier(req)) || '';
     const facilitiesMap = loadCreditFacilities();
     const list = merchantKey && Array.isArray(facilitiesMap[merchantKey]) ? facilitiesMap[merchantKey] : [];
@@ -3324,6 +3351,7 @@ app.get(['/api/v1/credit/status', '/api/v1/credit/status/:identifier', '/api/cre
         available_limit: 100000,
         used_limit: roundMoney(activeFacility?.requestedAmount || 0),
         balance: roundMoney(found.account?.balance || 0),
+        latest: activeFacility,
         activeFacility,
         facilities: list
     });
@@ -3350,18 +3378,18 @@ app.get(['/api/v1/credit/applications', '/api/v1/credit/requests', '/api/credit/
             const items = Array.isArray(rawList) ? rawList : (rawList && typeof rawList === 'object' ? [rawList] : []);
             items.forEach((item) => {
                 if (item && typeof item === 'object') {
-                    const exactAmt = roundMoney(item.requestedAmount ?? item.facilityAmount ?? item.amount ?? 0);
+                    const exactAmt = parseSailFacilityAmount(item.requestedAmount ?? item.facilityAmount ?? item.amount ?? 0);
                     rows.push({
                         ...item,
-                        requestedAmount: exactAmt,
-                        facilityAmount: exactAmt,
+                        requestedAmount: Number.isFinite(exactAmt) ? exactAmt : 0,
+                        facilityAmount: Number.isFinite(exactAmt) ? exactAmt : 0,
                         merchantPhone: item.merchantPhone || phoneKey
                     });
                 }
             });
         });
         rows.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-        return res.status(200).json({ status: 'success', applications: rows });
+        return res.status(200).json({ status: 'success', ok: true, applications: rows });
     } catch (err) {
         console.error('❌ Credit Applications List Error:', err.message);
         return res.status(500).json({ status: 'error', message: 'Unable to load credit applications.' });
@@ -3381,12 +3409,7 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
         }
 
         const creditId = String(body.creditId || body.id || '').trim();
-        const foundMerchant = findMerchantAccountByIdentifier({
-            phone: body.merchantPhone || body.phone,
-            email: body.email,
-            customerIdentifier: body.customerIdentifier,
-            virtualNuban: body.virtualNuban
-        });
+        const foundMerchant = findSailMerchant(req, body);
         const cleanPhone = foundMerchant.key || normalizePhoneNumber(body.merchantPhone || body.phone || '');
         const facilitiesMap = loadCreditFacilities();
 
@@ -3419,9 +3442,10 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
             });
         }
 
-        const exactRequested = roundMoney(facility.requestedAmount ?? facility.facilityAmount ?? facility.amount ?? 0);
-        facility.requestedAmount = exactRequested;
-        facility.facilityAmount = exactRequested;
+        const exactRequested = parseSailFacilityAmount(facility.requestedAmount ?? facility.facilityAmount ?? facility.amount ?? 0);
+        const safeRequested = Number.isFinite(exactRequested) ? exactRequested : 0;
+        facility.requestedAmount = safeRequested;
+        facility.facilityAmount = safeRequested;
 
         const nowIso = new Date().toISOString();
         facility.status = decision;
@@ -3433,9 +3457,7 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
         const activeAccount = found.account || {};
 
         if (decision === 'APPROVED_DISBURSED' && found.account) {
-            const payoutAmt = roundMoney(
-                facility.netDisbursedToLedger ?? exactRequested
-            );
+            const payoutAmt = roundMoney(facility.netDisbursedToLedger ?? safeRequested);
             const nextBalance = roundMoney(Number(activeAccount.balance || 0) + payoutAmt);
 
             facility.disbursedAmount = payoutAmt;
@@ -3446,7 +3468,7 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
                 service: 'SAIL_WORKING_CAPITAL_DISBURSEMENT',
                 target: facility.creditId,
                 amount: payoutAmt,
-                principalAmount: exactRequested,
+                principalAmount: safeRequested,
                 gatewayCharge: roundMoney(facility.totalUpfrontFee || 0),
                 newBalance: nextBalance,
                 reference: facility.creditId,
@@ -3458,9 +3480,9 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
                 service: 'SAIL_CREDIT',
                 merchantPhone: activeAccount.phone || merchantKey,
                 creditId: facility.creditId,
-                requestedAmount: exactRequested,
+                requestedAmount: safeRequested,
                 amount: payoutAmt,
-                principalAmount: exactRequested,
+                principalAmount: safeRequested,
                 disbursedAmount: payoutAmt,
                 credited: true,
                 status: 'APPROVED_DISBURSED'
@@ -3475,8 +3497,8 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
                 service: 'SAIL_CREDIT',
                 merchantPhone: activeAccount.phone || merchantKey,
                 creditId: facility.creditId,
-                requestedAmount: exactRequested,
-                amount: exactRequested,
+                requestedAmount: safeRequested,
+                amount: safeRequested,
                 status: decision
             });
         }
@@ -3485,7 +3507,8 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
 
         return res.status(200).json({
             status: 'success',
-            message: `Credit request ${facility.creditId} for ₦${formatMoneyNgn(exactRequested)} marked as ${decision === 'APPROVED_DISBURSED' ? 'APPROVED' : 'REJECTED'}.`,
+            ok: true,
+            message: `Credit request ${facility.creditId} for ₦${formatMoneyNgn(safeRequested)} marked as ${decision === 'APPROVED_DISBURSED' ? 'APPROVED' : 'REJECTED'}.`,
             facility,
             balance: roundMoney(activeAccount.balance || 0)
         });
