@@ -910,6 +910,239 @@ async function createDynamicSquadCheckoutVA(opts = {}) {
 }
 
 // =========================================================================
+// MERCHANT AUTHENTICATION & SESSION MODULE (PRE-404 GUARD)
+// =========================================================================
+
+const crypto = typeof crypto !== 'undefined' ? crypto : require('crypto');
+
+const AUTH_SESSION_COOKIE = 'blsg_session';
+const activeSessions = new Map(); // token -> { phone, createdAt }
+
+function parseAuthCookies(req) {
+    const raw = String(req?.headers?.cookie || '');
+    const cookies = {};
+    if (!raw) return cookies;
+    raw.split(';').forEach((part) => {
+        const idx = part.indexOf('=');
+        if (idx === -1) return;
+        const k = part.slice(0, idx).trim();
+        const v = part.slice(idx + 1).trim();
+        if (k) cookies[k] = decodeURIComponent(v);
+    });
+    return cookies;
+}
+
+function hashMerchantPinOrPassword(secret) {
+    return crypto.createHash('sha256').update(String(secret || '').trim()).digest('hex');
+}
+
+function sanitizeMerchantForClient(account, fallbackPhone = '') {
+    if (!account) return null;
+    const { passwordHash, pinHash, password, pin, ...safe } = account;
+    return {
+        ...safe,
+        phone: account.phone || fallbackPhone,
+        balance: Number(account.balance || 0)
+    };
+}
+
+function issueAuthSession(res, phone) {
+    const token = crypto.randomBytes(24).toString('hex');
+    activeSessions.set(token, { phone, createdAt: Date.now() });
+    res.setHeader(
+        'Set-Cookie',
+        `${AUTH_SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 60 * 60}`
+    );
+    return token;
+}
+
+function resolveSessionMerchant(req) {
+    const cookies = parseAuthCookies(req);
+    const bearer = String(req?.headers?.authorization || '').replace(/^Bearer\s+/i, '').trim();
+    const token = cookies[AUTH_SESSION_COOKIE] || bearer;
+    const session = token ? activeSessions.get(token) : null;
+
+    const identifier =
+        session?.phone ||
+        req?.query?.phone ||
+        req?.headers?.['x-merchant-phone'] ||
+        (typeof extractIdentifier === 'function' ? extractIdentifier(req) : '');
+
+    if (!identifier) return null;
+
+    const found = typeof findMerchantAccountByIdentifier === 'function'
+        ? findMerchantAccountByIdentifier({ phone: identifier })
+        : (() => {
+            const map = typeof loadAccounts === 'function' ? loadAccounts() : {};
+            const clean = typeof normalizePhoneNumber === 'function' ? normalizePhoneNumber(identifier) : String(identifier).trim();
+            return map[clean] ? { account: map[clean], key: clean } : { account: null };
+        })();
+
+    return found?.account ? sanitizeMerchantForClient(found.account, found.key) : null;
+}
+
+// 1. POST Sign Up / Register
+app.post([
+    '/api/v1/auth/signup',
+    '/api/auth/signup',
+    '/api/v1/merchant/register',
+    '/api/merchant/register',
+    '/api/register'
+], (req, res) => {
+    try {
+        const body = req.body || {};
+        const rawPhone = String(body.phone || body.merchantPhone || body.phoneNumber || '').trim();
+        const phone = typeof normalizePhoneNumber === 'function' ? normalizePhoneNumber(rawPhone) : rawPhone;
+        const fullName = String(body.fullName || body.name || body.businessName || '').trim();
+        const email = String(body.email || '').trim().toLowerCase();
+        const rawSecret = String(body.password || body.pin || body.passcode || '').trim();
+
+        if (!phone) {
+            return res.status(400).json({ status: 'error', message: 'Phone number is required.' });
+        }
+        if (!rawSecret || rawSecret.length < 4) {
+            return res.status(400).json({ status: 'error', message: 'Password or PIN (at least 4 characters) is required.' });
+        }
+
+        const accounts = typeof loadAccounts === 'function' ? loadAccounts() : {};
+        if (accounts[phone]) {
+            return res.status(409).json({ status: 'error', message: 'An account with this phone number already exists.' });
+        }
+
+        const newMerchant = {
+            phone,
+            fullName: fullName || `Merchant ${phone}`,
+            businessName: String(body.businessName || fullName || '').trim(),
+            email,
+            bankName: String(body.bankName || '').trim(),
+            accountNumber: String(body.accountNumber || '').trim(),
+            passwordHash: hashMerchantPinOrPassword(rawSecret),
+            balance: 0,
+            transactions: [],
+            createdAt: new Date().toISOString()
+        };
+
+        accounts[phone] = newMerchant;
+        if (typeof saveAccounts === 'function') {
+            saveAccounts(accounts);
+        }
+
+        const token = issueAuthSession(res, phone);
+        const safeMerchant = sanitizeMerchantForClient(newMerchant, phone);
+
+        return res.status(201).json({
+            status: 'success',
+            ok: true,
+            token,
+            merchant: safeMerchant,
+            user: safeMerchant,
+            message: 'Merchant account created successfully.'
+        });
+    } catch (err) {
+        console.error('❌ Auth Signup Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to create account right now.' });
+    }
+});
+
+// 2. POST Sign In / Login
+app.post([
+    '/api/v1/auth/signin',
+    '/api/v1/auth/login',
+    '/api/auth/signin',
+    '/api/auth/login',
+    '/api/v1/merchant/login',
+    '/api/login'
+], (req, res) => {
+    try {
+        const body = req.body || {};
+        const identifier = String(body.phone || body.merchantPhone || body.email || body.identifier || body.username || '').trim();
+        const rawSecret = String(body.password || body.pin || body.passcode || '').trim();
+
+        if (!identifier || !rawSecret) {
+            return res.status(400).json({ status: 'error', message: 'Phone/email and password or PIN are required.' });
+        }
+
+        const found = typeof findMerchantAccountByIdentifier === 'function'
+            ? findMerchantAccountByIdentifier({ phone: identifier, email: identifier })
+            : (() => {
+                const map = typeof loadAccounts === 'function' ? loadAccounts() : {};
+                const clean = typeof normalizePhoneNumber === 'function' ? normalizePhoneNumber(identifier) : identifier;
+                if (map[clean]) return { account: map[clean], key: clean };
+                const byEmailKey = Object.keys(map).find((k) => String(map[k]?.email || '').toLowerCase() === identifier.toLowerCase());
+                return byEmailKey ? { account: map[byEmailKey], key: byEmailKey } : { account: null };
+            })();
+
+        if (!found?.account) {
+            return res.status(401).json({ status: 'error', message: 'Invalid login credentials.' });
+        }
+
+        const account = found.account;
+        const merchantPhone = account.phone || found.key;
+        const incomingHash = hashMerchantPinOrPassword(rawSecret);
+
+        const matchesHash = account.passwordHash && account.passwordHash === incomingHash;
+        const matchesPlain =
+            (account.password && String(account.password) === rawSecret) ||
+            (account.pin && String(account.pin) === rawSecret);
+
+        if (!matchesHash && !matchesPlain) {
+            return res.status(401).json({ status: 'error', message: 'Incorrect password or PIN.' });
+        }
+
+        const token = issueAuthSession(res, merchantPhone);
+        const safeMerchant = sanitizeMerchantForClient(account, merchantPhone);
+
+        return res.status(200).json({
+            status: 'success',
+            ok: true,
+            token,
+            merchant: safeMerchant,
+            user: safeMerchant,
+            message: 'Signed in successfully.'
+        });
+    } catch (err) {
+        console.error('❌ Auth Signin Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to sign in right now.' });
+    }
+});
+
+// 3. GET Active Session
+app.get(['/api/v1/auth/session', '/api/auth/session'], (req, res) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    const merchant = resolveSessionMerchant(req);
+    if (!merchant) {
+        return res.status(200).json({
+            status: 'unauthenticated',
+            ok: false,
+            authenticated: false,
+            merchant: null,
+            user: null
+        });
+    }
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        authenticated: true,
+        merchant,
+        user: merchant
+    });
+});
+
+// 4. POST Logout
+app.post(['/api/v1/auth/logout', '/api/auth/logout'], (req, res) => {
+    const cookies = parseAuthCookies(req);
+    const token = cookies[AUTH_SESSION_COOKIE];
+    if (token) activeSessions.delete(token);
+    res.setHeader('Set-Cookie', `${AUTH_SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        authenticated: false,
+        message: 'Logged out successfully.'
+    });
+});
+
+// =========================================================================
 // WALLET FUNDING & HARDENED WEBHOOK RECONCILIATION (DIRECT CORPORATE VA)
 // =========================================================================
 
