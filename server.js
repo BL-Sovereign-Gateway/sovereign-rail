@@ -3955,6 +3955,256 @@ app.get(['/api/v1/merchant/statement.pdf', '/api/merchant/statement.pdf'], (req,
 });
 
 // =========================================================================
+// CLUBKONNECT / NELLOBYTE UNIFIED VTU, BILLS, E-PINS & BETTING ADAPTER
+// (ONE-FIT-FOR-ALL — SAFE PENDING LIVE CREDENTIALS)
+// =========================================================================
+
+const CK_CONFIG = {
+    enabled: String(process.env.CLUBKONNECT_ENABLED || 'false').toLowerCase() === 'true',
+    userId: String(process.env.CLUBKONNECT_USER_ID || '').trim(),
+    apiKey: String(process.env.CLUBKONNECT_API_KEY || '').trim(),
+    callbackUrl: String(process.env.CLUBKONNECT_CALLBACK_URL || '').trim(),
+    legacyBase: 'https://www.nellobytesystems.com',
+    restBase: 'https://api.nellobytesystems.com/v1'
+};
+
+function ckBuildUrl(path, params = {}) {
+    const url = new URL(`${CK_CONFIG.legacyBase}/${String(path || '').replace(/^\/+/, '')}`);
+    url.searchParams.set('UserID', CK_CONFIG.userId);
+    url.searchParams.set('APIKey', CK_CONFIG.apiKey);
+    if (CK_CONFIG.callbackUrl) {
+        url.searchParams.set('CallBackURL', CK_CONFIG.callbackUrl);
+    }
+    Object.entries(params || {}).forEach(([k, v]) => {
+        if (v !== undefined && v !== null && String(v).trim() !== '') {
+            url.searchParams.set(k, String(v).trim());
+        }
+    });
+    return url.toString();
+}
+
+function ckNormalizeStatus(rawData = {}) {
+    const code = String(
+        rawData.statuscode ||
+        rawData.status_code ||
+        rawData.status ||
+        rawData.orderstatus ||
+        ''
+    ).toUpperCase();
+
+    if (code === '200' || code.includes('ORDER_COMPLETED') || code === 'SUCCESS') {
+        return 'COMPLETED';
+    }
+    if (code === '100' || code.includes('ORDER_RECEIVED') || code.includes('ORDER_ONHOLD') || code.includes('PENDING')) {
+        return 'PENDING';
+    }
+    if (code) {
+        return 'FAILED';
+    }
+    return 'PENDING';
+}
+
+async function clubkonnectDispatch({ service, requestId, payload = {} }) {
+    const op = String(service || '').trim().toUpperCase();
+    const reqId = String(requestId || `CK-${Date.now()}`).trim();
+
+    if (!CK_CONFIG.enabled || !CK_CONFIG.userId || !CK_CONFIG.apiKey) {
+        return {
+            ok: true,
+            queued: true,
+            normalizedStatus: 'QUEUED_AWAITING_KEYS',
+            provider: 'CLUBKONNECT_PENDING_CREDENTIALS',
+            service: op,
+            requestId: reqId,
+            message: 'ClubKonnect API keys not yet active; order logged with idempotent RequestID.'
+        };
+    }
+
+    let endpoint = '';
+
+    // 1. AIRTIME & DATA VTU
+    if (op === 'AIRTIME' || op === 'VTU_AIRTIME') {
+        endpoint = ckBuildUrl('APIAirtimeV1.asp', {
+            MobileNetwork: payload.networkCode || payload.network || '01',
+            Amount: payload.amount,
+            MobileNumber: payload.phone || payload.mobileNumber,
+            BonusType: payload.bonusType || '',
+            RequestID: reqId
+        });
+    } else if (op === 'DATA' || op === 'VTU_DATA') {
+        endpoint = ckBuildUrl('APIDatabundleV1.asp', {
+            MobileNetwork: payload.networkCode || payload.network || '01',
+            DataPlan: payload.planCode || payload.dataPlan,
+            MobileNumber: payload.phone || payload.mobileNumber,
+            RequestID: reqId
+        });
+
+    // 2. RECHARGE & EXAM E-PINS (WAEC / JAMB / NECO)
+    } else if (op === 'EPIN_BUY' || op === 'RECHARGE_EPIN') {
+        endpoint = ckBuildUrl('APIEPINV1.asp', {
+            MobileNetwork: payload.networkCode || payload.network || '01',
+            Value: payload.value || payload.amount,
+            Quantity: payload.quantity || 1,
+            RequestID: reqId
+        });
+    } else if (op === 'EXAM_EPIN' || op === 'WAEC_PIN') {
+        endpoint = ckBuildUrl('APIWAECV1.asp', {
+            ExamType: payload.examType || 'waecdirect',
+            PhoneNo: payload.phone || payload.mobileNumber,
+            RequestID: reqId
+        });
+    } else if (op === 'JAMB_VERIFY') {
+        endpoint = ckBuildUrl('APIVerifyJAMBV1.asp', {
+            ExamType: payload.examType || 'utme',
+            ProfileID: payload.profileId
+        });
+    } else if (op === 'JAMB_EPIN') {
+        endpoint = ckBuildUrl('APIJAMBV1.asp', {
+            ExamType: payload.examType || 'utme',
+            ProfileID: payload.profileId,
+            PhoneNo: payload.phone || payload.mobileNumber,
+            RequestID: reqId
+        });
+
+    // 3. ELECTRICITY BILLS (VERIFY METER & VEND TOKEN)
+    } else if (op === 'ELECTRICITY_VERIFY') {
+        endpoint = ckBuildUrl('APIVerifyElectricityV1.asp', {
+            ElectricCompany: payload.discoCode || payload.electricCompany,
+            MeterType: payload.meterType || '01',
+            MeterNo: payload.meterNo
+        });
+    } else if (op === 'ELECTRICITY_PAY') {
+        endpoint = ckBuildUrl('APIElectricityV1.asp', {
+            ElectricCompany: payload.discoCode || payload.electricCompany,
+            MeterType: payload.meterType || '01',
+            MeterNo: payload.meterNo,
+            Amount: payload.amount,
+            PhoneNo: payload.phone || payload.mobileNumber,
+            RequestID: reqId
+        });
+
+    // 4. CABLE TV (VERIFY IUC/SMARTCARD & SUBSCRIBE)
+    } else if (op === 'CABLE_VERIFY') {
+        endpoint = ckBuildUrl('APIVerifyCableTVV1.0.asp', {
+            CableTV: payload.cableTv,
+            SmartCardNo: payload.smartCardNo
+        });
+    } else if (op === 'CABLE_PAY') {
+        endpoint = ckBuildUrl('APICableTVV1.asp', {
+            CableTV: payload.cableTv,
+            Package: payload.packageCode || payload.package,
+            SmartCardNo: payload.smartCardNo,
+            PhoneNo: payload.phone || payload.mobileNumber,
+            RequestID: reqId
+        });
+
+    // 5. BETTING TOP-UP (VERIFY CUSTOMER ID & FUND WALLET)
+    } else if (op === 'BETTING_VERIFY') {
+        endpoint = ckBuildUrl('APIVerifyBettingV1.asp', {
+            BettingCompany: payload.bettingCompany,
+            CustomerID: payload.customerId
+        });
+    } else if (op === 'BETTING_TOPUP') {
+        endpoint = ckBuildUrl('APIBettingV1.asp', {
+            BettingCompany: payload.bettingCompany,
+            CustomerID: payload.customerId,
+            Amount: payload.amount,
+            RequestID: reqId
+        });
+
+    // 6. ORDER STATUS QUERY / RECONCILIATION
+    } else if (op === 'QUERY_ORDER') {
+        endpoint = ckBuildUrl('APIQueryV1.asp', {
+            RequestID: reqId,
+            OrderID: payload.orderId || ''
+        });
+    } else {
+        return {
+            ok: false,
+            queued: false,
+            normalizedStatus: 'FAILED',
+            service: op,
+            requestId: reqId,
+            message: `Unsupported ClubKonnect service operation: ${op}`
+        };
+    }
+
+    try {
+        const res = await fetch(endpoint, { method: 'GET' });
+        const data = await res.json().catch(() => ({}));
+        const normalizedStatus = ckNormalizeStatus(data);
+
+        return {
+            ok: res.ok && normalizedStatus !== 'FAILED',
+            queued: false,
+            normalizedStatus,
+            provider: 'CLUBKONNECT',
+            service: op,
+            requestId: reqId,
+            httpStatus: res.status,
+            orderId: data.orderid || data.OrderID || null,
+            customerName: data.customer_name || data.CustomerName || null,
+            token: data.metertoken || data.pin || data.carddetails || null,
+            data
+        };
+    } catch (err) {
+        return {
+            ok: false,
+            queued: false,
+            normalizedStatus: 'PENDING',
+            provider: 'CLUBKONNECT',
+            service: op,
+            requestId: reqId,
+            message: `Network timeout calling ClubKonnect (${err.message}); reconcile with QUERY_ORDER before refunding.`
+        };
+    }
+}
+
+// Unified Webhook & Status Endpoints for ClubKonnect Callbacks
+app.all(['/api/v1/webhooks/clubkonnect', '/api/webhooks/clubkonnect'], (req, res) => {
+    const payload = { ...(req.query || {}), ...(req.body || {}) };
+    const requestId = String(payload.requestid || payload.RequestID || '').trim();
+    const orderId = String(payload.orderid || payload.OrderID || '').trim();
+    const normalizedStatus = ckNormalizeStatus(payload);
+
+    if (requestId || orderId) {
+        recordAuditTransaction(requestId || orderId, {
+            type: 'CLUBKONNECT_CALLBACK',
+            service: 'CLUBKONNECT_WEBHOOK',
+            requestId,
+            orderId,
+            status: normalizedStatus,
+            rawPayload: payload
+        });
+    }
+
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        requestId,
+        orderId,
+        normalizedStatus
+    });
+});
+
+app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) => {
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        enabled: CK_CONFIG.enabled,
+        configured: Boolean(CK_CONFIG.userId && CK_CONFIG.apiKey),
+        supportedServices: [
+            'AIRTIME', 'DATA',
+            'EPIN_BUY', 'EXAM_EPIN', 'JAMB_VERIFY', 'JAMB_EPIN',
+            'ELECTRICITY_VERIFY', 'ELECTRICITY_PAY',
+            'CABLE_VERIFY', 'CABLE_PAY',
+            'BETTING_VERIFY', 'BETTING_TOPUP',
+            'QUERY_ORDER'
+        ]
+    });
+});
+
+// =========================================================================
 // PAIRGATE RAIL INTEGRATION
 // =========================================================================
 
