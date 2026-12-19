@@ -2430,6 +2430,235 @@ function resolveBettingTemplatePath() {
     return candidates.find((p) => fsMod.existsSync(p)) || null;
 }
 
+const STANDALONE_BETTING_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Betting Wallet Top-Up | @BL SOVEREIGN GATEWAY</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
+        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 30px; width: 100%; max-width: 480px; box-shadow: 0 20px 25px rgba(0,0,0,0.5); }
+        .brand-header { text-align: center; margin-bottom: 20px; }
+        .brand-header h2 { font-size: 1.3rem; font-weight: 800; color: #38bdf8; margin: 0; }
+        .brand-header p { font-size: 0.75rem; color: #94a3b8; letter-spacing: 1px; margin-top: 2px; text-transform: uppercase; }
+        .wallet-badge { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 8px 12px; font-size: 0.8rem; color: #cbd5e1; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; }
+        .form-group { margin-bottom: 14px; }
+        label { display: block; font-size: 0.85rem; color: #cbd5e1; margin-bottom: 6px; }
+        .input-row { display: flex; gap: 8px; }
+        input, select { width: 100%; padding: 12px; border-radius: 8px; background: #0f172a; border: 1px solid #334155; color: #fff; font-size: 0.9rem; outline: none; }
+        input:focus, select:focus { border-color: #38bdf8; }
+        .btn-verify { padding: 0 14px; border-radius: 8px; border: 1px solid #38bdf8; background: rgba(56, 189, 248, 0.12); color: #38bdf8; font-weight: 700; font-size: 0.82rem; cursor: pointer; white-space: nowrap; }
+        .btn-verify:hover { background: rgba(56, 189, 248, 0.22); }
+        .verify-status { font-size: 0.76rem; color: #94a3b8; margin-top: 6px; min-height: 16px; }
+        .payment-options { display: flex; gap: 10px; margin: 15px 0; }
+        .pay-option { flex: 1; padding: 10px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; text-align: center; cursor: pointer; font-size: 0.8rem; font-weight: 600; color: #cbd5e1; }
+        .pay-option.active { border-color: #38bdf8; color: #38bdf8; background: rgba(56, 189, 248, 0.1); }
+        .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; margin-top: 10px; }
+        .btn-submit:hover { background: #059669; }
+        .back-link { display: block; text-align: center; margin-top: 14px; font-size: 0.82rem; color: #38bdf8; text-decoration: none; font-weight: 600; }
+        .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); align-items: center; justify-content: center; z-index: 1000; }
+        .modal-box { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 24px; width: 90%; max-width: 420px; text-align: center; }
+        .modal-btn { background: #0ea5e9; color: #fff; border: none; padding: 10px 24px; border-radius: 8px; font-weight: 700; cursor: pointer; margin-top: 10px; }
+    </style>
+</head>
+<body>
+<div class="card">
+    <div class="brand-header">
+        <h2>🎰 INSTANT BETTING TOP-UP</h2>
+        <p>ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY</p>
+    </div>
+    <div class="wallet-badge">
+        <span>💼 Gateway Wallet:</span>
+        <strong id="walletBalanceDisplay" style="color:#10b981;">₦0.00</strong>
+    </div>
+    <form id="bettingForm">
+        <div class="form-group">
+            <label>Select Bookmaker / Platform *</label>
+            <select id="bookmakerSelect" required>
+                <option value="sportybet" selected>SportyBet</option>
+                <option value="1xbet">1xBet</option>
+                <option value="livescorebet">LiveScoreBet</option>
+                <option value="betland">BetLand</option>
+                <option value="naijabet">NaijaBet</option>
+                <option value="bet9ja">Bet9ja</option>
+                <option value="nairabet">Nairabet</option>
+                <option value="bangbet">BangBet</option>
+                <option value="betway">Betway</option>
+                <option value="betking">BetKing</option>
+                <option value="msport">MSport</option>
+                <option value="ilotbet">iLOTBET</option>
+                <option value="betpawa">betPawa</option>
+                <option value="betano">Betano</option>
+                <option value="betwinner">BetWinner</option>
+                <option value="melbet">Melbet</option>
+                <option value="22bet">22Bet</option>
+                <option value="mozzartbet">MozzartBet</option>
+                <option value="paripesa">PariPesa</option>
+                <option value="surebet247">Surebet247</option>
+                <option value="betjara">BetJara</option>
+                <option value="ginjabet">GinjaBet</option>
+                <option value="fortebet">Fortebet</option>
+                <option value="accessbet">AccessBET</option>
+                <option value="stake">Stake</option>
+                <option value="bcgame">BC.Game</option>
+            </select>
+        </div>
+        <div class="form-group">
+            <label>Betting User ID / Account ID *</label>
+            <div class="input-row">
+                <input type="text" id="userId" placeholder="e.g. 08012345678 or 123456" required>
+                <button type="button" class="btn-verify" id="btnVerify" onclick="verifyBettingId()">Verify ID</button>
+            </div>
+            <div class="verify-status" id="verifyStatus"></div>
+        </div>
+        <div class="form-group">
+            <label>Funding Amount (₦) *</label>
+            <input type="number" id="amount" placeholder="1000" min="100" required>
+        </div>
+        <label>Payment Method</label>
+        <div class="payment-options">
+            <div class="pay-option active" onclick="setPayMethod('WALLET', this)">💼 Gateway Wallet</div>
+            <div class="pay-option" onclick="setPayMethod('TRANSFER', this)">🏦 Dynamic 15-Min NUBAN</div>
+        </div>
+        <button type="submit" class="btn-submit" id="btnSubmit">Proceed to Fund Wallet</button>
+        <a href="/dashboard" class="back-link">← Back to Dashboard Desk</a>
+    </form>
+</div>
+<div class="modal-overlay" id="customModal">
+    <div class="modal-box">
+        <h3 style="color:#38bdf8; margin-bottom:12px;">@BL SOVEREIGN GATEWAY</h3>
+        <div id="modalBody" style="font-size:0.9rem; color:#cbd5e1; line-height:1.5; margin-bottom:15px; text-align:left;"></div>
+        <button class="modal-btn" onclick="document.getElementById('customModal').style.display='none'">Close</button>
+    </div>
+</div>
+<script>
+let selectedPayMethod = 'WALLET';
+function getMerchant() {
+    try { return JSON.parse(localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession') || '{}'); }
+    catch (_) { return {}; }
+}
+function saveMerchant(m) {
+    localStorage.setItem('activeMerchant', JSON.stringify(m));
+    localStorage.setItem('merchantSession', JSON.stringify(m));
+}
+async function syncSessionPhone() {
+    const m = getMerchant();
+    if (m.phone) return m;
+    try {
+        const r = await fetch('/api/v1/auth/session', { cache: 'no-store', credentials: 'include' });
+        const d = await r.json().catch(() => null);
+        const srv = d?.merchant || d?.user || null;
+        if (d?.status === 'success' && srv?.phone) {
+            const merged = { ...m, ...srv };
+            saveMerchant(merged);
+            return merged;
+        }
+    } catch (_) {}
+    return m;
+}
+async function loadProviders() {
+    try {
+        const r = await fetch('/api/v1/betting/providers', { cache: 'no-store' });
+        const d = await r.json().catch(() => null);
+        if (!r.ok || d?.status !== 'success' || !Array.isArray(d.bookmakers) || !d.bookmakers.length) return;
+        const sel = document.getElementById('bookmakerSelect');
+        const current = sel.value || 'sportybet';
+        sel.innerHTML = d.bookmakers.map((b) =>
+            '<option value="' + String(b.id) + '"' + (String(b.id) === current ? ' selected' : '') + '>' + String(b.name) + '</option>'
+        ).join('');
+    } catch (_) {}
+}
+async function refreshWallet() {
+    const m = await syncSessionPhone();
+    const el = document.getElementById('walletBalanceDisplay');
+    if (!m.phone) { el.textContent = 'Not Signed In'; el.style.color = '#f59e0b'; return; }
+    try {
+        const r = await fetch('/api/v1/merchant/balance/' + encodeURIComponent(m.phone), { cache: 'no-store', credentials: 'include' });
+        if (r.ok) {
+            const d = await r.json();
+            if (d.status === 'success') { m.balance = Number(d.balance || 0); saveMerchant(m); }
+        }
+    } catch (_) {}
+    const bal = parseFloat(m.balance || 0);
+    el.textContent = bal <= 0 ? '₦0.00 (Empty)' : '₦' + bal.toLocaleString('en-NG', { minimumFractionDigits: 2 });
+    el.style.color = bal <= 0 ? '#ef4444' : '#10b981';
+}
+async function verifyBettingId() {
+    const statusEl = document.getElementById('verifyStatus');
+    const btn = document.getElementById('btnVerify');
+    const bookmaker = document.getElementById('bookmakerSelect').value;
+    const customerId = document.getElementById('userId').value.trim();
+    if (!customerId) { statusEl.textContent = 'Enter a Betting User ID first.'; statusEl.style.color = '#f59e0b'; return; }
+    btn.disabled = true; statusEl.textContent = 'Verifying account...'; statusEl.style.color = '#38bdf8';
+    try {
+        const r = await fetch('/api/v1/betting/verify', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
+            body: JSON.stringify({ bookmaker, customerId })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (r.ok && d.status === 'success') { statusEl.textContent = 'Verified: ' + (d.customerName || customerId); statusEl.style.color = '#10b981'; }
+        else { statusEl.textContent = d.message || 'Verification unavailable.'; statusEl.style.color = '#ef4444'; }
+    } catch (_) { statusEl.textContent = 'Could not verify account right now.'; statusEl.style.color = '#f59e0b'; }
+    finally { btn.disabled = false; }
+}
+function setPayMethod(method, el) {
+    selectedPayMethod = method;
+    document.querySelectorAll('.pay-option').forEach(o => o.classList.remove('active'));
+    el.classList.add('active');
+}
+function showModal(html) {
+    document.getElementById('modalBody').innerHTML = html;
+    document.getElementById('customModal').style.display = 'flex';
+}
+document.getElementById('bettingForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('btnSubmit');
+    btn.disabled = true; btn.textContent = 'Processing...';
+    try {
+        const sel = document.getElementById('bookmakerSelect');
+        const providerId = sel.value;
+        const providerName = sel.options[sel.selectedIndex]?.textContent || providerId;
+        const userId = document.getElementById('userId').value.trim();
+        const amount = parseFloat(document.getElementById('amount').value);
+        const txRef = 'BLSG-BET-' + Date.now();
+        const m = await syncSessionPhone();
+        if (selectedPayMethod === 'WALLET') {
+            if (!m.phone) { showModal('<div style="text-align:center;color:#ef4444;font-weight:700;">Please sign in first or select Dynamic 15-Min NUBAN.</div>'); return; }
+            const r = await fetch('/api/v1/betting/topup', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
+                body: JSON.stringify({ paymentMethod: 'gateway_wallet', merchantPhone: m.phone, bookmaker: providerId, bettingCompany: providerId, providerCode: providerId, customerId: userId, bettingId: userId, amount, reference: txRef })
+            });
+            const d = await r.json().catch(() => ({}));
+            if (r.ok && d.status === 'success') {
+                if (typeof d.newBalance !== 'undefined') { m.balance = d.newBalance; saveMerchant(m); }
+                await refreshWallet();
+                showModal('<p style="color:#10b981;font-weight:800;">✅ BETTING TOP-UP LOGGED</p><p>Ref: <b>' + (d.orderRef || txRef) + '</b></p><p>Status: ' + (d.providerStatus || 'QUEUED') + '</p><p>Platform: ' + providerName + '</p><p>Account ID: ' + userId + '</p><p>Amount: ₦' + amount.toLocaleString('en-NG', { minimumFractionDigits: 2 }) + '</p>');
+            } else {
+                await refreshWallet();
+                showModal('<p style="color:#ef4444;font-weight:800;">❌ TRANSACTION DECLINED</p><p>' + (d.message || 'Insufficient wallet balance.') + '</p>');
+            }
+        } else {
+            const r = await fetch('/api/v1/betting/topup', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
+                body: JSON.stringify({ paymentMethod: 'dynamic_nuban', merchantPhone: m.phone || '', email: m.email || 'checkout@alltimebusiness.com.ng', bookmaker: providerId, bettingCompany: providerId, customerId: userId, amount, reference: txRef })
+            });
+            const d = await r.json().catch(() => ({}));
+            if (r.ok && d.status === 'success' && d.nuban) {
+                showModal('<div style="text-align:center;"><h3 style="color:#38bdf8;">⏱️ 15-Min Dynamic Checkout NUBAN</h3><p style="font-size:1.3rem;font-weight:800;color:#f59e0b;margin:8px 0;">' + d.nuban + '</p><p style="font-size:0.8rem;color:#94a3b8;">' + (d.bank || '') + ' (' + (d.accountName || '') + ')</p><p style="color:#10b981;font-weight:700;margin-top:6px;">₦' + Number(d.totalPayable || amount).toLocaleString('en-NG') + '</p><p style="font-size:0.75rem;color:#38bdf8;margin-top:6px;">Ref: ' + d.orderRef + '</p></div>');
+            } else {
+                showModal('<p style="color:#ef4444;font-weight:800;">❌ UNABLE TO GENERATE NUBAN</p><p>' + (d.message || 'Dynamic account service unavailable.') + '</p>');
+            }
+        }
+    } catch (err) { showModal('<p style="color:#ef4444;font-weight:800;">❌ NETWORK ERROR</p><p>' + (err.message || 'Unable to reach gateway.') + '</p>'); }
+    finally { btn.disabled = false; btn.textContent = 'Proceed to Fund Wallet'; }
+});
+window.onload = async () => { await loadProviders(); await refreshWallet(); };
+</script>
+</body>
+</html>`;
+
 function removeConflictingBettingPageRoutes(expressApp, pathsToRemove = ['/betting-topup', '/betting']) {
     const stack = expressApp?._router?.stack;
     if (!Array.isArray(stack)) return;
@@ -2445,309 +2674,17 @@ function removeConflictingBettingPageRoutes(expressApp, pathsToRemove = ['/betti
     }
 }
 
-removeConflictingBettingPageRoutes(app, ['/betting-topup', '/betting']);
-app.get(['/betting-topup', '/betting'], (req, res) => {
-    const templatePath = resolveBettingTemplatePath();
+function serveBettingTopupPage(req, res) {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    if (!templatePath) {
-        return res.status(404).send('betting.html not found on server.');
+    const templatePath = resolveBettingTemplatePath();
+    if (templatePath) {
+        return res.sendFile(templatePath);
     }
-    return res.sendFile(templatePath);
-});
-
-// =========================================================================
-// BANKS, SESSION, BALANCE, SIGNIN/LOGIN & MERCHANT SIGNUP / PROFILE LOOKUP
-// =========================================================================
-
-app.get(['/api/v1/banks', '/api/banks'], (req, res) => {
-    return res.status(200).json({
-        status: 'success',
-        banks: NIGERIAN_BANKS
-    });
-});
-
-app.get(['/api/v1/auth/session', '/api/auth/session'], (req, res) => {
-    const rawId = req.query.identifier || req.query.phone || req.query.email || req.query.virtualNuban || '';
-    const found = findMerchantAccountByIdentifier({
-        phone: rawId,
-        email: req.query.email,
-        customerIdentifier: req.query.customerIdentifier,
-        virtualNuban: req.query.virtualNuban
-    });
-    const acc = found.account || null;
-    const bal = acc ? roundMoney(acc.balance || 0) : 0;
-
-    return res.status(200).json({
-        status: 'success',
-        ok: true,
-        authenticated: Boolean(acc),
-        identifier: acc?.phone || rawId || '',
-        virtual_account_number: acc?.virtualNuban || '',
-        bank_name: acc?.virtualBank || MASTER_SQUAD_BANK,
-        balance: bal,
-        merchant: acc
-    });
-});
-
-app.get(['/api/v1/merchant/balance', '/api/v1/merchant/balance/:identifier', '/api/merchant/balance', '/api/merchant/balance/:identifier'], (req, res) => {
-    const found = findMerchantAccountByIdentifier({
-        phone: extractIdentifier(req),
-        email: req.query?.email,
-        customerIdentifier: req.query?.customerIdentifier,
-        virtualNuban: req.query?.virtualNuban
-    });
-
-    if (!found.account) {
-        return res.status(404).json({
-            status: 'error',
-            ok: false,
-            message: 'Merchant account not found.'
-        });
-    }
-
-    const bal = roundMoney(found.account.balance || 0);
-    return res.status(200).json({
-        status: 'success',
-        ok: true,
-        identifier: found.account.phone || found.key,
-        merchantPhone: found.account.phone || found.key,
-        merchantName: found.account.merchantName || '',
-        virtualNuban: found.account.virtualNuban || '',
-        virtual_account_number: found.account.virtualNuban || '',
-        nuban: found.account.virtualNuban || '',
-        bank_name: found.account.virtualBank || MASTER_SQUAD_BANK,
-        corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
-        balance: bal,
-        ledgerBalance: bal,
-        ledger_balance: bal,
-        currency: 'NGN',
-        transactions: Array.isArray(found.account.transactions) ? found.account.transactions : []
-    });
-});
-
-app.get(['/api/v1/merchant/profile', '/api/merchant/profile'], (req, res) => {
-    const found = findMerchantAccountByIdentifier({
-        phone: extractIdentifier(req),
-        email: req.query?.email,
-        customerIdentifier: req.query?.customerIdentifier,
-        virtualNuban: req.query?.virtualNuban
-    });
-    if (!found.account) {
-        return res.status(404).json({
-            status: 'error',
-            message: 'Merchant account not found.'
-        });
-    }
-    return res.status(200).json({
-        status: 'success',
-        merchant: found.account
-    });
-});
-
-app.post(
-    [
-        '/api/v1/auth/signin',
-        '/api/v1/auth/login',
-        '/api/auth/signin',
-        '/api/auth/login'
-    ],
-    (req, res) => {
-        try {
-            const body = req.body || {};
-            const found = findMerchantAccountByIdentifier({
-                phone: body.phone || body.mobile_num || body.identifier || extractIdentifier(req) || '',
-                email: body.email || '',
-                customerIdentifier: body.customerIdentifier || body.customer_identifier || '',
-                virtualNuban: body.virtualNuban || body.nuban || ''
-            });
-
-            if (!found.account) {
-                return res.status(404).json({
-                    status: 'error',
-                    message: 'Merchant account not found. Please register first.'
-                });
-            }
-
-            const rawPassword = String(body.password || body.pin || '').trim();
-            if (rawPassword && found.account.passwordHash) {
-                const validPass = bcrypt.compareSync(rawPassword, found.account.passwordHash);
-                if (!validPass) {
-                    return res.status(401).json({
-                        status: 'error',
-                        message: 'Invalid credentials.'
-                    });
-                }
-            }
-
-            return res.status(200).json({
-                status: 'success',
-                ok: true,
-                message: 'Signed in successfully.',
-                merchant: found.account,
-                account: found.account,
-                balance: roundMoney(found.account.balance || 0),
-                virtualNuban: found.account.virtualNuban || found.account.nuban || ''
-            });
-        } catch (err) {
-            console.error('❌ Auth Signin Error:', err.message);
-            return res.status(500).json({ status: 'error', message: 'Unable to sign in.' });
-        }
-    }
-);
-
-async function handleMerchantSignup(req, res) {
-    try {
-        const body = req.body || {};
-        const cleanPhone = normalizePhoneNumber(
-            body.phone || body.mobile_num || body.mobileNum || body.customerIdentifier || ''
-        );
-        const merchantName = String(
-            body.merchantName || body.merchant_name || body.businessName || body.name || ''
-        ).trim();
-        const email = String(body.email || '').trim();
-        const rawPassword = String(body.password || body.pin || '').trim();
-        const forceZeroBalance = Boolean(body.resetZeroBalance || body.zeroBalance);
-
-        if (!merchantName || cleanPhone.length < 10) {
-            return res.status(400).json({
-                status: 'error',
-                message: 'Business/Merchant name and a valid phone number are required.'
-            });
-        }
-
-        const accountsMap = loadAccounts();
-        const existingMatch = findMerchantAccountByIdentifier({
-            phone: cleanPhone,
-            email,
-            customerIdentifier: body.customerIdentifier || body.customer_identifier,
-            virtualNuban: body.virtualNuban || body.nuban
-        });
-        const recordKey = existingMatch.key || cleanPhone;
-        const isExistingMerchant = Boolean(existingMatch.account);
-        const existing = isExistingMerchant ? existingMatch.account : {};
-        const customerIdentifier = existing.customerIdentifier || normalizeSquadCustomerIdentifier(
-            body.customerIdentifier || body.customer_identifier || cleanPhone,
-            cleanPhone
-        );
-        const explicitVirtualNuban = String(body.virtualNuban || body.nuban || body.accountNumber || '').trim();
-
-        let vaInfo = {
-            nuban: explicitVirtualNuban || existing.virtualNuban || buildDedicatedFallbackNuban(cleanPhone, customerIdentifier),
-            bank: String(body.virtualBank || existing.virtualBank || MASTER_SQUAD_BANK).trim(),
-            accountName: existing.virtualAccountName || `${merchantName} (${customerIdentifier})`,
-            customerIdentifier,
-            vaStatus: existing.vaStatus || 'PROVISIONED_LOCAL'
-        };
-
-        if (!explicitVirtualNuban && !existing.virtualNuban) {
-            const generated = await generateMerchantVirtualAccount({
-                merchantName,
-                phone: cleanPhone,
-                email: email || existing.email || 'merchant@alltimebusiness.com.ng',
-                bvn: body.bvn,
-                dob: body.dob,
-                gender: body.gender,
-                address: body.address,
-                customerIdentifier
-            });
-            if (generated && generated.success) {
-                vaInfo = { ...vaInfo, ...generated };
-            }
-        }
-
-        const passwordHash = rawPassword
-            ? bcrypt.hashSync(rawPassword, 8)
-            : (existing.passwordHash || null);
-
-        const initialBalance = (!isExistingMerchant || forceZeroBalance)
-            ? 0
-            : roundMoney(existing.balance ?? 0);
-
-        const merchantRecord = {
-            id: existing.id || `MCH-${Date.now()}`,
-            merchantName,
-            customerIdentifier,
-            email: email || existing.email || '',
-            phone: existing.phone || cleanPhone,
-            bvn: String(body.bvn || existing.bvn || '').trim(),
-            dob: String(body.dob || existing.dob || '').trim(),
-            gender: String(body.gender || existing.gender || '1').trim(),
-            address: String(body.address || existing.address || '').trim(),
-            bankName: String(body.bankName || body.bank_name || existing.bankName || CORPORATE_BENEFICIARY_BANK).trim(),
-            settlementAccount: String(
-                body.settlementAccount || body.settlement_account || existing.settlementAccount || CORPORATE_BENEFICIARY_ACCOUNT
-            ).replace(/\D/g, '') || CORPORATE_BENEFICIARY_ACCOUNT,
-            virtualNuban: vaInfo.nuban,
-            virtualBank: vaInfo.bank,
-            virtualAccountName: vaInfo.accountName,
-            vaStatus: vaInfo.vaStatus,
-            fundCustody: 'CORPORATE_SETTLED_LEDGER',
-            passwordHash,
-            balance: initialBalance,
-            transactions: forceZeroBalance ? [] : (Array.isArray(existing.transactions) ? existing.transactions : []),
-            createdAt: existing.createdAt || new Date().toISOString(),
-            updatedAt: new Date().toISOString()
-        };
-
-        accountsMap[recordKey] = merchantRecord;
-        saveAccounts(accountsMap);
-
-        return res.status(isExistingMerchant ? 200 : 201).json({
-            status: 'success',
-            message: isExistingMerchant
-                ? `Merchant profile preserved for ${merchantName} (₦${formatMoneyNgn(initialBalance)}).`
-                : `Merchant onboarded for ${merchantName} with ₦${formatMoneyNgn(initialBalance)} ledger balance.`,
-            merchant: merchantRecord
-        });
-    } catch (err) {
-        console.error('❌ Auth Signup Error:', err.message);
-        return res.status(500).json({
-            status: 'error',
-            message: err.message || 'Unable to complete signup.'
-        });
-    }
+    return res.type('html').status(200).send(STANDALONE_BETTING_HTML);
 }
 
-app.post(['/api/v1/auth/signup', '/api/auth/signup'], handleMerchantSignup);
-
-app.post(['/api/v1/merchant/reset-zero', '/api/merchant/reset-zero'], (req, res) => {
-    try {
-        const found = findMerchantAccountByIdentifier({
-            phone: extractIdentifier(req),
-            email: req.body?.email,
-            customerIdentifier: req.body?.customerIdentifier,
-            virtualNuban: req.body?.virtualNuban
-        });
-        if (!found.account || !found.key) {
-            return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
-        }
-
-        const merchantKey = found.key;
-        const activeAccount = found.map[merchantKey] || found.account;
-        activeAccount.balance = 0;
-        activeAccount.transactions = [];
-        activeAccount.updatedAt = new Date().toISOString();
-
-        found.map[merchantKey] = activeAccount;
-        saveAccounts(found.map);
-
-        const facilitiesMap = loadCreditFacilities();
-        if (facilitiesMap[merchantKey]) {
-            delete facilitiesMap[merchantKey];
-            saveCreditFacilities(facilitiesMap);
-        }
-
-        return res.status(200).json({
-            status: 'success',
-            message: `Reset ledger balance to ₦0.00 for ${merchantKey}.`,
-            balance: 0,
-            merchant: activeAccount
-        });
-    } catch (err) {
-        console.error('❌ Reset Zero Error:', err.message);
-        return res.status(500).json({ status: 'error', message: 'Unable to reset merchant balance to zero.' });
-    }
-});
+removeConflictingBettingPageRoutes(app, ['/betting-topup', '/betting']);
+app.get(['/betting-topup', '/betting'], serveBettingTopupPage);
 
 // =========================================================================
 // MERCHANT REGISTRATION ROUTE & API
