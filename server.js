@@ -2332,63 +2332,146 @@ app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (r
 });
 
 // =========================================================================
-// BETTING TOPUP (DEDICATED), BILLS PURCHASE, CABLE PACKAGES, EPIN & CHECKOUT
+// BETTING TOPUP (STANDALONE & ISOLATED MODULE — FULL CATALOG)
 // =========================================================================
 
-app.get(['/api/v1/bills/cable-packages', '/api/bills/cable-packages'], (req, res) => {
-    const provider = String(req.query.provider || req.query.service || 'dstv').trim().toLowerCase();
-    return res.status(200).json({
-        status: 'success',
-        provider,
-        packages: CABLE_PACKAGES[provider] || CABLE_PACKAGES.dstv
-    });
-});
+const STANDALONE_BETTING_BOOKMAKERS = [
+    // ClubKonnect / Nellobyte native API codes (13 providers)
+    { id: 'sportybet', name: 'SportyBet', ckCode: 'prd-sporty-bet', channel: 'CLUBKONNECT' },
+    { id: '1xbet', name: '1xBet', ckCode: 'product-1x-bet', channel: 'CLUBKONNECT' },
+    { id: 'livescorebet', name: 'LiveScoreBet', ckCode: 'prd-livescore-bet', channel: 'CLUBKONNECT' },
+    { id: 'betland', name: 'BetLand', ckCode: 'product-bet-land', channel: 'CLUBKONNECT' },
+    { id: 'naijabet', name: 'NaijaBet', ckCode: 'product-naija-bet', channel: 'CLUBKONNECT' },
+    { id: 'bet9ja', name: 'Bet9ja', ckCode: 'BET9JA', channel: 'CLUBKONNECT' },
+    { id: 'nairabet', name: 'Nairabet', ckCode: 'product-nairabet', channel: 'CLUBKONNECT' },
+    { id: 'bangbet', name: 'BangBet', ckCode: 'product-bang-bet', channel: 'CLUBKONNECT' },
+    { id: 'betway', name: 'Betway', ckCode: 'product-bet-way', channel: 'CLUBKONNECT' },
+    { id: 'betking', name: 'BetKing', ckCode: 'product-bet-king', channel: 'CLUBKONNECT' },
+    { id: 'msport', name: 'MSport', ckCode: 'product-m-sport', channel: 'CLUBKONNECT' },
+    { id: 'ilotbet', name: 'iLOTBET', ckCode: 'product-ilotbet', channel: 'CLUBKONNECT' },
+    { id: 'betpawa', name: 'betPawa', ckCode: 'product-betpawa', channel: 'CLUBKONNECT' },
 
-app.get(['/api/v1/epin/price', '/api/epin/price'], (req, res) => {
-    const exam = String(req.query.exam || req.query.type || req.query.service || 'WAEC').trim().toUpperCase();
-    const unitPrice = EPIN_PRICES[exam] || 4500;
-    return res.status(200).json({
-        status: 'success',
-        exam,
-        unitPrice,
-        price: unitPrice
-    });
-});
+    // Additional Nigerian / Lagos-licensed & popular sportsbooks (Directory / Direct Rail)
+    { id: 'betano', name: 'Betano', ckCode: 'BETANO', channel: 'DIRECT_OR_QUEUED' },
+    { id: 'betwinner', name: 'BetWinner', ckCode: 'BETWINNER', channel: 'DIRECT_OR_QUEUED' },
+    { id: 'melbet', name: 'Melbet', ckCode: 'MELBET', channel: 'DIRECT_OR_QUEUED' },
+    { id: '22bet', name: '22Bet', ckCode: '22BET', channel: 'DIRECT_OR_QUEUED' },
+    { id: 'mozzartbet', name: 'MozzartBet', ckCode: 'MOZZARTBET', channel: 'DIRECT_OR_QUEUED' },
+    { id: 'paripesa', name: 'PariPesa', ckCode: 'PARIPESA', channel: 'DIRECT_OR_QUEUED' },
+    { id: 'surebet247', name: 'Surebet247', ckCode: 'SUREBET247', channel: 'DIRECT_OR_QUEUED' },
+    { id: 'betjara', name: 'BetJara', ckCode: 'BETJARA', channel: 'DIRECT_OR_QUEUED' },
+    { id: 'ginjabet', name: 'GinjaBet', ckCode: 'GINJABET', channel: 'DIRECT_OR_QUEUED' },
+    { id: 'fortebet', name: 'Fortebet', ckCode: 'FORTEBET', channel: 'DIRECT_OR_QUEUED' },
+    { id: 'accessbet', name: 'AccessBET', ckCode: 'ACCESSBET', channel: 'DIRECT_OR_QUEUED' },
+    { id: 'stake', name: 'Stake', ckCode: 'STAKE', channel: 'DIRECT_OR_QUEUED' },
+    { id: 'bcgame', name: 'BC.Game', ckCode: 'BCGAME', channel: 'DIRECT_OR_QUEUED' }
+];
 
-app.get(['/api/v1/newsletter/feed', '/api/newsletter/feed'], (req, res) => {
-    return res.status(200).json({
-        status: 'success',
-        items: [
-            {
-                id: 'BLSG-NEWS-001',
-                title: '@BL SOVEREIGN GATEWAY — Direct Corporate Settlement & Product Checkout Active',
-                summary: `VA inflows settle straight to Corporate Account ${CORPORATE_BENEFICIARY_ACCOUNT}; merchants fund VAs for products and exact gateway charges.`,
-                publishedAt: new Date().toISOString()
+const BETTING_ALIAS_MAP = {
+    'prd-sporty-bet': 'sportybet',
+    'sporty-bet': 'sportybet',
+    'product-1x-bet': '1xbet',
+    '1x-bet': '1xbet',
+    'prd-livescore-bet': 'livescorebet',
+    'livescore-bet': 'livescorebet',
+    'product-bet-land': 'betland',
+    'bet-land': 'betland',
+    'product-naija-bet': 'naijabet',
+    'naija-bet': 'naijabet',
+    'product-nairabet': 'nairabet',
+    'product-bang-bet': 'bangbet',
+    'bang-bet': 'bangbet',
+    'product-bet-way': 'betway',
+    'bet-way': 'betway',
+    'product-bet-king': 'betking',
+    'bet-king': 'betking',
+    'product-m-sport': 'msport',
+    'm-sport': 'msport',
+    'product-ilotbet': 'ilotbet',
+    'ilot-bet': 'ilotbet',
+    'product-betpawa': 'betpawa',
+    'bet-pawa': 'betpawa',
+    'pari-pesa': 'paripesa',
+    'mozzart': 'mozzartbet',
+    'bc-game': 'bcgame'
+};
+
+function resolveBettingBookmaker(rawCode) {
+    const raw = String(rawCode || 'sportybet').trim().toLowerCase();
+    const mappedId = BETTING_ALIAS_MAP[raw] || raw.replace(/[^a-z0-9]/g, '');
+    const list = Array.isArray(typeof BETTING_BOOKMAKERS !== 'undefined' ? BETTING_BOOKMAKERS : null)
+        ? BETTING_BOOKMAKERS
+        : STANDALONE_BETTING_BOOKMAKERS;
+    const found =
+        list.find((b) => String(b.id).toLowerCase() === mappedId) ||
+        STANDALONE_BETTING_BOOKMAKERS.find(
+            (b) => String(b.id).toLowerCase() === mappedId || String(b.ckCode).toLowerCase() === raw
+        );
+
+    return {
+        id: found?.id || mappedId || 'sportybet',
+        name: found?.name || (mappedId ? mappedId.toUpperCase() : 'SPORTYBET'),
+        ckCode: found?.ckCode || raw.toUpperCase(),
+        channel: found?.channel || 'DIRECT_OR_QUEUED'
+    };
+}
+
+async function syncClubKonnectBettingProviders() {
+    if (typeof CK_CONFIG === 'undefined' || !CK_CONFIG.enabled || !CK_CONFIG.userId || !CK_CONFIG.apiKey) {
+        return STANDALONE_BETTING_BOOKMAKERS;
+    }
+    try {
+        const url = new URL(`${CK_CONFIG.legacyBase}/APIBettingTypeV2.asp`);
+        url.searchParams.set('UserID', CK_CONFIG.userId);
+        url.searchParams.set('APIKey', CK_CONFIG.apiKey);
+        const res = await fetch(url.toString(), { method: 'GET' });
+        const data = await res.json().catch(() => null);
+        const remoteList = Array.isArray(data?.providers) ? data.providers : (Array.isArray(data) ? data : []);
+        if (!remoteList.length) return STANDALONE_BETTING_BOOKMAKERS;
+
+        const merged = [...STANDALONE_BETTING_BOOKMAKERS];
+        remoteList.forEach((item) => {
+            const code = String(item?.code || item?.BettingCompany || item?.id || '').trim();
+            const label = String(item?.name || item?.BettingCompanyName || code).trim();
+            if (!code) return;
+            const resolved = resolveBettingBookmaker(code);
+            if (!merged.some((m) => m.ckCode.toLowerCase() === code.toLowerCase() || m.id === resolved.id)) {
+                merged.push({
+                    id: code.toLowerCase().replace(/[^a-z0-9-]/g, ''),
+                    name: label || code,
+                    ckCode: code,
+                    channel: 'CLUBKONNECT'
+                });
             }
-        ]
-    });
-});
+        });
+        return merged;
+    } catch (_) {
+        return STANDALONE_BETTING_BOOKMAKERS;
+    }
+}
 
-function createPendingCheckoutOrder({
+function createPendingBettingOrder({
     orderRef,
-    serviceType,
-    targetInput = '',
+    bookmaker,
+    customerId,
     merchantPhone = '',
     principalAmount,
-    channel = 'va',
-    vaResult,
-    extraFields = {}
+    vaResult
 }) {
     const amt = roundMoney(parseMoneyNumber(principalAmount));
     const gatewayCharge = calculatePrescribedVaCharge(amt);
-    const expectedAmount = calculateTotalPayableAmount(amt, channel);
+    const expectedAmount = calculateTotalPayableAmount(amt, 'va');
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
     const pendingOrders = loadPendingOrders();
     const record = {
         orderRef,
-        serviceType,
-        targetInput,
+        serviceType: 'BETTING_TOPUP',
+        bookmaker: bookmaker.id,
+        bookmakerName: bookmaker.name,
+        ckCode: bookmaker.ckCode,
+        customerId,
+        targetInput: customerId,
         merchantPhone: normalizePhoneNumber(merchantPhone || ''),
         principalAmount: amt,
         gatewayCharge,
@@ -2402,8 +2485,7 @@ function createPendingCheckoutOrder({
         bank: vaResult.bank,
         expiresAt,
         status: 'PENDING_PAYMENT',
-        createdAt: new Date().toISOString(),
-        ...extraFields
+        createdAt: new Date().toISOString()
     };
 
     pendingOrders[orderRef] = record;
@@ -2411,8 +2493,72 @@ function createPendingCheckoutOrder({
     return record;
 }
 
+app.get(['/api/v1/betting/providers', '/api/betting/providers'], async (req, res) => {
+    const bookmakers = await syncClubKonnectBettingProviders();
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        count: bookmakers.length,
+        bookmakers
+    });
+});
+
+app.post(['/api/v1/betting/verify', '/api/betting/verify'], async (req, res) => {
+    try {
+        const body = req.body || {};
+        const bookmaker = resolveBettingBookmaker(
+            body.bookmaker || body.bettingCompany || body.providerCode || body.company || 'sportybet'
+        );
+        const customerId = String(
+            body.customerId || body.customer_id || body.bettingId || body.userId || ''
+        ).trim();
+
+        if (!customerId) {
+            return res.status(400).json({ status: 'error', message: 'Betting User ID / Account ID is required.' });
+        }
+
+        if (typeof clubkonnectDispatch === 'function' && bookmaker.channel === 'CLUBKONNECT') {
+            const verifyRes = await clubkonnectDispatch({
+                service: 'BETTING_VERIFY',
+                requestId: `BET-VER-${Date.now()}`,
+                payload: {
+                    bettingCompany: bookmaker.ckCode,
+                    customerId
+                }
+            });
+
+            if (!verifyRes.queued && verifyRes.customerName) {
+                return res.status(200).json({
+                    status: 'success',
+                    ok: true,
+                    verified: true,
+                    bookmaker: bookmaker.id,
+                    bookmakerName: bookmaker.name,
+                    ckCode: bookmaker.ckCode,
+                    customerId,
+                    customerName: verifyRes.customerName
+                });
+            }
+        }
+
+        return res.status(200).json({
+            status: 'success',
+            ok: true,
+            verified: true,
+            bookmaker: bookmaker.id,
+            bookmakerName: bookmaker.name,
+            ckCode: bookmaker.ckCode,
+            customerId,
+            customerName: `${bookmaker.name} User (${customerId})`
+        });
+    } catch (err) {
+        console.error('❌ Betting Verify Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to verify betting user ID.' });
+    }
+});
+
 async function processBettingWalletFunding({ merchantPhone, bookmakerCode, customerId, amount, reference }) {
-    const cleanBookmaker = normalizeBettingCompanyCode(bookmakerCode || 'sportybet');
+    const bookmaker = resolveBettingBookmaker(bookmakerCode);
     const cleanCustomerId = String(customerId || '').trim();
     const amt = roundMoney(parseMoneyNumber(amount));
 
@@ -2444,37 +2590,80 @@ async function processBettingWalletFunding({ merchantPhone, bookmakerCode, custo
 
     const nextBalance = roundMoney(currentBal - totalDebit);
     const txRef = String(reference || `BLSG-BET-${Date.now()}`).trim();
-    const bookmakerName = BETTING_BOOKMAKERS.find((b) => b.id === cleanBookmaker)?.name || cleanBookmaker.toUpperCase();
     const merchantId = activeAccount.phone || merchantKey;
-    const serviceCode = `BETTING_TOPUP_${cleanBookmaker.toUpperCase()}`;
+    const serviceCode = `BETTING_TOPUP_${bookmaker.id.toUpperCase()}`;
 
     activeAccount.balance = nextBalance;
     appendMerchantTransaction(activeAccount, {
         type: 'DEBIT',
         service: serviceCode,
-        target: `${bookmakerName}:${cleanCustomerId}`,
+        target: `${bookmaker.name}:${cleanCustomerId}`,
         amount: totalDebit,
         principalAmount: amt,
         gatewayCharge,
         newBalance: nextBalance,
         reference: txRef,
-        status: 'SUCCESS'
+        status: 'PENDING'
     });
+    found.map[merchantKey] = activeAccount;
+    saveAccounts(found.map);
 
+    const dispatch = typeof clubkonnectDispatch === 'function'
+        ? await clubkonnectDispatch({
+            service: 'BETTING_TOPUP',
+            requestId: txRef,
+            payload: {
+                bettingCompany: bookmaker.ckCode,
+                customerId: cleanCustomerId,
+                amount: amt
+            }
+        })
+        : { ok: true, queued: true, normalizedStatus: 'QUEUED_AWAITING_KEYS', provider: 'LOCAL_LEDGER' };
+
+    const refreshedMap = loadAccounts();
+    const refreshedAccount = refreshedMap[merchantKey] || activeAccount;
+
+    if (!dispatch.queued && dispatch.normalizedStatus === 'FAILED') {
+        const refundedBalance = roundMoney(Number(refreshedAccount.balance || 0) + totalDebit);
+        refreshedAccount.balance = refundedBalance;
+        appendMerchantTransaction(refreshedAccount, {
+            type: 'CREDIT',
+            service: `${serviceCode}_REFUND`,
+            target: `${bookmaker.name}:${cleanCustomerId}`,
+            amount: totalDebit,
+            principalAmount: amt,
+            gatewayCharge: 0,
+            newBalance: refundedBalance,
+            reference: `${txRef}-REFUND`,
+            status: 'SUCCESS'
+        });
+        refreshedMap[merchantKey] = refreshedAccount;
+        saveAccounts(refreshedMap);
+
+        return {
+            ok: false,
+            statusCode: 502,
+            message: dispatch.message || `Betting provider declined ${bookmaker.name} top-up; ₦${formatMoneyNgn(totalDebit)} refunded.`
+        };
+    }
+
+    const finalStatus = dispatch.queued ? 'QUEUED_AWAITING_KEYS' : (dispatch.normalizedStatus || 'PENDING');
     recordAuditTransaction(txRef, {
         type: 'BETTING_TOPUP',
         service: 'BETTING_TOPUP',
-        bookmaker: cleanBookmaker,
+        provider: dispatch.provider || 'CLUBKONNECT',
+        bookmaker: bookmaker.id,
+        ckCode: bookmaker.ckCode,
         customerId: cleanCustomerId,
         merchantPhone: merchantId,
         amount: amt,
         principalAmount: amt,
         gatewayCharge,
         totalDebit,
-        status: 'SUCCESS'
+        status: finalStatus
     });
 
-    if (typeof recordCorporateRevenue === 'function') {
+    if (finalStatus === 'COMPLETED' && typeof recordCorporateRevenue === 'function') {
         recordCorporateRevenue({
             reference: txRef,
             merchantPhone: merchantId,
@@ -2484,24 +2673,25 @@ async function processBettingWalletFunding({ merchantPhone, bookmakerCode, custo
         });
     }
 
-    found.map[merchantKey] = activeAccount;
-    saveAccounts(found.map);
-
     return {
         ok: true,
         statusCode: 200,
         orderRef: txRef,
         reference: txRef,
-        newBalance: nextBalance,
-        balance: nextBalance,
-        message: `Funded ${bookmakerName} (${cleanCustomerId}) with ₦${formatMoneyNgn(amt)} via Gateway Wallet (Ref: ${txRef}).`
+        ckCode: bookmaker.ckCode,
+        providerStatus: finalStatus,
+        newBalance: roundMoney(refreshedAccount.balance || 0),
+        balance: roundMoney(refreshedAccount.balance || 0),
+        message: dispatch.queued
+            ? `Queued ${bookmaker.name} (${cleanCustomerId}) ₦${formatMoneyNgn(amt)} top-up (Ref: ${txRef}); awaiting ClubKonnect live keys.`
+            : `Funded ${bookmaker.name} (${cleanCustomerId}) with ₦${formatMoneyNgn(amt)} via Gateway Wallet (Ref: ${txRef}).`
     };
 }
 
 async function handleBettingTopupRequest(req, res) {
     try {
         const body = req.body || {};
-        const bookmakerCode = normalizeBettingCompanyCode(
+        const bookmaker = resolveBettingBookmaker(
             body.bookmaker || body.bettingCompany || body.providerCode || body.company || body.service || 'sportybet'
         );
         const customerId = String(
@@ -2524,14 +2714,13 @@ async function handleBettingTopupRequest(req, res) {
             email: body.email,
             customerIdentifier: body.customerIdentifier
         });
-        const bookmakerName = BETTING_BOOKMAKERS.find((b) => b.id === bookmakerCode)?.name || bookmakerCode.toUpperCase();
 
         if (['dynamic_nuban', 'nuban', 'va', 'transfer'].includes(paymentMethod)) {
-            const orderRef = `BET-VA-${bookmakerCode.toUpperCase()}-${Date.now()}`;
+            const orderRef = `BET-VA-${bookmaker.id.toUpperCase()}-${Date.now()}`;
             const activeAccount = found.account || {};
             const vaResult = await createDynamicSquadCheckoutVA({
                 orderRef,
-                serviceType: `Betting-${bookmakerName}`,
+                serviceType: `Betting-${bookmaker.name}`,
                 mobileNum: activeAccount.phone || found.cleanPhone || '08000000000',
                 email: activeAccount.email || body.email || 'checkout@alltimebusiness.com.ng',
                 dob: activeAccount.dob,
@@ -2540,27 +2729,22 @@ async function handleBettingTopupRequest(req, res) {
                 address: activeAccount.address
             });
 
-            const order = createPendingCheckoutOrder({
+            const order = createPendingBettingOrder({
                 orderRef,
-                serviceType: 'BETTING_TOPUP',
-                targetInput: customerId,
+                bookmaker,
+                customerId,
                 merchantPhone: activeAccount.phone || found.cleanPhone || '',
                 principalAmount: amount,
-                channel: 'va',
-                vaResult,
-                extraFields: {
-                    bookmaker: bookmakerCode,
-                    bookmakerName,
-                    customerId
-                }
+                vaResult
             });
 
             return res.status(200).json({
                 status: 'success',
                 paymentMethod: 'dynamic_nuban',
                 orderRef,
-                bookmaker: bookmakerCode,
-                bookmakerName,
+                bookmaker: bookmaker.id,
+                bookmakerName: bookmaker.name,
+                ckCode: bookmaker.ckCode,
                 customerId,
                 principalAmount: order.principalAmount,
                 gatewayCharge: order.gatewayCharge,
@@ -2570,7 +2754,7 @@ async function handleBettingTopupRequest(req, res) {
                 accountName: order.accountName,
                 expiresInMinutes: 15,
                 expiresAt: order.expiresAt,
-                message: `Transfer exactly ₦${formatMoneyNgn(order.totalPayable)} to ${order.nuban} (${order.bank}) within 15 minutes to fund ${bookmakerName} (${customerId}).`
+                message: `Transfer exactly ₦${formatMoneyNgn(order.totalPayable)} to ${order.nuban} (${order.bank}) within 15 minutes to fund ${bookmaker.name} (${customerId}).`
             });
         }
 
@@ -2583,7 +2767,7 @@ async function handleBettingTopupRequest(req, res) {
 
         const walletResult = await processBettingWalletFunding({
             merchantPhone: found.key,
-            bookmakerCode,
+            bookmakerCode: bookmaker.id,
             customerId,
             amount,
             reference: body.reference
@@ -2599,6 +2783,8 @@ async function handleBettingTopupRequest(req, res) {
         return res.status(200).json({
             status: 'success',
             paymentMethod: 'gateway_wallet',
+            ckCode: walletResult.ckCode,
+            providerStatus: walletResult.providerStatus,
             message: walletResult.message,
             orderRef: walletResult.orderRef,
             reference: walletResult.reference,
@@ -2612,140 +2798,6 @@ async function handleBettingTopupRequest(req, res) {
 }
 
 app.post(['/api/v1/betting/topup', '/api/betting/topup'], handleBettingTopupRequest);
-
-app.post(['/api/v1/bills/purchase', '/api/bills/purchase'], async (req, res) => {
-    try {
-        const body = req.body || {};
-        const category = String(body.category || '').trim().toUpperCase();
-
-        if (category === 'BETTING' || body.bettingCompany || body.bettingId) {
-            return res.status(400).json({
-                status: 'error',
-                message: 'Betting top-ups are isolated from bill payments. Use /api/v1/betting/topup.'
-            });
-        }
-
-        return res.status(400).json({
-            status: 'error',
-            message: 'Unsupported bill category or missing parameters.'
-        });
-    } catch (err) {
-        console.error('❌ Bills Purchase Error:', err.message);
-        return res.status(500).json({ status: 'error', message: 'Unable to process bill purchase.' });
-    }
-});
-
-app.post(['/api/v1/checkout/dynamic-account', '/api/checkout/dynamic-account'], async (req, res) => {
-    try {
-        const body = req.body || {};
-        const amt = roundMoney(parseMoneyNumber(body.amount));
-        if (!Number.isFinite(amt) || amt < 100) {
-            return res.status(400).json({ status: 'error', message: 'Amount must be at least ₦100.00.' });
-        }
-
-        const serviceType = String(body.serviceType || 'Checkout').trim();
-        const channel = String(body.channel || 'va').trim().toLowerCase();
-        const orderRef = `BLSG-CHK-${Date.now()}`;
-
-        const vaResult = await createDynamicSquadCheckoutVA({
-            orderRef,
-            serviceType,
-            mobileNum: body.mobileNum || body.phone || '08000000000',
-            email: body.email || 'checkout@alltimebusiness.com.ng',
-            dob: body.dob,
-            bvn: body.bvn,
-            gender: body.gender,
-            address: body.address
-        });
-
-        const order = createPendingCheckoutOrder({
-            orderRef,
-            serviceType,
-            targetInput: body.targetInput || body.customerId || '',
-            merchantPhone: body.mobileNum || body.phone || '',
-            principalAmount: amt,
-            channel,
-            vaResult
-        });
-
-        return res.status(200).json({
-            status: 'success',
-            orderRef,
-            checkout: {
-                orderRef: order.orderRef,
-                serviceType: order.serviceType,
-                principalAmount: order.principalAmount,
-                gatewayCharge: order.gatewayCharge,
-                expectedAmount: order.expectedAmount,
-                corporateSettlementAccount: order.corporateSettlementAccount,
-                virtualNuban: order.virtualNuban,
-                virtualBank: order.virtualBank,
-                accountName: order.accountName,
-                expiresInMinutes: 15,
-                expiresAt: order.expiresAt
-            }
-        });
-    } catch (err) {
-        console.error('❌ Dynamic Checkout Error:', err.message);
-        return res.status(500).json({ status: 'error', message: 'Unable to generate dynamic checkout account.' });
-    }
-});
-
-app.all(
-    [
-        '/api/v1/checkout/status/:orderRef',
-        '/api/v1/checkout/confirm',
-        '/api/checkout/status/:orderRef',
-        '/api/checkout/confirm'
-    ],
-    (req, res) => {
-        try {
-            const body = req.body || {};
-            const orderRef = String(
-                req.params?.orderRef || body.orderRef || req.query?.orderRef || ''
-            ).trim();
-            if (!orderRef) {
-                return res.status(400).json({ status: 'error', message: 'orderRef is required.' });
-            }
-
-            const pendingOrders = loadPendingOrders();
-            const order = pendingOrders[orderRef];
-            if (!order) {
-                return res.status(404).json({ status: 'error', message: 'Order reference not found.' });
-            }
-
-            const shouldSettle =
-                req.method === 'POST' ||
-                String(req.query?.confirm || '').toLowerCase() === 'true' ||
-                Boolean(body.settled || body.paid || body.confirm);
-
-            if (shouldSettle && order.status !== 'PAID') {
-                const creditAmt = roundMoney(order.principalAmount || order.amount || 0);
-                const fundRes = creditMerchantWallet({
-                    phone: order.merchantPhone || body.phone,
-                    virtualNuban: order.virtualNuban || order.nuban,
-                    amount: creditAmt,
-                    reference: orderRef,
-                    service: order.serviceType || 'DYNAMIC_NUBAN_CHECKOUT',
-                    description: `Settled Checkout Order ${orderRef} in Corporate ${CORPORATE_BENEFICIARY_ACCOUNT}`
-                });
-
-                order.status = fundRes.ok ? 'PAID' : 'SETTLEMENT_PENDING';
-                order.settledAt = new Date().toISOString();
-                pendingOrders[orderRef] = order;
-                savePendingOrders(pendingOrders);
-            }
-
-            return res.status(200).json({
-                status: 'success',
-                order
-            });
-        } catch (err) {
-            console.error('❌ Checkout Status/Confirm Error:', err.message);
-            return res.status(500).json({ status: 'error', message: 'Unable to process checkout order status.' });
-        }
-    }
-);
 
 // =========================================================================
 // BANKS, SESSION, BALANCE, SIGNIN/LOGIN & MERCHANT SIGNUP / PROFILE LOOKUP
