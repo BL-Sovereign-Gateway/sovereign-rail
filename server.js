@@ -1598,24 +1598,37 @@ function ajoFormatCycleLabel(cycleInfo = getCurrentCalendarMonthDetails()) {
     return `${monthName} ${year}`;
 }
 
-function ajoBuildCalendar(cycleInfo = getCurrentCalendarMonthDetails(), dailyAmount = 1000) {
+function ajoResolveStartDay(cycleInfo = getCurrentCalendarMonthDetails(), requestedStartDay = null) {
+    const daysInMonth = Math.max(1, Math.min(31, Number(cycleInfo?.daysInMonth || 31)));
+    const parsed = Number(requestedStartDay);
+    if (Number.isInteger(parsed) && parsed >= 1 && parsed <= daysInMonth) {
+        return parsed;
+    }
+    const todayUtc = new Date().getUTCDate();
+    return Math.max(1, Math.min(daysInMonth, todayUtc || 20));
+}
+
+function ajoBuildCalendar(cycleInfo = getCurrentCalendarMonthDetails(), dailyAmount = 1000, startDay = 1) {
     const daysInMonth = Math.max(1, Math.min(31, Number(cycleInfo.daysInMonth || 31)));
     const year = Number(cycleInfo.year || 2026);
     const monthIndex = Number.isInteger(cycleInfo.monthIndex)
         ? cycleInfo.monthIndex
         : ajoMonthIndex(cycleInfo.monthName);
+    const effectiveStartDay = ajoResolveStartDay({ ...cycleInfo, daysInMonth }, startDay);
     const cal = [];
 
     for (let day = 1; day <= daysInMonth; day += 1) {
         const dt = new Date(Date.UTC(year, monthIndex, day));
         const dateIso = dt.toISOString().slice(0, 10);
         const isFirstOfMonth = day === 1;
+        const isBeforeStart = day < effectiveStartDay;
+
         cal.push({
             dayNumber: day,
             date: dateIso,
             expectedAmount: roundMoney(dailyAmount),
             allocation: isFirstOfMonth ? 'GATEWAY_FIRST_CONTRIBUTION' : 'MEMBER_THRIFT_POOL',
-            mark: 'PENDING',
+            mark: isBeforeStart ? 'PRE_ENROLLMENT' : 'PENDING',
             reference: null,
             markedAt: null
         });
@@ -1626,17 +1639,27 @@ function ajoBuildCalendar(cycleInfo = getCurrentCalendarMonthDetails(), dailyAmo
 function ajoEnsureCalendar(plan) {
     const dailyAmt = roundMoney(plan.dailyAmount || 1000);
     const cycleDays = Number(plan.cycleDays || 31);
+    const parts = String(plan.cycleName || ajoFormatCycleLabel()).split(/\s+/);
+    const cycleInfo = {
+        monthName: parts[0] || 'December',
+        year: Number(parts[1]) || 2026,
+        daysInMonth: cycleDays
+    };
+    const startDay = ajoResolveStartDay(cycleInfo, plan.startDay);
+
     if (!Array.isArray(plan.calendar) || plan.calendar.length !== cycleDays) {
-        const parts = String(plan.cycleName || ajoFormatCycleLabel()).split(/\s+/);
-        plan.calendar = ajoBuildCalendar(
-            {
-                monthName: parts[0] || 'December',
-                year: Number(parts[1]) || 2026,
-                daysInMonth: cycleDays
-            },
-            dailyAmt
-        );
+        plan.calendar = ajoBuildCalendar(cycleInfo, dailyAmt, startDay);
+    } else if (startDay > 1) {
+        plan.calendar.forEach((slot) => {
+            if (Number(slot.dayNumber) < startDay && (!slot.mark || slot.mark === 'PENDING')) {
+                slot.mark = 'PRE_ENROLLMENT';
+            }
+        });
     }
+
+    plan.startDay = startDay;
+    plan.startDate = plan.startDate || plan.calendar[startDay - 1]?.date || null;
+    plan.activeDaysCount = Math.max(0, cycleDays - startDay + 1);
     return plan.calendar;
 }
 
@@ -1666,7 +1689,7 @@ function ajoGetTerms(cycleInfo = getCurrentCalendarMonthDetails()) {
         earlyExitPenaltyRate: AJO_EARLY_EXIT_PENALTY_RATE,
         clauses: [
             'Merchant authenticates identity and accepts AJO EXPRESS T&C before auto-debit activation.',
-            'The first contribution of every month (Day 1) belongs to the Gateway.',
+            'On full-month cycles, the first contribution of the month (Day 1) belongs to the Gateway; mid-month starts capture your actual start day with zero false missed marks.',
             'Auto-daily deductions debit only available ledger balance; insufficient funds mark that day MARKED_MISSED without overdraft.',
             'Early exit attracts a 5% penalty on accumulated member contributions; full-cycle maturity has 0% early-exit penalty.',
             'Actual payout equals accumulated member contributions minus any applicable 5% early-exit penalty.'
@@ -1702,9 +1725,10 @@ function ajoHydratePlan(plan) {
     if (!plan) return null;
     const copy = { ...plan };
     ajoEnsureCalendar(copy);
+    const parts = String(copy.cycleName || '').split(/\s+/);
     copy.cycleName = ajoFormatCycleLabel({
-        monthName: String(copy.cycleName || '').split(/\s+/)[0] || 'December',
-        year: Number(String(copy.cycleName || '').split(/\s+/)[1]) || 2026,
+        monthName: parts[0] || 'December',
+        year: Number(parts[1]) || 2026,
         daysInMonth: Number(copy.cycleDays || 31)
     });
     copy.payoutProjection = ajoCalculatePayout(copy, 'MATURITY');
@@ -1716,6 +1740,7 @@ function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp)
     const dailyAmt = roundMoney(plan.dailyAmount || 0);
     const currentBal = roundMoney(merchantAccount.balance || 0);
     const calendar = ajoEnsureCalendar(plan);
+    const startDay = ajoResolveStartDay({ daysInMonth: Number(plan.cycleDays || 31) }, plan.startDay);
 
     if (!plan.termsAccepted || !plan.authenticated) {
         return {
@@ -1731,14 +1756,14 @@ function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp)
         };
     }
 
-    let slot = calendar.find((c) => c.date === dateStamp && c.mark === 'PENDING');
+    let slot = calendar.find((c) => c.date === dateStamp && Number(c.dayNumber) >= startDay && c.mark === 'PENDING');
     if (!slot) {
-        slot = calendar.find((c) => c.mark === 'PENDING');
+        slot = calendar.find((c) => Number(c.dayNumber) >= startDay && c.mark === 'PENDING');
     }
     if (!slot) {
         return {
             status: 'CALENDAR_COMPLETE',
-            reason: 'All calendar days in this cycle have already been marked.'
+            reason: `All scheduled days from Day ${startDay} in this cycle have already been marked.`
         };
     }
 
@@ -1764,6 +1789,7 @@ function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp)
         return {
             status: 'MARKED_MISSED',
             dayNumber: slot.dayNumber,
+            startDay,
             date: slot.date,
             allocation: slot.allocation,
             requiredAmount: dailyAmt,
@@ -1790,8 +1816,9 @@ function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp)
         plan.daysDeducted = Number(plan.daysDeducted || 0) + 1;
     }
 
-    const totalMarkedPaid = calendar.filter((c) => c.mark === 'MARKED_PAID').length;
-    if (totalMarkedPaid >= calendar.length) {
+    const scheduledSlots = calendar.filter((c) => Number(c.dayNumber) >= startDay);
+    const scheduledPaid = scheduledSlots.filter((c) => c.mark === 'MARKED_PAID').length;
+    if (scheduledSlots.length > 0 && scheduledPaid >= scheduledSlots.length) {
         plan.status = 'READY_FOR_PAYOUT';
     }
 
@@ -1828,6 +1855,7 @@ function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp)
         planId: plan.planId,
         cycle: plan.cycleName,
         dayNumber: slot.dayNumber,
+        startDay,
         allocation: slot.allocation,
         amount: dailyAmt,
         principalAmount: dailyAmt,
@@ -1839,6 +1867,7 @@ function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp)
     return {
         status: 'MARKED_PAID',
         dayNumber: slot.dayNumber,
+        startDay,
         date: slot.date,
         allocation: slot.allocation,
         reference: txRef,
@@ -1858,13 +1887,14 @@ function ajoBuildStatement(merchantKey, merchantAccount, plansMap, planIdFilter 
     const activePlan = ajoHydratePlan(selected);
 
     const csvRows = [
-        ['Plan ID', 'Cycle', 'Day #', 'Date', 'Allocation', 'Mark', 'Amount (NGN)', 'Reference', 'Marked At']
+        ['Plan ID', 'Cycle', 'Start Day', 'Day #', 'Date', 'Allocation', 'Mark', 'Amount (NGN)', 'Reference', 'Marked At']
     ];
     if (activePlan && Array.isArray(activePlan.calendar)) {
         activePlan.calendar.forEach((slot) => {
             csvRows.push([
                 activePlan.planId,
                 activePlan.cycleName,
+                activePlan.startDay || 1,
                 slot.dayNumber,
                 slot.date,
                 slot.allocation,
@@ -2029,12 +2059,18 @@ app.post(['/api/v1/ajo/enroll', '/api/v1/ajo/authenticate', '/api/ajo/enroll'], 
         const merchantKey = found.account.phone || found.key;
         const cycleInfo = getCurrentCalendarMonthDetails();
         const cycleDays = Number(body.cycleDays || body.days || cycleInfo.daysInMonth || 31);
-        const gatewayFirstDayAmount = dailyAmount;
-        const memberPoolTarget = roundMoney(dailyAmount * Math.max(0, cycleDays - 1));
-        const targetTotal = roundMoney(dailyAmount * cycleDays);
+        const startDay = ajoResolveStartDay(
+            { ...cycleInfo, daysInMonth: cycleDays },
+            body.startDay ?? body.enrollmentDay ?? 20
+        );
+        const activeDaysCount = Math.max(0, cycleDays - startDay + 1);
+        const gatewayFirstDayAmount = startDay === 1 ? dailyAmount : 0;
+        const memberPoolTarget = roundMoney(dailyAmount * activeDaysCount);
+        const targetTotal = roundMoney(dailyAmount * activeDaysCount);
         const nowIso = new Date().toISOString();
         const planId = `AJO-${Date.now()}`;
-        const calendar = ajoBuildCalendar({ ...cycleInfo, daysInMonth: cycleDays }, dailyAmount);
+        const calendar = ajoBuildCalendar({ ...cycleInfo, daysInMonth: cycleDays }, dailyAmount, startDay);
+        const startDate = calendar[startDay - 1]?.date || nowIso.slice(0, 10);
 
         const newPlan = {
             planId,
@@ -2042,6 +2078,9 @@ app.post(['/api/v1/ajo/enroll', '/api/v1/ajo/authenticate', '/api/ajo/enroll'], 
             merchantName: found.account.merchantName || body.merchantName || '',
             cycleName: ajoFormatCycleLabel(cycleInfo),
             cycleDays,
+            startDay,
+            startDate,
+            activeDaysCount,
             dailyAmount,
             gatewayFirstContributionAmount: gatewayFirstDayAmount,
             gatewayFirstContributionTotal: 0,
@@ -2068,6 +2107,9 @@ app.post(['/api/v1/ajo/enroll', '/api/v1/ajo/authenticate', '/api/ajo/enroll'], 
             history: [
                 {
                     type: 'AUTHENTICATED_ENROLLMENT',
+                    startDay,
+                    startDate,
+                    activeDaysCount,
                     dailyAmount,
                     cycleDays,
                     gatewayFirstContributionAmount: gatewayFirstDayAmount,
@@ -2093,6 +2135,7 @@ app.post(['/api/v1/ajo/enroll', '/api/v1/ajo/authenticate', '/api/ajo/enroll'], 
             merchantPhone: merchantKey,
             planId,
             cycle: newPlan.cycleName,
+            startDay,
             amount: targetTotal,
             principalAmount: dailyAmount,
             termsVersion: AJO_TERMS_VERSION,
@@ -2102,7 +2145,7 @@ app.post(['/api/v1/ajo/enroll', '/api/v1/ajo/authenticate', '/api/ajo/enroll'], 
         return res.status(201).json({
             status: 'success',
             ok: true,
-            message: `Authenticated ${planId} for ${newPlan.cycleName} (${cycleDays} days) at ₦${formatMoneyNgn(dailyAmount)}/day (Day 1 -> Gateway).`,
+            message: `Authenticated ${planId} for ${newPlan.cycleName} from Day ${startDay} (${activeDaysCount} active days) at ₦${formatMoneyNgn(dailyAmount)}/day.`,
             plan: ajoHydratePlan(newPlan),
             terms: ajoGetTerms(cycleInfo)
         });
@@ -2199,10 +2242,12 @@ app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (r
         }
 
         const calendar = ajoEnsureCalendar(plan);
-        const paidCount = calendar.filter((c) => c.mark === 'MARKED_PAID').length;
+        const startDay = ajoResolveStartDay({ daysInMonth: Number(plan.cycleDays || 31) }, plan.startDay);
+        const scheduledSlots = calendar.filter((c) => Number(c.dayNumber) >= startDay);
+        const paidCount = scheduledSlots.filter((c) => c.mark === 'MARKED_PAID').length;
         const routeEarly = String(req.path || '').includes('early-exit');
         const requestedExit = String(body.exitType || body.mode || (routeEarly ? 'EARLY_EXIT' : '')).toUpperCase();
-        const effectiveExitType = requestedExit === 'EARLY_EXIT' || paidCount < plan.cycleDays
+        const effectiveExitType = requestedExit === 'EARLY_EXIT' || paidCount < scheduledSlots.length
             ? 'EARLY_EXIT'
             : 'MATURITY';
 
