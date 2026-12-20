@@ -153,7 +153,7 @@ const FALLBACK_BOOKMAKERS = [
     { code: 'mostbet', name: 'Mostbet' },
     { code: 'wazobet', name: 'Wazobet' },
     { code: 'frapapa', name: 'Frapapa' },
-    { code: ' Merrybet', name: 'Merrybet' },
+    { code: 'merrybet', name: 'Merrybet' },
     { code: 'easibet', name: 'Easibet' },
     { code: 'naijabet', name: 'NaijaBet' },
     { code: 'supabet', name: 'Supabet' },
@@ -188,12 +188,13 @@ function refreshWalletIndicator() {
 
 async function hydrateSessionAndWallet() {
     try {
-        const sessionRes = await fetch('/api/v1/auth/session', { cache: 'no-store' });
+        const sessionRes = await fetch('/api/v1/auth/session', { cache: 'no-store', credentials: 'include' });
         if (sessionRes.ok) {
-            const sessionData = await sessionRes.json();
+            const sessionData = await sessionRes.json().catch(() => ({}));
             const serverMerchant = sessionData.merchant || sessionData.user;
             if (sessionData.authenticated && serverMerchant?.phone) {
-                saveMerchantSession(serverMerchant);
+                const current = getActiveMerchant();
+                saveMerchantSession({ ...current, ...serverMerchant });
             }
         }
     } catch (_) {}
@@ -201,9 +202,12 @@ async function hydrateSessionAndWallet() {
     const merchant = getActiveMerchant();
     if (merchant.phone) {
         try {
-            const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(merchant.phone)}`, { cache: 'no-store' });
+            const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(merchant.phone)}`, {
+                cache: 'no-store',
+                credentials: 'include'
+            });
             if (res.ok) {
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 if (typeof data.balance !== 'undefined') {
                     merchant.balance = Number(data.balance);
                     saveMerchantSession(merchant);
@@ -228,7 +232,7 @@ async function loadBookmakers() {
     try {
         const res = await fetch('/api/v1/betting/providers', { cache: 'no-store' });
         if (res.ok) {
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
             const list = data.bookmakers || data.providers || data.data || [];
             if (Array.isArray(list) && list.length) {
                 renderBookmakers(list);
@@ -265,9 +269,10 @@ async function verifyBettingAccount() {
         const res = await fetch('/api/v1/betting/verify', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
             body: JSON.stringify({ provider, bookmaker: provider, customerId, accountId: customerId })
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
 
         if (res.ok && (data.status === 'success' || data.success || data.ok)) {
             verifiedCustomerName = data.customerName || data.accountName || data.name || 'Verified Account';
@@ -339,6 +344,7 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
         let res = await fetch('/api/v1/betting/purchase', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
             body: JSON.stringify(payload)
         });
 
@@ -346,11 +352,12 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
             res = await fetch('/api/v1/betting/topup', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
                 body: JSON.stringify(payload)
             });
         }
 
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
 
         if (res.ok && (data.status === 'success' || data.success || data.ok)) {
             if (typeof data.newBalance !== 'undefined') {
@@ -382,10 +389,10 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
         }
     } catch (_) {
         alert('Server communication error. Please try again.');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = originalText;
     }
-
-    btn.disabled = false;
-    btn.textContent = originalText;
 });
 
 window.onload = async () => {
