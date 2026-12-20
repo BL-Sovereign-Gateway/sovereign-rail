@@ -2995,34 +2995,6 @@ app.get(['/betting-topup', '/betting'], serveBettingTopupPage);
 // BANKS DIRECTORY, NEWSLETTER & AUTH RECOVERY ROUTES (PRE-404 GUARD)
 // =========================================================================
 
-const NIGERIAN_SETTLEMENT_BANKS = [
-    { name: 'Access Bank', code: '044' },
-    { name: 'First Bank of Nigeria', code: '011' },
-    { name: 'Guaranty Trust Bank (GTCO)', code: '058' },
-    { name: 'United Bank for Africa (UBA)', code: '033' },
-    { name: 'Zenith Bank', code: '057' },
-    { name: 'Fidelity Bank', code: '070' },
-    { name: 'First City Monument Bank (FCMB)', code: '214' },
-    { name: 'Polaris Bank', code: '076' },
-    { name: 'Stanbic IBTC Bank', code: '221' },
-    { name: 'Sterling Bank', code: '232' },
-    { name: 'Union Bank of Nigeria', code: '032' },
-    { name: 'Wema Bank', code: '035' },
-    { name: 'Kuda Microfinance Bank', code: '50211' },
-    { name: 'Moniepoint MFB', code: '50515' },
-    { name: 'OPay Digital Services', code: '999992' },
-    { name: 'PalmPay', code: '999991' },
-    { name: 'Nomba MFB', code: '090645' }
-];
-
-app.get(['/api/v1/banks', '/api/banks'], (req, res) => {
-    return res.status(200).json({
-        status: 'success',
-        ok: true,
-        banks: NIGERIAN_SETTLEMENT_BANKS
-    });
-});
-
 app.get('/newsletter', (req, res) => {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
     return res.status(200).type('html').send(`<!DOCTYPE html>
