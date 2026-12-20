@@ -2725,6 +2725,8 @@ function resolveBettingTemplatePath() {
     const pathMod = typeof path !== 'undefined' ? path : require('path');
     const fsMod = typeof fs !== 'undefined' ? fs : require('fs');
     const candidates = [
+        pathMod.join(__dirname, 'betting-support.html'),
+        pathMod.join(__dirname, 'public', 'betting-support.html'),
         pathMod.join(__dirname, 'betting.html'),
         pathMod.join(__dirname, 'public', 'betting.html'),
         pathMod.join(__dirname, 'views', 'betting.html'),
@@ -2758,8 +2760,7 @@ const STANDALONE_BETTING_HTML = `<!DOCTYPE html>
         .btn-verify:hover { background: rgba(56, 189, 248, 0.22); }
         .verify-status { font-size: 0.76rem; color: #94a3b8; margin-top: 6px; min-height: 16px; }
         .payment-options { display: flex; gap: 10px; margin: 15px 0; }
-        .pay-option { flex: 1; padding: 10px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; text-align: center; cursor: pointer; font-size: 0.8rem; font-weight: 600; color: #cbd5e1; }
-        .pay-option.active { border-color: #38bdf8; color: #38bdf8; background: rgba(56, 189, 248, 0.1); }
+        .pay-option { flex: 1; padding: 10px; background: #0f172a; border: 1px solid #38bdf8; border-radius: 8px; text-align: center; cursor: default; font-size: 0.82rem; font-weight: 700; color: #38bdf8; }
         .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; margin-top: 10px; }
         .btn-submit:hover { background: #059669; }
         .back-link { display: block; text-align: center; margin-top: 14px; font-size: 0.82rem; color: #38bdf8; text-decoration: none; font-weight: 600; }
@@ -2822,10 +2823,9 @@ const STANDALONE_BETTING_HTML = `<!DOCTYPE html>
             <label>Funding Amount (₦) *</label>
             <input type="number" id="amount" placeholder="1000" min="100" required>
         </div>
-        <label>Payment Method</label>
+        <label>Payment Method (Wallet Only)</label>
         <div class="payment-options">
-            <div class="pay-option active" onclick="setPayMethod('WALLET', this)">💼 Gateway Wallet</div>
-            <div class="pay-option" onclick="setPayMethod('TRANSFER', this)">🏦 Dynamic 15-Min NUBAN</div>
+            <div class="pay-option active" data-method="WALLET" onclick="setPayMethod('WALLET', this)">💼 Gateway Wallet</div>
         </div>
         <button type="submit" class="btn-submit" id="btnSubmit">Proceed to Fund Wallet</button>
         <a href="/dashboard" class="back-link">← Back to Dashboard Desk</a>
@@ -2839,7 +2839,7 @@ const STANDALONE_BETTING_HTML = `<!DOCTYPE html>
     </div>
 </div>
 <script>
-let selectedPayMethod = 'WALLET';
+const selectedPayMethod = 'WALLET';
 function getMerchant() {
     try { return JSON.parse(localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession') || '{}'); }
     catch (_) { return {}; }
@@ -2908,10 +2908,8 @@ async function verifyBettingId() {
     } catch (_) { statusEl.textContent = 'Could not verify account right now.'; statusEl.style.color = '#f59e0b'; }
     finally { btn.disabled = false; }
 }
-function setPayMethod(method, el) {
-    selectedPayMethod = method;
-    document.querySelectorAll('.pay-option').forEach(o => o.classList.remove('active'));
-    el.classList.add('active');
+function setPayMethod(_method, el) {
+    document.querySelectorAll('.pay-option').forEach(o => o.classList.toggle('active', o === el || o.dataset.method === 'WALLET'));
 }
 function showModal(html) {
     document.getElementById('modalBody').innerHTML = html;
@@ -2929,42 +2927,35 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
         const amount = parseFloat(document.getElementById('amount').value);
         const txRef = 'BLSG-BET-' + Date.now();
         const m = await syncSessionPhone();
-        if (selectedPayMethod === 'WALLET') {
-            if (!m.phone) { showModal('<div style="text-align:center;color:#ef4444;font-weight:700;">Please sign in first or select Dynamic 15-Min NUBAN.</div>'); return; }
-            const r = await fetch('/api/v1/betting/topup', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
-                body: JSON.stringify({ paymentMethod: 'gateway_wallet', merchantPhone: m.phone, bookmaker: providerId, bettingCompany: providerId, providerCode: providerId, customerId: userId, bettingId: userId, amount, reference: txRef })
-            });
-            const d = await r.json().catch(() => ({}));
-            if (r.ok && d.status === 'success') {
-                if (typeof d.newBalance !== 'undefined') { m.balance = d.newBalance; saveMerchant(m); }
-                await refreshWallet();
-                showModal('<p style="color:#10b981;font-weight:800;">✅ BETTING TOP-UP LOGGED</p><p>Ref: <b>' + (d.orderRef || txRef) + '</b></p><p>Status: ' + (d.providerStatus || 'QUEUED') + '</p><p>Platform: ' + providerName + '</p><p>Account ID: ' + userId + '</p><p>Amount: ₦' + amount.toLocaleString('en-NG', { minimumFractionDigits: 2 }) + '</p>');
-            } else {
-                await refreshWallet();
-                showModal('<p style="color:#ef4444;font-weight:800;">❌ TRANSACTION DECLINED</p><p>' + (d.message || 'Insufficient wallet balance.') + '</p>');
-            }
-        } else {
-            const r = await fetch('/api/v1/betting/topup', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
-                body: JSON.stringify({ paymentMethod: 'dynamic_nuban', merchantPhone: m.phone || '', email: m.email || 'checkout@alltimebusiness.com.ng', bookmaker: providerId, bettingCompany: providerId, customerId: userId, amount, reference: txRef })
-            });
-            const d = await r.json().catch(() => ({}));
-            if (r.ok && d.status === 'success' && d.nuban) {
-                showModal('<div style="text-align:center;"><h3 style="color:#38bdf8;">⏱️ 15-Min Dynamic Checkout NUBAN</h3><p style="font-size:1.3rem;font-weight:800;color:#f59e0b;margin:8px 0;">' + d.nuban + '</p><p style="font-size:0.8rem;color:#94a3b8;">' + (d.bank || '') + ' (' + (d.accountName || '') + ')</p><p style="color:#10b981;font-weight:700;margin-top:6px;">₦' + Number(d.totalPayable || amount).toLocaleString('en-NG') + '</p><p style="font-size:0.75rem;color:#38bdf8;margin-top:6px;">Ref: ' + d.orderRef + '</p></div>');
-            } else {
-                showModal('<p style="color:#ef4444;font-weight:800;">❌ UNABLE TO GENERATE NUBAN</p><p>' + (d.message || 'Dynamic account service unavailable.') + '</p>');
-            }
+        if (!m.phone) {
+            showModal('<div style="text-align:center;color:#ef4444;font-weight:700;">Please sign in first to fund from your Gateway Wallet. Dynamic 15-Min NUBAN is disabled on this desk.</div>');
+            return;
         }
-    } catch (err) { showModal('<p style="color:#ef4444;font-weight:800;">❌ NETWORK ERROR</p><p>' + (err.message || 'Unable to reach gateway.') + '</p>'); }
-    finally { btn.disabled = false; btn.textContent = 'Proceed to Fund Wallet'; }
+        const r = await fetch('/api/v1/betting/topup', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
+            body: JSON.stringify({ paymentMethod: 'gateway_wallet', merchantPhone: m.phone, bookmaker: providerId, bettingCompany: providerId, providerCode: providerId, customerId: userId, bettingId: userId, amount, reference: txRef })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (r.ok && d.status === 'success') {
+            if (typeof d.newBalance !== 'undefined') { m.balance = d.newBalance; saveMerchant(m); }
+            await refreshWallet();
+            showModal('<p style="color:#10b981;font-weight:800;">✅ BETTING TOP-UP LOGGED</p><p>Ref: <b>' + (d.orderRef || txRef) + '</b></p><p>Status: ' + (d.providerStatus || 'QUEUED') + '</p><p>Platform: ' + providerName + '</p><p>Account ID: ' + userId + '</p><p>Amount: ₦' + amount.toLocaleString('en-NG', { minimumFractionDigits: 2 }) + '</p>');
+        } else {
+            await refreshWallet();
+            showModal('<p style="color:#ef4444;font-weight:800;">❌ TRANSACTION DECLINED</p><p>' + (d.message || 'Insufficient wallet balance.') + '</p>');
+        }
+    } catch (err) {
+        showModal('<p style="color:#ef4444;font-weight:800;">❌ NETWORK ERROR</p><p>' + (err.message || 'Unable to reach gateway.') + '</p>');
+    } finally {
+        btn.disabled = false; btn.textContent = 'Proceed to Fund Wallet';
+    }
 });
 window.onload = async () => { await loadProviders(); await refreshWallet(); };
 </script>
 </body>
 </html>`;
 
-function removeConflictingBettingPageRoutes(expressApp, pathsToRemove = ['/betting-topup', '/betting']) {
+function removeConflictingBettingPageRoutes(expressApp, pathsToRemove = ['/betting-topup', '/betting', '/betting-support']) {
     const stack = expressApp?._router?.stack;
     if (!Array.isArray(stack)) return;
     const targetSet = new Set(pathsToRemove);
@@ -2988,8 +2979,8 @@ function serveBettingTopupPage(req, res) {
     return res.type('html').status(200).send(STANDALONE_BETTING_HTML);
 }
 
-removeConflictingBettingPageRoutes(app, ['/betting-topup', '/betting']);
-app.get(['/betting-topup', '/betting'], serveBettingTopupPage);
+removeConflictingBettingPageRoutes(app, ['/betting-topup', '/betting', '/betting-support']);
+app.get(['/betting-topup', '/betting', '/betting-support'], serveBettingTopupPage);
 
 // =========================================================================
 // BANKS DIRECTORY, NEWSLETTER & AUTH RECOVERY ROUTES (PRE-404 GUARD)
