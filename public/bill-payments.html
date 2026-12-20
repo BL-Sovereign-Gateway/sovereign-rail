@@ -38,13 +38,15 @@
         .verify-status { font-size: 0.8rem; margin-top: 6px; display: block; font-weight: 600; }
 
         .payment-options { display: flex; gap: 10px; margin: 15px 0; }
-        .pay-option { flex: 1; padding: 10px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; text-align: center; cursor: pointer; font-size: 0.8rem; font-weight: 600; color: #cbd5e1; }
-        .pay-option.active { border-color: #38bdf8; color: #38bdf8; background: rgba(56, 189, 248, 0.1); }
+        .pay-option { flex: 1; padding: 10px; background: #0f172a; border: 1px solid #38bdf8; border-radius: 8px; text-align: center; cursor: default; font-size: 0.82rem; font-weight: 700; color: #38bdf8; }
 
         .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; margin-top: 10px; }
         .btn-submit:hover { background: #059669; }
+        .btn-submit:disabled { opacity: 0.65; cursor: not-allowed; }
 
-        .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); align-items: center; justify-content: center; z-index: 1000; }
+        .back-link { display: block; text-align: center; margin-top: 14px; font-size: 0.82rem; color: #38bdf8; text-decoration: none; font-weight: 600; }
+
+        .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.85); align-items: center; justify-content: center; z-index: 1000; }
         .modal-box { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 24px; width: 90%; max-width: 440px; text-align: center; }
     </style>
 </head>
@@ -103,13 +105,13 @@
             <input type="number" id="amount" value="0" min="100" readonly required>
         </div>
 
-        <label>Payment Method</label>
+        <label>Payment Method (Wallet Only)</label>
         <div class="payment-options">
-            <div class="pay-option active" onclick="setPayMethod('WALLET', this)">💼 Gateway Wallet</div>
-            <div class="pay-option" onclick="setPayMethod('TRANSFER', this)">🏦 Dynamic 15-Min NUBAN</div>
+            <div class="pay-option active" data-method="WALLET" onclick="setPayMethod('WALLET', this)">💼 Gateway Wallet</div>
         </div>
 
         <button type="submit" class="btn-submit" id="submitBtn">Pay Bill & Auto-Dispatch</button>
+        <a href="/dashboard" class="back-link">← Back to Dashboard Desk</a>
     </form>
 </div>
 
@@ -146,7 +148,7 @@ const PROVIDERS_BY_CATEGORY = {
 };
 
 const GATEWAY_BILL_FEE = 50;
-let selectedPayMethod = 'WALLET';
+const selectedPayMethod = 'WALLET';
 let verifiedCustomerName = '';
 let priceHandshakeToken = 0;
 
@@ -162,21 +164,61 @@ function resetBouquetPriceState(message = 'Select a bouquet to handshake ClubKon
 
 function getActiveMerchant() {
     const rawSession = localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession') || '{}';
-    try { return JSON.parse(rawSession); } catch (err) { return {}; }
+    try { return JSON.parse(rawSession); } catch (_) { return {}; }
 }
 
-function refreshWalletIndicator() {
-    const merchant = getActiveMerchant();
+function persistMerchantSession(merchant) {
+    const serialized = JSON.stringify(merchant);
+    localStorage.setItem('activeMerchant', serialized);
+    localStorage.setItem('merchantSession', serialized);
+}
+
+function renderWalletBalance(bal) {
+    const displayEl = document.getElementById('walletBalanceDisplay');
+    const numericBal = parseFloat(bal || 0);
+    const formatted = `₦${numericBal.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
+    displayEl.textContent = numericBal <= 0 ? `${formatted} (Empty)` : formatted;
+    displayEl.style.color = numericBal <= 0 ? '#ef4444' : '#10b981';
+}
+
+async function hydrateSessionMerchant() {
+    let merchant = getActiveMerchant();
+    if (merchant.phone) return merchant;
+    try {
+        const res = await fetch('/api/v1/auth/session', { cache: 'no-store', credentials: 'include' });
+        const data = await res.json().catch(() => null);
+        const srv = data?.merchant || data?.user || null;
+        if (res.ok && data?.status === 'success' && srv?.phone) {
+            merchant = { ...merchant, ...srv };
+            persistMerchantSession(merchant);
+        }
+    } catch (_) {}
+    return merchant;
+}
+
+async function refreshWalletIndicator() {
+    const merchant = await hydrateSessionMerchant();
     const displayEl = document.getElementById('walletBalanceDisplay');
     if (!merchant.phone) {
         displayEl.textContent = 'Not Signed In';
         displayEl.style.color = '#f59e0b';
         return;
     }
-    const bal = parseFloat(merchant.balance || 0);
-    const formatted = `₦${bal.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
-    displayEl.textContent = bal <= 0 ? `${formatted} (Empty)` : formatted;
-    displayEl.style.color = bal <= 0 ? '#ef4444' : '#10b981';
+
+    renderWalletBalance(merchant.balance || 0);
+
+    try {
+        const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(merchant.phone)}`, {
+            cache: 'no-store',
+            credentials: 'include'
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.status === 'success' && data.balance !== undefined) {
+            merchant.balance = data.balance;
+            persistMerchantSession(merchant);
+            renderWalletBalance(data.balance);
+        }
+    } catch (_) {}
 }
 
 function createCatalogLoader(config) {
@@ -228,12 +270,12 @@ function createCatalogLoader(config) {
             if (typeof onLoaded === 'function') {
                 onLoaded({ provider, items, data });
             }
-        } catch (err) {
+        } catch (_) {
             if (targetSelect) {
                 targetSelect.innerHTML = '<option value="">Unable to load packages</option>';
             }
             if (typeof onError === 'function') {
-                onError({ provider, err });
+                onError({ provider });
             }
         }
     };
@@ -276,7 +318,7 @@ async function fetchLiveBouquetPrice() {
         const res = await fetch(
             `/api/v1/bills/cable-package-price?provider=${encodeURIComponent(provider)}&packageCode=${encodeURIComponent(packageCode)}`
         );
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
 
         if (currentToken !== priceHandshakeToken) return;
 
@@ -295,7 +337,7 @@ async function fetchLiveBouquetPrice() {
         document.getElementById('priceNotice').textContent = total > 0
             ? `Live Bouquet Rate: ₦${basePrice.toLocaleString('en-NG')} + ₦${GATEWAY_BILL_FEE} Fee = ₦${total.toLocaleString('en-NG')}`
             : 'Live price unavailable for this bouquet.';
-    } catch (err) {
+    } catch (_) {
         if (currentToken !== priceHandshakeToken) return;
         document.getElementById('amount').value = '0';
         document.getElementById('priceNotice').textContent = 'Network error while checking live ClubKonnect price.';
@@ -374,9 +416,10 @@ async function verifyCustomer() {
         const res = await fetch('/api/v1/bills/verify', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
             body: JSON.stringify({ category, providerCode, targetInput, meterType })
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
 
         if (res.ok && data.verified) {
             verifiedCustomerName = data.customerName;
@@ -387,7 +430,7 @@ async function verifyCustomer() {
             statusEl.style.color = '#ef4444';
             statusEl.textContent = `❌ ${data.message || 'Verification failed.'}`;
         }
-    } catch (err) {
+    } catch (_) {
         statusEl.style.color = '#ef4444';
         statusEl.textContent = 'Verification network error.';
     }
@@ -396,10 +439,10 @@ async function verifyCustomer() {
     verifyBtn.textContent = 'Verify ID';
 }
 
-function setPayMethod(method, el) {
-    selectedPayMethod = method;
-    document.querySelectorAll('.pay-option').forEach((opt) => opt.classList.remove('active'));
-    el.classList.add('active');
+function setPayMethod(_method, el) {
+    document.querySelectorAll('.pay-option').forEach((opt) => {
+        opt.classList.toggle('active', opt === el || opt.dataset.method === 'WALLET');
+    });
 }
 
 function showErrorModal(message) {
@@ -447,109 +490,71 @@ document.getElementById('billForm').addEventListener('submit', async (e) => {
     btn.textContent = 'Processing via ClubKonnect...';
 
     const txRef = `BLSG-BILL-${Date.now()}`;
-    const merchant = getActiveMerchant();
+    const merchant = await hydrateSessionMerchant();
 
     try {
-        if (selectedPayMethod === 'WALLET') {
-            if (!merchant.phone) {
-                showErrorModal('You are not signed in. Please sign in to pay from your wallet or choose Dynamic 15-Min NUBAN.');
-                btn.disabled = false;
-                btn.textContent = 'Pay Bill & Auto-Dispatch';
-                return;
-            }
-
-            const res = await fetch('/api/v1/bills/purchase', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    merchantPhone: merchant.phone,
-                    serviceType: serviceTitle,
-                    billCategory: category,
-                    providerCode,
-                    packageCode,
-                    meterType,
-                    targetInput,
-                    amount,
-                    reference: txRef
-                })
-            });
-
-            const data = await res.json();
-
-            if (res.ok && (data.status === 'success' || data.success)) {
-                if (data.newBalance !== undefined) {
-                    merchant.balance = data.newBalance;
-                    const serialized = JSON.stringify(merchant);
-                    localStorage.setItem('activeMerchant', serialized);
-                    localStorage.setItem('merchantSession', serialized);
-                    refreshWalletIndicator();
-                }
-
-                const returnedToken = data.dispatch?.data?.metertoken || data.token || '';
-                document.getElementById('modalBody').innerHTML = `
-                    <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid #10b981;">
-                        <p style="color:#10b981; font-weight:800; font-size:1rem; margin-bottom:8px;">✅ BILL PAYMENT SUCCESSFUL</p>
-                        <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Reference:</strong> <span style="color:#38bdf8;">${data.orderRef || txRef}</span></p>
-                        <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Service:</strong> ${serviceTitle}</p>
-                        ${verifiedCustomerName ? `<p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Customer:</strong> ${verifiedCustomerName}</p>` : ''}
-                        <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Smartcard/Meter:</strong> ${targetInput}</p>
-                        <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Total Charged:</strong> ₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
-                        ${category === 'ELECTRICITY' && returnedToken ? `<p style="font-size:0.95rem; color:#38bdf8; font-weight:800; margin-top:10px; padding:8px; background:#1e293b; border-radius:6px; border:1px dashed #38bdf8;">⚡ Meter Token: ${returnedToken}</p>` : ''}
-                    </div>
-                `;
-                document.getElementById('customModal').style.display = 'flex';
-            } else {
-                showErrorModal(data.message || 'Insufficient wallet balance.');
-            }
-        } else {
-            const res = await fetch('/api/v1/checkout/dynamic-account', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    serviceType: serviceTitle,
-                    billCategory: category,
-                    providerCode,
-                    packageCode,
-                    meterType,
-                    targetInput,
-                    amount,
-                    email: merchant.email || 'checkout@alltimebusiness.com.ng',
-                    channel: 'va'
-                })
-            });
-            const data = await res.json();
-
-            if (res.ok && data.status === 'success') {
-                const chk = data.checkout;
-                document.getElementById('modalBody').innerHTML = `
-                    <div style="text-align:center;">
-                        <h3 style="color:#38bdf8; margin-bottom:6px;">⏱️ 15-Min Dynamic Checkout NUBAN</h3>
-                        <p style="font-size:0.8rem; color:#cbd5e1; margin-bottom:8px;">Transfer exact total (Bill + Gateway/Squad Fees & VAT):</p>
-                        <div style="background:#0f172a; padding:12px; border-radius:8px; margin:10px 0; border:1px dashed #38bdf8;">
-                            <p style="font-size:0.75rem; color:#94a3b8;">${chk.virtualBank} (${chk.accountName})</p>
-                            <p style="font-size:1.4rem; font-weight:800; color:#f59e0b; margin:6px 0;">${chk.virtualNuban}</p>
-                            <p style="font-size:1rem; color:#10b981; font-weight:700;">₦${chk.expectedAmount.toLocaleString('en-NG')}</p>
-                        </div>
-                        <p style="font-size:0.7rem; color:#38bdf8;">Ref: <strong>${data.orderRef}</strong></p>
-                        <small style="color:#f97316; display:block; margin-top:6px;">⏳ Account expires in 15 minutes. ClubKonnect auto-dispatches immediately upon payment.</small>
-                    </div>
-                `;
-                document.getElementById('customModal').style.display = 'flex';
-            } else {
-                showErrorModal(data.message || 'Failed to generate dynamic account.');
-            }
+        if (!merchant.phone) {
+            showErrorModal('You are not signed in. Please sign in to pay from your Gateway Wallet. Dynamic 15-Min NUBAN is disabled on this desk.');
+            return;
         }
-    } catch (err) {
-        showErrorModal('Server communication error. Please try again.');
-    }
 
-    btn.disabled = false;
-    btn.textContent = 'Pay Bill & Auto-Dispatch';
+        const res = await fetch('/api/v1/bills/purchase', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({
+                paymentMethod: selectedPayMethod,
+                merchantPhone: merchant.phone,
+                serviceType: serviceTitle,
+                billCategory: category,
+                providerCode,
+                packageCode,
+                meterType,
+                targetInput,
+                amount,
+                reference: txRef
+            })
+        });
+
+        const data = await res.json().catch(() => ({}));
+
+        if (res.ok && (data.status === 'success' || data.success)) {
+            if (data.newBalance !== undefined) {
+                merchant.balance = data.newBalance;
+                persistMerchantSession(merchant);
+                renderWalletBalance(data.newBalance);
+            } else {
+                await refreshWalletIndicator();
+            }
+
+            const returnedToken = data.dispatch?.data?.metertoken || data.token || '';
+            document.getElementById('modalBody').innerHTML = `
+                <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid #10b981;">
+                    <p style="color:#10b981; font-weight:800; font-size:1rem; margin-bottom:8px;">✅ BILL PAYMENT SUCCESSFUL</p>
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Reference:</strong> <span style="color:#38bdf8;">${data.orderRef || txRef}</span></p>
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Service:</strong> ${serviceTitle}</p>
+                    ${verifiedCustomerName ? `<p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Customer:</strong> ${verifiedCustomerName}</p>` : ''}
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Smartcard/Meter:</strong> ${targetInput}</p>
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Total Charged:</strong> ₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
+                    ${category === 'ELECTRICITY' && returnedToken ? `<p style="font-size:0.95rem; color:#38bdf8; font-weight:800; margin-top:10px; padding:8px; background:#1e293b; border-radius:6px; border:1px dashed #38bdf8;">⚡ Meter Token: ${returnedToken}</p>` : ''}
+                </div>
+            `;
+            document.getElementById('customModal').style.display = 'flex';
+        } else {
+            await refreshWalletIndicator();
+            showErrorModal(data.message || 'Insufficient wallet balance.');
+        }
+    } catch (_) {
+        showErrorModal('Server communication error. Please try again.');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = 'Pay Bill & Auto-Dispatch';
+    }
 });
 
-window.onload = () => {
+window.onload = async () => {
     handleCategoryChange();
-    refreshWalletIndicator();
+    await refreshWalletIndicator();
 };
 </script>
 
