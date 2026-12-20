@@ -3,286 +3,395 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Betting Wallet Top-Up | @BL SOVEREIGN GATEWAY</title>
+    <title>Betting Top-Up Desk | @BL SOVEREIGN GATEWAY</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
         body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
-        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 30px; width: 100%; max-width: 480px; box-shadow: 0 20px 25px rgba(0,0,0,0.5); }
-        .brand-header { text-align: center; margin-bottom: 20px; }
-        .brand-header h2 { font-size: 1.3rem; font-weight: 800; color: #38bdf8; margin: 0; }
-        .brand-header p { font-size: 0.75rem; color: #94a3b8; letter-spacing: 1px; margin-top: 2px; text-transform: uppercase; }
-        .wallet-badge { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 8px 12px; font-size: 0.8rem; color: #cbd5e1; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; }
+        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 28px; width: 100%; max-width: 520px; box-shadow: 0 20px 25px rgba(0,0,0,0.5); }
+        .brand-header { text-align: center; margin-bottom: 18px; }
+        .brand-header h2 { font-size: 1.3rem; font-weight: 800; color: #38bdf8; }
+        .brand-header p { font-size: 0.75rem; color: #94a3b8; letter-spacing: 1px; margin-top: 3px; text-transform: uppercase; }
+
+        .wallet-badge {
+            background: #0f172a;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 9px 12px;
+            font-size: 0.82rem;
+            color: #cbd5e1;
+            margin-bottom: 16px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
         .form-group { margin-bottom: 14px; }
-        label { display: block; font-size: 0.85rem; color: #cbd5e1; margin-bottom: 6px; }
-        .input-row { display: flex; gap: 8px; }
+        label { display: block; font-size: 0.84rem; color: #cbd5e1; margin-bottom: 6px; }
         input, select { width: 100%; padding: 12px; border-radius: 8px; background: #0f172a; border: 1px solid #334155; color: #fff; font-size: 0.9rem; outline: none; }
         input:focus, select:focus { border-color: #38bdf8; }
-        .btn-verify { padding: 0 14px; border-radius: 8px; border: 1px solid #38bdf8; background: rgba(56, 189, 248, 0.12); color: #38bdf8; font-weight: 700; font-size: 0.82rem; cursor: pointer; white-space: nowrap; }
-        .btn-verify:hover { background: rgba(56, 189, 248, 0.22); }
-        .verify-status { font-size: 0.76rem; color: #94a3b8; margin-top: 6px; min-height: 16px; }
-        .payment-options { display: flex; gap: 10px; margin: 15px 0; }
-        .pay-option { flex: 1; padding: 10px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; text-align: center; cursor: pointer; font-size: 0.8rem; font-weight: 600; color: #cbd5e1; }
-        .pay-option.active { border-color: #38bdf8; color: #38bdf8; background: rgba(56, 189, 248, 0.1); }
-        .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; margin-top: 10px; }
+
+        .verify-row { display: flex; gap: 8px; }
+        .verify-row input { flex: 1; }
+        .btn-verify { padding: 0 14px; background: #0284c7; color: #fff; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 0.82rem; white-space: nowrap; }
+        .btn-verify:hover { background: #0369a1; }
+
+        .verify-banner { display: none; margin-top: 8px; padding: 10px 12px; border-radius: 8px; font-size: 0.82rem; line-height: 1.4; }
+        .verify-banner.ok { display: block; background: rgba(16, 185, 129, 0.12); border: 1px solid #10b981; color: #6ee7b7; }
+        .verify-banner.err { display: block; background: rgba(239, 68, 68, 0.12); border: 1px solid #ef4444; color: #fca5a5; }
+
+        .quick-amounts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; }
+        .chip { padding: 8px 6px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; color: #cbd5e1; font-size: 0.8rem; font-weight: 700; cursor: pointer; }
+        .chip:hover, .chip.active { border-color: #38bdf8; color: #38bdf8; background: rgba(56, 189, 248, 0.1); }
+
+        .payment-options { display: flex; gap: 10px; margin: 12px 0 16px; }
+        .pay-option { flex: 1; padding: 10px; background: #0f172a; border: 1px solid #38bdf8; border-radius: 8px; text-align: center; cursor: default; font-size: 0.82rem; font-weight: 700; color: #38bdf8; }
+
+        .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; }
         .btn-submit:hover { background: #059669; }
-        .back-link { display: block; text-align: center; margin-top: 14px; font-size: 0.82rem; color: #38bdf8; text-decoration: none; font-weight: 600; }
-        .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); align-items: center; justify-content: center; z-index: 1000; }
-        .modal-box { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 24px; width: 90%; max-width: 420px; text-align: center; }
-        .modal-btn { background: #0ea5e9; color: #fff; border: none; padding: 10px 24px; border-radius: 8px; font-weight: 700; cursor: pointer; margin-top: 10px; }
+        .btn-submit:disabled { opacity: 0.65; cursor: not-allowed; }
+
+        .footer-links { display: flex; justify-content: space-between; margin-top: 14px; font-size: 0.8rem; }
+        .footer-links a { color: #38bdf8; text-decoration: none; }
+        .footer-links a:hover { text-decoration: underline; }
+
+        .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.85); align-items: center; justify-content: center; z-index: 1000; padding: 16px; }
+        .modal-box { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 24px; width: 100%; max-width: 460px; }
+        .modal-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+        .btn-action { flex: 1; padding: 10px 12px; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 0.82rem; }
     </style>
 </head>
 <body>
+
 <div class="card">
     <div class="brand-header">
-        <h2>🎰 INSTANT BETTING TOP-UP</h2>
+        <h2>⚽ BETTING TOP-UP DESK</h2>
         <p>ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY</p>
     </div>
+
     <div class="wallet-badge">
         <span>💼 Gateway Wallet:</span>
         <strong id="walletBalanceDisplay" style="color:#10b981;">₦0.00</strong>
     </div>
+
     <form id="bettingForm">
         <div class="form-group">
-            <label>Select Bookmaker / Platform *</label>
+            <label for="bookmakerSelect">Select Bookmaker / Sportsbook *</label>
             <select id="bookmakerSelect" required>
-                <option value="sportybet" selected>SportyBet</option>
-                <option value="1xbet">1xBet</option>
-                <option value="livescorebet">LiveScoreBet</option>
-                <option value="betland">BetLand</option>
-                <option value="naijabet">NaijaBet</option>
-                <option value="bet9ja">Bet9ja</option>
-                <option value="nairabet">Nairabet</option>
-                <option value="bangbet">BangBet</option>
-                <option value="betway">Betway</option>
-                <option value="betking">BetKing</option>
-                <option value="msport">MSport</option>
-                <option value="ilotbet">iLOTBET</option>
-                <option value="betpawa">betPawa</option>
-                <option value="betano">Betano</option>
-                <option value="betwinner">BetWinner</option>
-                <option value="melbet">Melbet</option>
-                <option value="22bet">22Bet</option>
-                <option value="mozzartbet">MozzartBet</option>
-                <option value="paripesa">PariPesa</option>
-                <option value="surebet247">Surebet247</option>
-                <option value="betjara">BetJara</option>
-                <option value="ginjabet">GinjaBet</option>
-                <option value="fortebet">Fortebet</option>
-                <option value="accessbet">AccessBET</option>
-                <option value="stake">Stake</option>
-                <option value="bcgame">BC.Game</option>
+                <option value="">Loading bookmakers...</option>
             </select>
         </div>
+
         <div class="form-group">
-            <label>Betting User ID / Account ID *</label>
-            <div class="input-row">
-                <input type="text" id="userId" placeholder="e.g. 08012345678 or 123456" required>
-                <button type="button" class="btn-verify" id="btnVerify" onclick="verifyBettingId()">Verify ID</button>
+            <label for="customerId">Customer / Betting User ID *</label>
+            <div class="verify-row">
+                <input type="text" id="customerId" placeholder="Enter betting account ID" required>
+                <button type="button" class="btn-verify" id="verifyBtn" onclick="verifyBettingAccount()">Verify ID</button>
             </div>
-            <div class="verify-status" id="verifyStatus"></div>
+            <div id="verifyBanner" class="verify-banner"></div>
         </div>
+
         <div class="form-group">
-            <label>Funding Amount (₦) *</label>
-            <input type="number" id="amount" placeholder="1000" min="100" required>
+            <label for="amountInput">Top-Up Amount (₦) *</label>
+            <input type="number" id="amountInput" min="100" step="50" placeholder="1000" required>
+            <div class="quick-amounts">
+                <button type="button" class="chip" onclick="setQuickAmount(500, this)">₦500</button>
+                <button type="button" class="chip" onclick="setQuickAmount(1000, this)">₦1,000</button>
+                <button type="button" class="chip" onclick="setQuickAmount(5000, this)">₦5,000</button>
+                <button type="button" class="chip" onclick="setQuickAmount(10000, this)">₦10,000</button>
+            </div>
         </div>
-        <label>Payment Method</label>
+
+        <div class="form-group">
+            <label for="payerPhone">Merchant / Payer Phone (Optional Override)</label>
+            <input type="tel" id="payerPhone" placeholder="Uses signed-in merchant wallet">
+        </div>
+
+        <label>Payment Method (Wallet Only)</label>
         <div class="payment-options">
-            <div class="pay-option active" onclick="setPayMethod('WALLET', this)">💼 Gateway Wallet</div>
-            <div class="pay-option" onclick="setPayMethod('TRANSFER', this)">🏦 Dynamic 15-Min NUBAN</div>
+            <div class="pay-option active" data-method="WALLET">💼 Gateway Wallet</div>
         </div>
-        <button type="submit" class="btn-submit" id="btnSubmit">Proceed to Fund Wallet</button>
-        <a href="/dashboard" class="back-link">← Back to Dashboard Desk</a>
+
+        <button type="submit" class="btn-submit" id="submitBtn">Fund Betting Account via Wallet</button>
     </form>
-</div>
-<div class="modal-overlay" id="customModal">
-    <div class="modal-box">
-        <h3 style="color:#38bdf8; margin-bottom:12px;">@BL SOVEREIGN GATEWAY</h3>
-        <div id="modalBody" style="font-size:0.9rem; color:#cbd5e1; line-height:1.5; margin-bottom:15px; text-align:left;"></div>
-        <button class="modal-btn" onclick="document.getElementById('customModal').style.display='none'">Close</button>
+
+    <div class="footer-links">
+        <a href="/dashboard">← Dashboard</a>
+        <a href="/login">Sign In / Switch Merchant</a>
     </div>
 </div>
+
+<div class="modal-overlay" id="receiptModal">
+    <div class="modal-box">
+        <h3 style="color:#38bdf8; text-align:center; margin-bottom:10px;">@BL SOVEREIGN GATEWAY RECEIPT</h3>
+        <div id="modalBody" style="font-size:0.86rem; color:#cbd5e1; line-height:1.5;"></div>
+        <div class="modal-actions" id="modalActions">
+            <button type="button" class="btn-action" style="background:#0ea5e9; color:#fff;" onclick="closeModal()">Done</button>
+        </div>
+    </div>
+</div>
+
 <script>
-let selectedPayMethod = 'WALLET';
+const FALLBACK_BOOKMAKERS = [
+    { code: 'bet9ja', name: 'Bet9ja' },
+    { code: 'sportybet', name: 'SportyBet' },
+    { code: 'betking', name: 'BetKing' },
+    { code: '1xbet', name: '1xBet' },
+    { code: 'msport', name: 'MSport' },
+    { code: 'nairabet', name: 'NairaBet' },
+    { code: 'betway', name: 'Betway' },
+    { code: 'parimatch', name: 'Parimatch' },
+    { code: 'melbet', name: 'Melbet' },
+    { code: '22bet', name: '22Bet' },
+    { code: 'megapari', name: 'MegaPari' },
+    { code: 'betano', name: 'Betano' },
+    { code: 'livescorebet', name: 'LiveScore Bet' },
+    { code: 'bangbet', name: 'BangBet' },
+    { code: 'betwinner', name: 'BetWinner' },
+    { code: 'cloudbet', name: 'Cloudbet' },
+    { code: 'helabet', name: 'Helabet' },
+    { code: 'n1bet', name: 'N1Bet' },
+    { code: 'mostbet', name: 'Mostbet' },
+    { code: 'wazobet', name: 'Wazobet' },
+    { code: 'frapapa', name: 'Frapapa' },
+    { code: ' Merrybet', name: 'Merrybet' },
+    { code: 'easibet', name: 'Easibet' },
+    { code: 'naijabet', name: 'NaijaBet' },
+    { code: 'supabet', name: 'Supabet' },
+    { code: 'zebet', name: 'ZEbet' }
+];
 
-function getMerchant() {
-    try { return JSON.parse(localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession') || '{}'); }
-    catch (_) { return {}; }
+let verifiedCustomerName = '';
+
+function getActiveMerchant() {
+    const raw = localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession') || '{}';
+    try { return JSON.parse(raw); } catch (_) { return {}; }
 }
 
-function saveMerchant(m) {
-    localStorage.setItem('activeMerchant', JSON.stringify(m));
-    localStorage.setItem('merchantSession', JSON.stringify(m));
+function saveMerchantSession(merchant) {
+    const serialized = JSON.stringify(merchant);
+    localStorage.setItem('activeMerchant', serialized);
+    localStorage.setItem('merchantSession', serialized);
 }
 
-async function syncSessionPhone() {
-    const m = getMerchant();
-    if (m.phone) return m;
-    try {
-        const r = await fetch('/api/v1/auth/session', { cache: 'no-store', credentials: 'include' });
-        const d = await r.json().catch(() => null);
-        const srv = d?.merchant || d?.user || null;
-        if (d?.status === 'success' && srv?.phone) {
-            const merged = { ...m, ...srv };
-            saveMerchant(merged);
-            return merged;
-        }
-    } catch (_) {}
-    return m;
-}
-
-async function loadProviders() {
-    try {
-        const r = await fetch('/api/v1/betting/providers', { cache: 'no-store' });
-        const d = await r.json().catch(() => null);
-        if (!r.ok || d?.status !== 'success' || !Array.isArray(d.bookmakers) || !d.bookmakers.length) return;
-        const sel = document.getElementById('bookmakerSelect');
-        const current = sel.value || 'sportybet';
-        sel.innerHTML = d.bookmakers.map((b) =>
-            `<option value="${String(b.id)}" ${String(b.id) === current ? 'selected' : ''}>${String(b.name)}</option>`
-        ).join('');
-    } catch (_) {}
-}
-
-async function refreshWallet() {
-    const m = await syncSessionPhone();
+function refreshWalletIndicator() {
+    const merchant = getActiveMerchant();
     const el = document.getElementById('walletBalanceDisplay');
-    if (!m.phone) { el.textContent = 'Not Signed In'; el.style.color = '#f59e0b'; return; }
-    try {
-        const r = await fetch('/api/v1/merchant/balance/' + encodeURIComponent(m.phone), { cache: 'no-store', credentials: 'include' });
-        if (r.ok) {
-            const d = await r.json();
-            if (d.status === 'success') { m.balance = Number(d.balance || 0); saveMerchant(m); }
-        }
-    } catch (_) {}
-    const bal = parseFloat(m.balance || 0);
-    el.textContent = bal <= 0 ? '₦0.00 (Empty)' : '₦' + bal.toLocaleString('en-NG', { minimumFractionDigits: 2 });
+    if (!merchant.phone) {
+        el.textContent = 'Sign In Required';
+        el.style.color = '#f59e0b';
+        return;
+    }
+    const bal = Number(merchant.balance || 0);
+    el.textContent = `₦${bal.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
     el.style.color = bal <= 0 ? '#ef4444' : '#10b981';
 }
 
-async function verifyBettingId() {
-    const statusEl = document.getElementById('verifyStatus');
-    const btn = document.getElementById('btnVerify');
-    const bookmaker = document.getElementById('bookmakerSelect').value;
-    const customerId = document.getElementById('userId').value.trim();
-    if (!customerId) {
-        statusEl.textContent = 'Enter a Betting User ID first.';
-        statusEl.style.color = '#f59e0b';
+async function hydrateSessionAndWallet() {
+    try {
+        const sessionRes = await fetch('/api/v1/auth/session', { cache: 'no-store' });
+        if (sessionRes.ok) {
+            const sessionData = await sessionRes.json();
+            const serverMerchant = sessionData.merchant || sessionData.user;
+            if (sessionData.authenticated && serverMerchant?.phone) {
+                saveMerchantSession(serverMerchant);
+            }
+        }
+    } catch (_) {}
+
+    const merchant = getActiveMerchant();
+    if (merchant.phone) {
+        try {
+            const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(merchant.phone)}`, { cache: 'no-store' });
+            if (res.ok) {
+                const data = await res.json();
+                if (typeof data.balance !== 'undefined') {
+                    merchant.balance = Number(data.balance);
+                    saveMerchantSession(merchant);
+                }
+            }
+        } catch (_) {}
+    }
+    refreshWalletIndicator();
+}
+
+function renderBookmakers(list) {
+    const select = document.getElementById('bookmakerSelect');
+    const items = Array.isArray(list) && list.length ? list : FALLBACK_BOOKMAKERS;
+    select.innerHTML = items.map((item) => {
+        const code = String(item.code || item.provider || item.id || item.name || '').trim();
+        const name = String(item.name || item.label || code).trim();
+        return `<option value="${code.replace(/"/g, '&quot;')}">${name}</option>`;
+    }).join('');
+}
+
+async function loadBookmakers() {
+    try {
+        const res = await fetch('/api/v1/betting/providers', { cache: 'no-store' });
+        if (res.ok) {
+            const data = await res.json();
+            const list = data.bookmakers || data.providers || data.data || [];
+            if (Array.isArray(list) && list.length) {
+                renderBookmakers(list);
+                return;
+            }
+        }
+    } catch (_) {}
+    renderBookmakers(FALLBACK_BOOKMAKERS);
+}
+
+function setQuickAmount(amount, el) {
+    document.getElementById('amountInput').value = amount;
+    document.querySelectorAll('.chip').forEach((c) => c.classList.remove('active'));
+    if (el) el.classList.add('active');
+}
+
+async function verifyBettingAccount() {
+    const provider = document.getElementById('bookmakerSelect').value.trim();
+    const customerId = document.getElementById('customerId').value.trim();
+    const banner = document.getElementById('verifyBanner');
+    const btn = document.getElementById('verifyBtn');
+
+    if (!provider || !customerId) {
+        banner.className = 'verify-banner err';
+        banner.textContent = '❌ Select a bookmaker and enter a Customer ID first.';
         return;
     }
+
     btn.disabled = true;
-    statusEl.textContent = 'Verifying account...';
-    statusEl.style.color = '#38bdf8';
+    btn.textContent = 'Verifying...';
+    banner.className = 'verify-banner';
+
     try {
-        const r = await fetch('/api/v1/betting/verify', {
+        const res = await fetch('/api/v1/betting/verify', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({ bookmaker, customerId })
+            body: JSON.stringify({ provider, bookmaker: provider, customerId, accountId: customerId })
         });
-        const d = await r.json().catch(() => ({}));
-        if (r.ok && d.status === 'success') {
-            statusEl.textContent = `Verified: ${d.customerName || customerId}`;
-            statusEl.style.color = '#10b981';
+        const data = await res.json();
+
+        if (res.ok && (data.status === 'success' || data.success || data.ok)) {
+            verifiedCustomerName = data.customerName || data.accountName || data.name || 'Verified Account';
+            banner.className = 'verify-banner ok';
+            banner.innerHTML = `✅ <strong>Verified:</strong> ${verifiedCustomerName} (${customerId})`;
         } else {
-            statusEl.textContent = d.message || 'Verification unavailable.';
-            statusEl.style.color = '#ef4444';
+            verifiedCustomerName = '';
+            banner.className = 'verify-banner err';
+            banner.textContent = `❌ ${data.message || 'Could not verify Customer ID.'}`;
         }
     } catch (_) {
-        statusEl.textContent = 'Could not verify account right now.';
-        statusEl.style.color = '#f59e0b';
-    } finally {
-        btn.disabled = false;
+        verifiedCustomerName = '';
+        banner.className = 'verify-banner err';
+        banner.textContent = '❌ Network error verifying Customer ID.';
     }
+
+    btn.disabled = false;
+    btn.textContent = 'Verify ID';
 }
 
-function setPayMethod(method, el) {
-    selectedPayMethod = method;
-    document.querySelectorAll('.pay-option').forEach(o => o.classList.remove('active'));
-    el.classList.add('active');
-}
-
-function showModal(html) {
+function openModal(html) {
     document.getElementById('modalBody').innerHTML = html;
-    document.getElementById('customModal').style.display = 'flex';
+    document.getElementById('receiptModal').style.display = 'flex';
+}
+
+function closeModal() {
+    document.getElementById('receiptModal').style.display = 'none';
 }
 
 document.getElementById('bettingForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const btn = document.getElementById('btnSubmit');
-    btn.disabled = true; btn.textContent = 'Processing...';
-    try {
-        const sel = document.getElementById('bookmakerSelect');
-        const providerId = sel.value;
-        const providerName = sel.options[sel.selectedIndex]?.textContent || providerId;
-        const userId = document.getElementById('userId').value.trim();
-        const amount = parseFloat(document.getElementById('amount').value);
-        const txRef = 'BLSG-BET-' + Date.now();
-        const m = await syncSessionPhone();
 
-        if (selectedPayMethod === 'WALLET') {
-            if (!m.phone) {
-                showModal('<div style="text-align:center;color:#ef4444;font-weight:700;">Please sign in first or select Dynamic 15-Min NUBAN.</div>');
-                return;
-            }
-            const r = await fetch('/api/v1/betting/topup', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                credentials: 'include',
-                body: JSON.stringify({
-                    paymentMethod: 'gateway_wallet',
-                    merchantPhone: m.phone,
-                    bookmaker: providerId,
-                    bettingCompany: providerId,
-                    providerCode: providerId,
-                    customerId: userId,
-                    bettingId: userId,
-                    amount,
-                    reference: txRef
-                })
-            });
-            const d = await r.json().catch(() => ({}));
-            if (r.ok && d.status === 'success') {
-                if (typeof d.newBalance !== 'undefined') { m.balance = d.newBalance; saveMerchant(m); }
-                await refreshWallet();
-                showModal('<p style="color:#10b981;font-weight:800;">✅ BETTING TOP-UP LOGGED</p><p>Ref: <b>' + (d.orderRef || txRef) + '</b></p><p>Status: ' + (d.providerStatus || 'QUEUED') + '</p><p>Platform: ' + providerName + '</p><p>Account ID: ' + userId + '</p><p>Amount: ₦' + amount.toLocaleString('en-NG', { minimumFractionDigits: 2 }) + '</p>');
-            } else {
-                await refreshWallet();
-                showModal('<p style="color:#ef4444;font-weight:800;">❌ TRANSACTION DECLINED</p><p>' + (d.message || 'Insufficient wallet balance.') + '</p>');
-            }
-        } else {
-            const r = await fetch('/api/v1/betting/topup', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                credentials: 'include',
-                body: JSON.stringify({
-                    paymentMethod: 'dynamic_nuban',
-                    merchantPhone: m.phone || '',
-                    email: m.email || 'checkout@alltimebusiness.com.ng',
-                    bookmaker: providerId,
-                    bettingCompany: providerId,
-                    customerId: userId,
-                    amount,
-                    reference: txRef
-                })
-            });
-            const d = await r.json().catch(() => ({}));
-            if (r.ok && d.status === 'success' && d.nuban) {
-                showModal('<div style="text-align:center;"><h3 style="color:#38bdf8;">⏱️ 15-Min Dynamic Checkout NUBAN</h3><p style="font-size:1.3rem;font-weight:800;color:#f59e0b;margin:8px 0;">' + d.nuban + '</p><p style="font-size:0.8rem;color:#94a3b8;">' + (d.bank || '') + ' (' + (d.accountName || '') + ')</p><p style="color:#10b981;font-weight:700;margin-top:6px;">₦' + Number(d.totalPayable || amount).toLocaleString('en-NG') + '</p><p style="font-size:0.75rem;color:#38bdf8;margin-top:6px;">Ref: ' + d.orderRef + '</p></div>');
-            } else {
-                showModal('<p style="color:#ef4444;font-weight:800;">❌ UNABLE TO GENERATE NUBAN</p><p>' + (d.message || 'Dynamic account service unavailable.') + '</p>');
-            }
-        }
-    } catch (err) {
-        showModal('<p style="color:#ef4444;font-weight:800;">❌ NETWORK ERROR</p><p>' + (err.message || 'Unable to reach gateway.') + '</p>');
-    } finally {
-        btn.disabled = false; btn.textContent = 'Proceed to Fund Wallet';
+    const merchant = getActiveMerchant();
+    const provider = document.getElementById('bookmakerSelect').value.trim();
+    const bookmakerLabel = document.getElementById('bookmakerSelect').selectedOptions[0]?.textContent || provider;
+    const customerId = document.getElementById('customerId').value.trim();
+    const amount = Number(document.getElementById('amountInput').value || 0);
+    const overridePhone = document.getElementById('payerPhone').value.trim();
+    const merchantPhone = overridePhone || merchant.phone || '';
+
+    if (!merchantPhone) {
+        alert('Please sign in to your Gateway Wallet first. Dynamic 15-Min NUBAN is disabled on this desk.');
+        return;
     }
+    if (!provider || !customerId || amount < 100) {
+        alert('Select a bookmaker, enter a Customer ID, and enter an amount of at least ₦100.');
+        return;
+    }
+
+    const btn = document.getElementById('submitBtn');
+    const originalText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Processing Wallet Top-Up...';
+
+    const reference = `BLSG-BET-${Date.now()}`;
+    const payload = {
+        paymentMethod: 'WALLET',
+        merchantPhone,
+        phone: merchantPhone,
+        provider,
+        bookmaker: provider,
+        customerId,
+        accountId: customerId,
+        amount,
+        reference
+    };
+
+    try {
+        let res = await fetch('/api/v1/betting/purchase', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+
+        if (res.status === 404) {
+            res = await fetch('/api/v1/betting/topup', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+        }
+
+        const data = await res.json();
+
+        if (res.ok && (data.status === 'success' || data.success || data.ok)) {
+            if (typeof data.newBalance !== 'undefined') {
+                merchant.balance = Number(data.newBalance);
+                saveMerchantSession(merchant);
+                refreshWalletIndicator();
+            } else {
+                await hydrateSessionAndWallet();
+            }
+
+            openModal(`
+                <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #10b981;">
+                    <p style="color:#10b981; font-weight:800; margin-bottom:6px;">✅ BETTING TOP-UP SUCCESSFUL</p>
+                    <p><strong>Bookmaker:</strong> ${bookmakerLabel}</p>
+                    <p><strong>Customer ID:</strong> ${customerId}</p>
+                    ${verifiedCustomerName ? `<p><strong>Account Name:</strong> ${verifiedCustomerName}</p>` : ''}
+                    <p><strong>Amount Debited:</strong> ₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
+                    <p style="font-size:0.78rem; color:#94a3b8; margin-top:6px;">Ref: ${data.orderRef || data.reference || reference}</p>
+                </div>
+            `);
+        } else {
+            await hydrateSessionAndWallet();
+            openModal(`
+                <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #ef4444; text-align:center;">
+                    <p style="color:#ef4444; font-weight:800; margin-bottom:6px;">❌ TOP-UP DECLINED</p>
+                    <p>${data.message || 'Unable to complete wallet betting top-up.'}</p>
+                </div>
+            `);
+        }
+    } catch (_) {
+        alert('Server communication error. Please try again.');
+    }
+
+    btn.disabled = false;
+    btn.textContent = originalText;
 });
 
 window.onload = async () => {
-    await loadProviders();
-    await refreshWallet();
+    await Promise.all([loadBookmakers(), hydrateSessionAndWallet()]);
 };
 </script>
+
 </body>
 </html>
