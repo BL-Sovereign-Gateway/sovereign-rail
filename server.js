@@ -3096,6 +3096,51 @@ if (!hasMerchantBalanceRoute) {
 }
 
 // =========================================================================
+// EDUCATION e-PIN PRICING GUARD (ALIGNED WITH education support.html)
+// =========================================================================
+
+const EPIN_CATALOG = {
+    JAMB: {
+        'utme-no-mock': { label: 'JAMB UTME (Without Mock)', price: 7200 },
+        'utme-mock': { label: 'JAMB UTME (With Mock)', price: 8700 },
+        'de': { label: 'JAMB Direct Entry (DE)', price: 5700 }
+    },
+    WAEC: {
+        'waecdirect': { label: 'WAEC Result Checker e-PIN', price: 3500 },
+        'ssce': { label: 'WAEC SSCE Result Checker', price: 3500 },
+        'gce': { label: 'WAEC GCE Registration PIN', price: 18000 }
+    },
+    NECO: {
+        'neco': { label: 'NECO Result Token e-PIN', price: 1200 },
+        'result': { label: 'NECO Result Checker Token', price: 1200 },
+        'ssce': { label: 'NECO SSCE PIN', price: 1500 }
+    }
+};
+
+app.get(['/api/v1/epin/price', '/api/epin/price'], (req, res) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const board = String(req.query.board || req.query.examType || 'JAMB').trim().toUpperCase();
+    const rawPkg = String(req.query.packageCode || req.query.package || '').trim().toLowerCase();
+
+    const boardMap = EPIN_CATALOG[board] || EPIN_CATALOG.JAMB;
+    const matchedKey =
+        Object.keys(boardMap).find((k) => k === rawPkg) ||
+        Object.keys(boardMap)[0];
+    const entry = boardMap[matchedKey] || { label: `${board} e-PIN`, price: 3500 };
+
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        board,
+        packageCode: matchedKey,
+        label: entry.label,
+        price: entry.price,
+        livePrice: entry.price,
+        amount: entry.price
+    });
+});
+
+// =========================================================================
 // MERCHANT REGISTRATION ROUTE & API
 // =========================================================================
 
