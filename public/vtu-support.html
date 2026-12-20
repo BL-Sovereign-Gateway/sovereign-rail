@@ -33,14 +33,15 @@
         .price-tag { font-size: 0.8rem; color: #10b981; font-weight: 700; margin-top: 4px; display: block; }
 
         .payment-options { display: flex; gap: 10px; margin: 15px 0; }
-        .pay-option { flex: 1; padding: 10px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; text-align: center; cursor: pointer; font-size: 0.8rem; font-weight: 600; color: #cbd5e1; }
-        .pay-option.active { border-color: #38bdf8; color: #38bdf8; background: rgba(56, 189, 248, 0.1); }
+        .pay-option { flex: 1; padding: 10px; background: #0f172a; border: 1px solid #38bdf8; border-radius: 8px; text-align: center; cursor: default; font-size: 0.82rem; font-weight: 700; color: #38bdf8; }
 
         .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; margin-top: 10px; }
         .btn-submit:hover { background: #059669; }
         .btn-submit:disabled { opacity: 0.65; cursor: not-allowed; }
 
-        .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); align-items: center; justify-content: center; z-index: 1000; }
+        .back-link { display: block; text-align: center; margin-top: 14px; font-size: 0.82rem; color: #38bdf8; text-decoration: none; font-weight: 600; }
+
+        .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.85); align-items: center; justify-content: center; z-index: 1000; }
         .modal-box { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 24px; width: 90%; max-width: 440px; text-align: center; }
     </style>
 </head>
@@ -84,7 +85,7 @@
 
         <div class="form-group">
             <label id="phoneLabel">Phone Number *</label>
-            <input type="tel" id="phoneInput" value="08012345678" placeholder="08012345678" required>
+            <input type="tel" id="phoneInput" placeholder="08012345678" required>
         </div>
 
         <div class="form-group">
@@ -92,13 +93,13 @@
             <input type="number" id="amount" value="1000" min="50" required>
         </div>
 
-        <label>Payment Method</label>
+        <label>Payment Method (Wallet Only)</label>
         <div class="payment-options">
-            <div class="pay-option active" onclick="setPayMethod('WALLET', this)">💼 Wallet</div>
-            <div class="pay-option" onclick="setPayMethod('TRANSFER', this)">🏦 Dynamic 15-Min NUBAN</div>
+            <div class="pay-option active" data-method="WALLET" onclick="setPayMethod('WALLET', this)">💼 Gateway Wallet</div>
         </div>
 
         <button type="submit" class="btn-submit" id="submitBtn">Buy Airtime</button>
+        <a href="/dashboard" class="back-link">← Back to Dashboard Desk</a>
     </form>
 </div>
 
@@ -140,11 +141,11 @@ const DATA_PLANS_BY_NETWORK = {
     ]
 };
 
-let selectedPayMethod = 'WALLET';
+const selectedPayMethod = 'WALLET';
 
 function getActiveMerchant() {
     const rawSession = localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession') || '{}';
-    try { return JSON.parse(rawSession); } catch (err) { return {}; }
+    try { return JSON.parse(rawSession); } catch (_) { return {}; }
 }
 
 function persistMerchantSession(merchant) {
@@ -161,8 +162,23 @@ function renderWalletBalance(bal) {
     displayEl.style.color = numericBal <= 0 ? '#ef4444' : '#10b981';
 }
 
+async function hydrateSessionMerchant() {
+    let merchant = getActiveMerchant();
+    if (merchant.phone) return merchant;
+    try {
+        const res = await fetch('/api/v1/auth/session', { cache: 'no-store', credentials: 'include' });
+        const data = await res.json().catch(() => null);
+        const srv = data?.merchant || data?.user || null;
+        if (res.ok && data?.status === 'success' && srv?.phone) {
+            merchant = { ...merchant, ...srv };
+            persistMerchantSession(merchant);
+        }
+    } catch (_) {}
+    return merchant;
+}
+
 async function refreshWalletIndicator() {
-    const merchant = getActiveMerchant();
+    const merchant = await hydrateSessionMerchant();
     const displayEl = document.getElementById('walletBalanceDisplay');
     if (!merchant.phone) {
         displayEl.textContent = 'Not Signed In';
@@ -173,16 +189,17 @@ async function refreshWalletIndicator() {
     renderWalletBalance(merchant.balance || 0);
 
     try {
-        const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(merchant.phone)}`);
-        const data = await res.json();
+        const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(merchant.phone)}`, {
+            cache: 'no-store',
+            credentials: 'include'
+        });
+        const data = await res.json().catch(() => ({}));
         if (res.ok && data.status === 'success' && data.balance !== undefined) {
             merchant.balance = data.balance;
             persistMerchantSession(merchant);
             renderWalletBalance(data.balance);
         }
-    } catch (_) {
-        // Keep cached session balance when offline
-    }
+    } catch (_) {}
 }
 
 function populateDataPlans() {
@@ -251,10 +268,10 @@ function handleNetworkChange() {
     }
 }
 
-function setPayMethod(method, el) {
-    selectedPayMethod = method;
-    document.querySelectorAll('.pay-option').forEach((opt) => opt.classList.remove('active'));
-    el.classList.add('active');
+function setPayMethod(_method, el) {
+    document.querySelectorAll('.pay-option').forEach((opt) => {
+        opt.classList.toggle('active', opt === el || opt.dataset.method === 'WALLET');
+    });
 }
 
 function showErrorModal(message, providerResponse = null) {
@@ -289,8 +306,8 @@ document.getElementById('vtuForm').addEventListener('submit', async (e) => {
     const targetInput = document.getElementById('phoneInput').value.trim();
     const amount = parseFloat(document.getElementById('amount').value);
 
-    if (!targetInput || isNaN(amount) || amount <= 0) {
-        showErrorModal('Please enter a valid recipient phone number and amount.');
+    if (!/^0\d{10}$/.test(targetInput) || isNaN(amount) || amount <= 0) {
+        showErrorModal('Please enter a valid 11-digit Nigerian recipient phone number and amount.');
         return;
     }
 
@@ -300,101 +317,66 @@ document.getElementById('vtuForm').addEventListener('submit', async (e) => {
     const serviceType = category === 'DATA' ? `data (${networkName})` : `airtime (${networkName})`;
     const serviceLabel = category === 'DATA' ? `${networkName} — ${planName}` : `${networkName} Airtime`;
     const txRef = `BLSG-VTU-${Date.now()}`;
-    const merchant = getActiveMerchant();
+    const merchant = await hydrateSessionMerchant();
 
     try {
-        if (selectedPayMethod === 'WALLET') {
-            if (!merchant.phone) {
-                showErrorModal('You are not signed in. Please sign in to pay from your wallet or choose Dynamic 15-Min NUBAN.');
-                btn.disabled = false;
-                btn.textContent = originalBtnText;
-                return;
-            }
-
-            const res = await fetch('/api/v1/vtu/purchase', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    merchantPhone: merchant.phone,
-                    serviceType,
-                    networkCode,
-                    planCode,
-                    targetInput,
-                    amount,
-                    reference: txRef
-                })
-            });
-
-            const data = await res.json();
-
-            if (res.ok && (data.status === 'success' || data.success)) {
-                if (data.newBalance !== undefined) {
-                    merchant.balance = data.newBalance;
-                    persistMerchantSession(merchant);
-                    renderWalletBalance(data.newBalance);
-                }
-
-                document.getElementById('modalBody').innerHTML = `
-                    <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid #10b981;">
-                        <p style="color:#10b981; font-weight:800; font-size:1rem; margin-bottom:8px;">✅ VTU DISPATCH SUCCESSFUL</p>
-                        <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Reference:</strong> <span style="color:#38bdf8;">${data.orderRef || txRef}</span></p>
-                        <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Service:</strong> ${serviceLabel}</p>
-                        <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Recipient:</strong> ${targetInput}</p>
-                        <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Amount Charged:</strong> ₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
-                    </div>
-                `;
-                document.getElementById('customModal').style.display = 'flex';
-            } else {
-                showErrorModal(data.message || 'Insufficient wallet balance.', data.providerResponse || null);
-            }
-        } else {
-            const res = await fetch('/api/v1/checkout/dynamic-account', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    serviceType,
-                    networkCode,
-                    planCode,
-                    targetInput,
-                    amount,
-                    merchantPhone: merchant.phone || '',
-                    email: merchant.email || 'checkout@alltimebusiness.com.ng',
-                    channel: 'va'
-                })
-            });
-            const data = await res.json();
-
-            if (res.ok && data.status === 'success') {
-                const chk = data.checkout;
-                document.getElementById('modalBody').innerHTML = `
-                    <div style="text-align:center;">
-                        <h3 style="color:#38bdf8; margin-bottom:6px;">⏱️ 15-Min Dynamic Checkout NUBAN</h3>
-                        <p style="font-size:0.8rem; color:#cbd5e1; margin-bottom:8px;">Transfer exact total (VTU + Gateway/Squad Fees & VAT):</p>
-                        <div style="background:#0f172a; padding:12px; border-radius:8px; margin:10px 0; border:1px dashed #38bdf8;">
-                            <p style="font-size:0.75rem; color:#94a3b8;">${chk.virtualBank} (${chk.accountName})</p>
-                            <p style="font-size:1.4rem; font-weight:800; color:#f59e0b; margin:6px 0;">${chk.virtualNuban}</p>
-                            <p style="font-size:1rem; color:#10b981; font-weight:700;">₦${chk.expectedAmount.toLocaleString('en-NG')}</p>
-                        </div>
-                        <p style="font-size:0.7rem; color:#38bdf8;">Ref: <strong>${data.orderRef}</strong></p>
-                        <small style="color:#f97316; display:block; margin-top:6px;">⏳ Account expires in 15 minutes. ClubKonnect auto-dispatches immediately upon payment.</small>
-                    </div>
-                `;
-                document.getElementById('customModal').style.display = 'flex';
-            } else {
-                showErrorModal(data.message || 'Failed to generate dynamic account.');
-            }
+        if (!merchant.phone) {
+            showErrorModal('You are not signed in. Please sign in to pay from your Gateway Wallet. Dynamic 15-Min NUBAN is disabled on this desk.');
+            return;
         }
-    } catch (err) {
-        showErrorModal('Server communication error. Please try again.');
-    }
 
-    btn.disabled = false;
-    btn.textContent = originalBtnText;
+        const res = await fetch('/api/v1/vtu/purchase', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({
+                paymentMethod: selectedPayMethod,
+                merchantPhone: merchant.phone,
+                serviceType,
+                networkCode,
+                planCode,
+                targetInput,
+                amount,
+                reference: txRef
+            })
+        });
+
+        const data = await res.json().catch(() => ({}));
+
+        if (res.ok && (data.status === 'success' || data.success)) {
+            if (data.newBalance !== undefined) {
+                merchant.balance = data.newBalance;
+                persistMerchantSession(merchant);
+                renderWalletBalance(data.newBalance);
+            } else {
+                await refreshWalletIndicator();
+            }
+
+            document.getElementById('modalBody').innerHTML = `
+                <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid #10b981;">
+                    <p style="color:#10b981; font-weight:800; font-size:1rem; margin-bottom:8px;">✅ VTU DISPATCH SUCCESSFUL</p>
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Reference:</strong> <span style="color:#38bdf8;">${data.orderRef || txRef}</span></p>
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Service:</strong> ${serviceLabel}</p>
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Recipient:</strong> ${targetInput}</p>
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Amount Charged:</strong> ₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
+                </div>
+            `;
+            document.getElementById('customModal').style.display = 'flex';
+        } else {
+            await refreshWalletIndicator();
+            showErrorModal(data.message || 'Insufficient wallet balance.', data.providerResponse || null);
+        }
+    } catch (_) {
+        showErrorModal('Server communication error. Please try again.');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = originalBtnText;
+    }
 });
 
-window.onload = () => {
+window.onload = async () => {
     handleVtuCategoryChange();
-    refreshWalletIndicator();
+    await refreshWalletIndicator();
 };
 </script>
 
