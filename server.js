@@ -2920,6 +2920,67 @@ removeConflictingBettingPageRoutes(app, ['/betting-topup', '/betting']);
 app.get(['/betting-topup', '/betting'], serveBettingTopupPage);
 
 // =========================================================================
+// BANKS DIRECTORY, NEWSLETTER & AUTH RECOVERY ROUTES (PRE-404 GUARD)
+// =========================================================================
+
+const NIGERIAN_SETTLEMENT_BANKS = [
+    { name: 'Access Bank', code: '044' },
+    { name: 'First Bank of Nigeria', code: '011' },
+    { name: 'Guaranty Trust Bank (GTCO)', code: '058' },
+    { name: 'United Bank for Africa (UBA)', code: '033' },
+    { name: 'Zenith Bank', code: '057' },
+    { name: 'Fidelity Bank', code: '070' },
+    { name: 'First City Monument Bank (FCMB)', code: '214' },
+    { name: 'Polaris Bank', code: '076' },
+    { name: 'Stanbic IBTC Bank', code: '221' },
+    { name: 'Sterling Bank', code: '232' },
+    { name: 'Union Bank of Nigeria', code: '032' },
+    { name: 'Wema Bank', code: '035' },
+    { name: 'Kuda Microfinance Bank', code: '50211' },
+    { name: 'Moniepoint MFB', code: '50515' },
+    { name: 'OPay Digital Services', code: '999992' },
+    { name: 'PalmPay', code: '999991' },
+    { name: 'Nomba MFB', code: '090645' }
+];
+
+app.get(['/api/v1/banks', '/api/banks'], (req, res) => {
+    return res.status(200).json({
+        status: 'success',
+        ok: true,
+        banks: NIGERIAN_SETTLEMENT_BANKS
+    });
+});
+
+app.get('/newsletter', (req, res) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+    return res.status(200).type('html').send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gateway Updates & Bulletins | @BL SOVEREIGN GATEWAY</title>
+    <style>
+        body { background: #0f172a; color: #fff; font-family: 'Segoe UI', sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; margin: 0; }
+        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 28px; max-width: 480px; width: 100%; }
+        h2 { color: #38bdf8; margin: 0 0 8px; font-size: 1.25rem; }
+        p { color: #cbd5e1; font-size: 0.9rem; line-height: 1.5; margin-bottom: 16px; }
+        .item { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 12px; margin-bottom: 10px; font-size: 0.85rem; }
+        a { color: #38bdf8; text-decoration: none; font-weight: 700; display: inline-block; margin-top: 10px; }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <h2>📢 @BL SOVEREIGN GATEWAY BULLETINS</h2>
+        <p>ALL TIME BUSINESS LTD — Operational & Infrastructure Notices</p>
+        <div class="item"><strong style="color:#10b981;">● Betting Top-Up Rail Live:</strong> 26 sportsbooks active via Gateway Wallet & 15-Min Dynamic NUBAN.</div>
+        <div class="item"><strong style="color:#f59e0b;">● Settlement & Ajo Desk:</strong> Automated daily collections and merchant ledger active.</div>
+        <a href="/dashboard">← Back to Dashboard Desk</a>
+    </div>
+</body>
+</html>`);
+});
+
+// =========================================================================
 // STANDALONE BETTING PAGE, PROVIDERS & BALANCE ROUTES (PRE-404 GUARD)
 // =========================================================================
 
