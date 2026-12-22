@@ -2103,6 +2103,16 @@ function ajoResolveStartDay(cycleInfo = getCurrentCalendarMonthDetails(), reques
     return Math.max(1, Math.min(daysInMonth, todayUtc || 20));
 }
 
+function ajoComputeDailyGatewayFee(dailyAmount) {
+    const amt = Number(dailyAmount || 0);
+    if (!Number.isFinite(amt) || amt <= 0) return 0;
+    if (typeof computeTieredGatewayFee === 'function') return roundMoney(computeTieredGatewayFee(amt));
+    if (amt >= 51000) return 30;
+    if (amt >= 21000) return 25;
+    if (amt >= 1000) return 20;
+    return 10;
+}
+
 function ajoBuildCalendar(cycleInfo = getCurrentCalendarMonthDetails(), dailyAmount = 1000, startDay = 1) {
     const daysInMonth = Math.max(1, Math.min(31, Number(cycleInfo.daysInMonth || 31)));
     const year = Number(cycleInfo.year || 2026);
@@ -2155,22 +2165,48 @@ function ajoEnsureCalendar(plan) {
     plan.startDay = startDay;
     plan.startDate = plan.startDate || plan.calendar[startDay - 1]?.date || null;
     plan.activeDaysCount = Math.max(0, cycleDays - startDay + 1);
+    plan.firstContribution = roundMoney(plan.firstContribution ?? dailyAmt);
+    plan.gatewayFeesCollected = roundMoney(plan.gatewayFeesCollected || 0);
     return plan.calendar;
 }
 
 function ajoCalculatePayout(plan, exitType = 'MATURITY') {
     const grossPool = roundMoney(plan.accumulatedAmount || 0);
     const isEarlyExit = String(exitType || '').toUpperCase() === 'EARLY_EXIT';
-    const penaltyRate = isEarlyExit ? AJO_EARLY_EXIT_PENALTY_RATE : 0;
-    const penaltyAmount = roundMoney(grossPool * penaltyRate);
-    const actualPayout = Math.max(0, roundMoney(grossPool - penaltyAmount));
+    const firstContribution = Math.min(
+        grossPool,
+        roundMoney(plan.firstContribution ?? plan.dailyAmount ?? 0)
+    );
+
+    if (!isEarlyExit) {
+        return {
+            exitType: 'MATURITY',
+            grossPool,
+            firstContribution: 0,
+            remainingAfterFirstContribution: grossPool,
+            gatewayFirstContributionTotal: roundMoney(plan.gatewayFirstContributionTotal || 0),
+            penaltyRate: 0,
+            penaltyAmount: 0,
+            gatewayTotalTake: 0,
+            actualPayout: grossPool
+        };
+    }
+
+    const remainingAfterFirstContribution = Math.max(0, roundMoney(grossPool - firstContribution));
+    const penaltyRate = AJO_EARLY_EXIT_PENALTY_RATE;
+    const penaltyAmount = roundMoney(remainingAfterFirstContribution * penaltyRate);
+    const gatewayTotalTake = Math.min(grossPool, roundMoney(firstContribution + penaltyAmount));
+    const actualPayout = Math.max(0, roundMoney(grossPool - gatewayTotalTake));
 
     return {
-        exitType: isEarlyExit ? 'EARLY_EXIT' : 'MATURITY',
+        exitType: 'EARLY_EXIT',
         grossPool,
+        firstContribution,
+        remainingAfterFirstContribution,
         gatewayFirstContributionTotal: roundMoney(plan.gatewayFirstContributionTotal || 0),
         penaltyRate,
         penaltyAmount,
+        gatewayTotalTake,
         actualPayout
     };
 }
@@ -2184,10 +2220,10 @@ function ajoGetTerms(cycleInfo = getCurrentCalendarMonthDetails()) {
         earlyExitPenaltyRate: AJO_EARLY_EXIT_PENALTY_RATE,
         clauses: [
             'Merchant authenticates identity and accepts AJO EXPRESS T&C before auto-debit activation.',
-            'On full-month cycles, the first contribution of the month (Day 1) belongs to the Gateway; mid-month starts capture your actual start day with zero false missed marks.',
+            'Daily contributions and auto-debits include the applicable tiered Gateway charge (<₦1k: ₦10, ₦1k–₦20k: ₦20, ₦21k–₦50k: ₦25, ≥₦51k: ₦30).',
+            'On full-month cycles, Day 1 belongs to the Gateway; mid-month starts capture your actual start day with zero false missed marks.',
             'Auto-daily deductions debit only available ledger balance; insufficient funds mark that day MARKED_MISSED without overdraft.',
-            'Early exit attracts a 5% penalty on accumulated member contributions; full-cycle maturity has 0% early-exit penalty.',
-            'Actual payout equals accumulated member contributions minus any applicable 5% early-exit penalty.'
+            'On early exit, the 1st contribution plus 5% of the remaining balance goes to the Gateway; full-cycle maturity has 0% early-exit penalty.'
         ]
     };
 }
@@ -2233,6 +2269,8 @@ function ajoHydratePlan(plan) {
 
 function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp) {
     const dailyAmt = roundMoney(plan.dailyAmount || 0);
+    const gatewayFee = ajoComputeDailyGatewayFee(dailyAmt);
+    const totalDebit = Math.ceil(dailyAmt + gatewayFee);
     const currentBal = roundMoney(merchantAccount.balance || 0);
     const calendar = ajoEnsureCalendar(plan);
     const startDay = ajoResolveStartDay({ daysInMonth: Number(plan.cycleDays || 31) }, plan.startDay);
@@ -2266,7 +2304,7 @@ function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp)
     const isGatewayDay = slot.dayNumber === 1 || slot.allocation === 'GATEWAY_FIRST_CONTRIBUTION';
     plan.history = Array.isArray(plan.history) ? plan.history : [];
 
-    if (dailyAmt <= 0 || currentBal < dailyAmt) {
+    if (dailyAmt <= 0 || currentBal < totalDebit) {
         slot.mark = 'MARKED_MISSED';
         slot.markedAt = nowIso;
         plan.lastDeductionDate = dateStamp;
@@ -2277,6 +2315,8 @@ function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp)
             type: 'AUTO_DAILY_DEBIT_MISSED',
             allocation: slot.allocation,
             amount: dailyAmt,
+            gatewayFee,
+            totalDebit,
             balance: currentBal,
             status: 'MARKED_MISSED',
             at: nowIso
@@ -2288,11 +2328,13 @@ function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp)
             date: slot.date,
             allocation: slot.allocation,
             requiredAmount: dailyAmt,
+            gatewayFee,
+            totalDebit,
             availableBalance: currentBal
         };
     }
 
-    const nextBalance = roundMoney(currentBal - dailyAmt);
+    const nextBalance = roundMoney(currentBal - totalDebit);
     const txRef = `AJO-D${slot.dayNumber}-${plan.planId}-${slot.date.replace(/-/g, '')}`;
 
     merchantAccount.balance = nextBalance;
@@ -2300,6 +2342,7 @@ function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp)
     slot.reference = txRef;
     slot.markedAt = nowIso;
     plan.lastDeductionDate = slot.date;
+    plan.gatewayFeesCollected = roundMoney(Number(plan.gatewayFeesCollected || 0) + gatewayFee);
 
     if (isGatewayDay) {
         plan.gatewayFirstContributionTotal = roundMoney(
@@ -2323,6 +2366,8 @@ function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp)
         type: isGatewayDay ? 'GATEWAY_FIRST_CONTRIBUTION' : 'AUTO_DAILY_DEBIT',
         allocation: slot.allocation,
         amount: dailyAmt,
+        gatewayFee,
+        totalDebit,
         accumulatedAmount: roundMoney(plan.accumulatedAmount || 0),
         gatewayFirstContributionTotal: roundMoney(plan.gatewayFirstContributionTotal || 0),
         balance: nextBalance,
@@ -2335,9 +2380,9 @@ function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp)
         type: 'DEBIT',
         service: isGatewayDay ? 'AJO_GATEWAY_DAY1_CONTRIBUTION' : 'AJO_EXPRESS_DAILY_CONTRIBUTION',
         target: plan.planId,
-        amount: dailyAmt,
+        amount: totalDebit,
         principalAmount: dailyAmt,
-        gatewayCharge: isGatewayDay ? dailyAmt : 0,
+        gatewayCharge: isGatewayDay ? roundMoney(dailyAmt + gatewayFee) : gatewayFee,
         newBalance: nextBalance,
         reference: txRef,
         status: 'SUCCESS'
@@ -2352,9 +2397,9 @@ function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp)
         dayNumber: slot.dayNumber,
         startDay,
         allocation: slot.allocation,
-        amount: dailyAmt,
+        amount: totalDebit,
         principalAmount: dailyAmt,
-        gatewayCharge: isGatewayDay ? dailyAmt : 0,
+        gatewayCharge: gatewayFee,
         accumulatedAmount: roundMoney(plan.accumulatedAmount || 0),
         status: 'SUCCESS'
     });
@@ -2367,9 +2412,12 @@ function ajoRunAutoDailyDeduction(plan, merchantAccount, merchantKey, dateStamp)
         allocation: slot.allocation,
         reference: txRef,
         amount: dailyAmt,
+        gatewayFee,
+        totalDebit,
         daysDeducted: Number(plan.daysDeducted || 0),
         accumulatedAmount: roundMoney(plan.accumulatedAmount || 0),
         gatewayFirstContributionTotal: roundMoney(plan.gatewayFirstContributionTotal || 0),
+        gatewayFeesCollected: roundMoney(plan.gatewayFeesCollected || 0),
         balance: nextBalance
     };
 }
@@ -2577,6 +2625,8 @@ app.post(['/api/v1/ajo/enroll', '/api/v1/ajo/authenticate', '/api/ajo/enroll'], 
             startDate,
             activeDaysCount,
             dailyAmount,
+            firstContribution: dailyAmount,
+            gatewayFeesCollected: 0,
             gatewayFirstContributionAmount: gatewayFirstDayAmount,
             gatewayFirstContributionTotal: 0,
             gatewayDaysMarked: 0,
@@ -2606,6 +2656,7 @@ app.post(['/api/v1/ajo/enroll', '/api/v1/ajo/authenticate', '/api/ajo/enroll'], 
                     startDate,
                     activeDaysCount,
                     dailyAmount,
+                    firstContribution: dailyAmount,
                     cycleDays,
                     gatewayFirstContributionAmount: gatewayFirstDayAmount,
                     memberPoolTarget,
@@ -2746,6 +2797,16 @@ app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (r
             ? 'EARLY_EXIT'
             : 'MATURITY';
 
+        if (effectiveExitType === 'EARLY_EXIT' && body.confirmed !== true) {
+            const preview = ajoCalculatePayout(plan, 'EARLY_EXIT');
+            return res.status(400).json({
+                status: 'error',
+                requiresConfirmation: true,
+                message: 'Explicit confirmation (confirmed: true) is required before processing an early exit.',
+                preview
+            });
+        }
+
         const calc = ajoCalculatePayout(plan, effectiveExitType);
         if (calc.grossPool <= 0) {
             return res.status(400).json({
@@ -2762,6 +2823,7 @@ app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (r
         activeAccount.balance = nextBalance;
         plan.exitType = effectiveExitType;
         plan.penaltyDeducted = calc.penaltyAmount;
+        plan.gatewayEarlyExitTake = calc.gatewayTotalTake;
         plan.payoutAmount = calc.actualPayout;
         plan.payoutReference = payoutRef;
         plan.payoutAt = nowIso;
@@ -2772,8 +2834,11 @@ app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (r
             type: effectiveExitType === 'EARLY_EXIT' ? 'EARLY_EXIT_PAYOUT_SETTLED' : 'MONTHLY_PAYOUT_SETTLED',
             exitType: effectiveExitType,
             grossPool: calc.grossPool,
+            firstContribution: calc.firstContribution,
+            remainingAfterFirstContribution: calc.remainingAfterFirstContribution,
             penaltyRate: calc.penaltyRate,
             penaltyAmount: calc.penaltyAmount,
+            gatewayTotalTake: calc.gatewayTotalTake,
             actualPayout: calc.actualPayout,
             reference: payoutRef,
             balance: nextBalance,
@@ -2787,7 +2852,7 @@ app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (r
             target: plan.planId,
             amount: calc.actualPayout,
             principalAmount: calc.grossPool,
-            gatewayCharge: calc.penaltyAmount,
+            gatewayCharge: calc.gatewayTotalTake,
             newBalance: nextBalance,
             reference: payoutRef,
             status: 'SUCCESS'
@@ -2802,7 +2867,9 @@ app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (r
             exitType: effectiveExitType,
             amount: calc.actualPayout,
             principalAmount: calc.grossPool,
+            firstContribution: calc.firstContribution,
             penaltyAmount: calc.penaltyAmount,
+            gatewayCharge: calc.gatewayTotalTake,
             credited: true,
             status: 'PAID'
         });
@@ -2814,7 +2881,7 @@ app.post(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit', '/api/ajo/payout'], (r
         return res.status(200).json({
             status: 'success',
             ok: true,
-            message: `${effectiveExitType === 'EARLY_EXIT' ? 'Early exit (5% penalty)' : 'Monthly'} payout of ₦${formatMoneyNgn(calc.actualPayout)} settled to Gateway Ledger (${payoutRef}).`,
+            message: `${effectiveExitType === 'EARLY_EXIT' ? 'Early exit (1st contribution + 5% of remaining to Gateway)' : 'Monthly'} payout of ₦${formatMoneyNgn(calc.actualPayout)} settled to Gateway Ledger (${payoutRef}).`,
             payoutReference: payoutRef,
             breakdown: calc,
             balance: nextBalance,
