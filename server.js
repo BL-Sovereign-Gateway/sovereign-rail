@@ -1228,7 +1228,7 @@ const GATEWAY_CORPORATE_PROFILE = {
 
 const SQUAD_FUND_CHARGE = Number(process.env.SQUAD_FUND_CHARGE || 0);
 const SQUAD_FUND_FEE_RATE = Number(process.env.SQUAD_FUND_FEE_RATE || 0.0025); // ₦0.25 per ₦100
-const SQUAD_FUND_FEE_CAP = Number(process.env.SQUAD_FUND_FEE_CAP || 2000);
+const SQUAD_FUND_FEE_CAP = Number(process.env.SQUAD_FUND_FEE_CAP || 1000);
 
 function computeTieredGatewayFee(principal) {
     if (principal >= 51000) return 30;
@@ -1245,7 +1245,7 @@ function computeGatewayFundingBreakdown(rawAmount) {
 
     const gatewayFee = computeTieredGatewayFee(principal);
     const variableSquadFee = Math.min(
-        Math.round((principal / 100) * (SQUAD_FUND_FEE_RATE * 100) * 100) / 100,
+        Math.round(principal * SQUAD_FUND_FEE_RATE * 100) / 100,
         SQUAD_FUND_FEE_CAP
     );
     const squadCharge = Math.round((SQUAD_FUND_CHARGE + variableSquadFee) * 100) / 100;
