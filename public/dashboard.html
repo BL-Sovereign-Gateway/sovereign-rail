@@ -1066,6 +1066,34 @@ function ajoStatusCopy(status) {
     return { headline: 'Small drop every day, big relief at month-end.', detail: 'Your free wallet stays yours until you approve a debit or payout.' };
 }
 
+function ajoTieredGatewayFee(amount) {
+    const amt = Number(amount || 0);
+    if (!Number.isFinite(amt) || amt <= 0) return 0;
+    if (typeof computeTieredGatewayFee === 'function') return computeTieredGatewayFee(amt);
+    if (amt >= 51000) return 30;
+    if (amt >= 21000) return 25;
+    if (amt >= 1000) return 20;
+    return 10;
+}
+
+function ajoComputeEarlyExitBreakdown(memberPool, firstContribution = 0) {
+    const pool = Math.max(0, Number(memberPool || 0));
+    const day1 = Math.min(pool, Math.max(0, Number(firstContribution || 0)));
+    const remainingAfterFirstContribution = Math.max(0, Math.round((pool - day1) * 100) / 100);
+    const penaltyAmount = Math.round(remainingAfterFirstContribution * 0.05 * 100) / 100;
+    const gatewayTotalTake = Math.min(pool, Math.round((day1 + penaltyAmount) * 100) / 100);
+    const actualPayout = Math.max(0, Math.round((pool - gatewayTotalTake) * 100) / 100);
+
+    return {
+        pool,
+        firstContribution: day1,
+        remainingAfterFirstContribution,
+        penaltyAmount,
+        gatewayTotalTake,
+        actualPayout
+    };
+}
+
 function ajoRenderCalendarGrid(calendar = [], startDay = 20) {
     if (!Array.isArray(calendar) || !calendar.length) {
         return '<div style="font-size:0.76rem;color:#94a3b8;">Calendar appears once your cycle starts.</div>';
@@ -1152,20 +1180,49 @@ function toggleAjoRules() {
     if (el) el.style.display = el.style.display === 'none' ? 'block' : 'none';
 }
 
+function confirmEarlyExitAjo(planId, memberPool = 0, firstContribution = 0) {
+    const feedback = document.getElementById('ajoActionFeedback');
+    const ex = ajoComputeEarlyExitBreakdown(memberPool, firstContribution);
+    if (!feedback) return;
+
+    feedback.innerHTML = `
+        <div style="background:#1e293b;border:1px solid #f59e0b;border-radius:8px;padding:10px;color:#f8fafc;">
+            <div style="color:#f59e0b;font-weight:800;margin-bottom:4px;">⚠️ Confirm Early Exit?</div>
+            <div style="font-size:0.75rem;color:#cbd5e1;margin-bottom:8px;">
+                Pool: <b>${formatNaira(ex.pool)}</b> • 1st Contrib (Gateway): <b>${formatNaira(ex.firstContribution)}</b> • 5% of Remaining (${formatNaira(ex.remainingAfterFirstContribution)}): <b>${formatNaira(ex.penaltyAmount)}</b><br>
+                Total to Gateway: <b style="color:#f59e0b;">${formatNaira(ex.gatewayTotalTake)}</b> • You Receive: <b style="color:#10b981;">${formatNaira(ex.actualPayout)}</b>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="modal-btn" style="background:#ef4444;margin-top:0;padding:6px 12px;font-size:0.75rem;" onclick="payoutAjoPlan('${planId}','EARLY_EXIT',true)">Confirm Exit</button>
+                <button type="button" class="modal-btn" style="background:#475569;margin-top:0;padding:6px 12px;font-size:0.75rem;" onclick="cancelEarlyExitAjo()">Cancel</button>
+            </div>
+        </div>
+    `;
+}
+
+function cancelEarlyExitAjo() {
+    const feedback = document.getElementById('ajoActionFeedback');
+    if (feedback) {
+        feedback.innerHTML = '<span style="color:#10b981;">Early exit cancelled. Your Ajo pool remains active.</span>';
+    }
+}
+
 function renderMyAjoSpace({ phone, encPhone, cycleLabel, cycleInfo, activePlan, plans = [], terms = {} }) {
     const availBal = Number(merchant.balance ?? 0);
     const dailyAmt = Number(activePlan.dailyAmount ?? 100);
+    const dailyFee = ajoTieredGatewayFee(dailyAmt);
+    const dailyTotalDebit = Math.ceil(dailyAmt + dailyFee);
     const cycleDays = Number(activePlan.cycleDays ?? cycleInfo.daysInMonth ?? 31);
     const startDay = Number(activePlan.startDay ?? 20);
     const activeDaysLeft = Math.max(0, cycleDays - startDay + 1);
     const memberPool = Number(activePlan.accumulatedAmount ?? 0);
+    const firstContribution = Number(activePlan.firstContribution ?? dailyAmt);
     const gatewayDay1 = Number(activePlan.gatewayFirstContributionTotal ?? 0);
     const cal = Array.isArray(activePlan.calendar) ? activePlan.calendar : [];
     const paidCount = cal.length ? cal.filter(c => c.mark === 'MARKED_PAID').length : Number(activePlan.daysDeducted || 0);
     const missedCount = cal.length ? cal.filter(c => c.mark === 'MARKED_MISSED').length : Number(activePlan.missedDays || 0);
 
-    const earlyPenalty = memberPool * 0.05;
-    const earlyTakeHome = Math.max(0, memberPool - earlyPenalty);
+    const exitCalc = activePlan.earlyExitProjection || ajoComputeEarlyExitBreakdown(memberPool, firstContribution);
     const fullTarget = dailyAmt * activeDaysLeft;
     const copy = ajoStatusCopy(activePlan.status);
     const merchantName = merchant.merchantName || merchant.fullName || merchant.name || 'Merchant';
@@ -1198,9 +1255,9 @@ function renderMyAjoSpace({ phone, encPhone, cycleLabel, cycleInfo, activePlan, 
             </div>
 
             <div style="background:#1e293b;border:1px solid #334155;border-radius:8px;padding:10px;margin-bottom:10px;font-size:0.76rem;">
-                <div style="color:#f59e0b;font-weight:800;margin-bottom:4px;">OPEN MATH (${formatNaira(dailyAmt)}/day • ${activeDaysLeft} days from Day ${startDay})</div>
-                <div>• Target Pool: <b>${formatNaira(fullTarget)}</b></div>
-                <div>• Early Exit Today (-5%): <b>${formatNaira(earlyTakeHome)}</b> (cut: ${formatNaira(earlyPenalty)})</div>
+                <div style="color:#f59e0b;font-weight:800;margin-bottom:4px;">OPEN MATH (${formatNaira(dailyAmt)}/day + ${formatNaira(dailyFee)} fee • ${activeDaysLeft} days from Day ${startDay})</div>
+                <div>• Target Pool: <b>${formatNaira(fullTarget)}</b> • Daily Debit: <b>${formatNaira(dailyTotalDebit)}</b></div>
+                <div>• Early Exit Today: <b>${formatNaira(exitCalc.actualPayout)}</b> (1st contrib + 5% remaining to Gateway: ${formatNaira(exitCalc.gatewayTotalTake)})</div>
                 <div>• Scoreboard: <b style="color:#10b981;">${paidCount} Paid</b> • <b style="color:#ef4444;">${missedCount} Missed</b></div>
             </div>
 
@@ -1211,16 +1268,16 @@ function renderMyAjoSpace({ phone, encPhone, cycleLabel, cycleInfo, activePlan, 
 
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
                 <button type="button" class="modal-btn" style="background:#10b981;margin-top:0;" onclick="runAjoAutoDebit('${activePlan.planId}')">▶ Drop Today’s Ajo</button>
-                <button type="button" class="modal-btn" style="background:#f59e0b;color:#0f172a;margin-top:0;" onclick="payoutAjoPlan('${activePlan.planId}','EARLY_EXIT')">🚪 Comot Early (-5%)</button>
+                <button type="button" class="modal-btn" style="background:#f59e0b;color:#0f172a;margin-top:0;" onclick="confirmEarlyExitAjo('${activePlan.planId}', ${memberPool}, ${firstContribution})">🚪 Comot Early</button>
                 <a class="modal-btn" style="background:#0ea5e9;text-decoration:none;display:inline-block;margin-top:0;" href="/api/v1/ajo/statement/${encPhone}?format=csv&planId=${encodeURIComponent(activePlan.planId)}">⬇ Save CSV</a>
                 <button type="button" class="modal-btn" style="background:#475569;margin-top:0;" onclick="toggleAjoRules()">Terms</button>
             </div>
 
             <div id="ajoTermsDrawer" style="display:none;margin-top:8px;background:#1e293b;padding:8px;border-radius:8px;font-size:0.73rem;color:#94a3b8;">
                 ${(terms.clauses || [
-                    'Day 1 contribution belongs to the Gateway on full-month cycles.',
-                    'Auto-debit only uses available wallet balance (no overdraft).',
-                    'Early exit takes 5% of accumulated member contributions.'
+                    'Daily contributions and auto-debits include tiered Gateway charges (<₦1k: ₦10, ₦1k–₦20k: ₦20, ₦21k–₦50k: ₦25, ≥₦51k: ₦30).',
+                    'Day 1 contribution belongs to the Gateway on full-month cycles; auto-debit uses available wallet balance (no overdraft).',
+                    'On early exit, the 1st contribution plus 5% of the remaining balance goes to the Gateway.'
                 ]).map(c => `<div>• ${c}</div>`).join('')}
             </div>
             <div id="ajoActionFeedback" style="margin-top:10px;font-size:0.78rem;color:#38bdf8;font-weight:600;"></div>
@@ -1242,7 +1299,7 @@ function renderAjoOnboarding({ phone, cycleLabel, cycleInfo, terms, hasExistingP
             <div class="form-group"><label>Starting Day of Month (Today = Day ${defaultStart})</label><input type="number" id="ajoStartDay" value="${defaultStart}" min="1" max="${daysInMonth}"></div>
             <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer;font-size:0.78rem;">
                 <input type="checkbox" id="ajoTermsCheck" checked>
-                <span>I accept AJO EXPRESS T&amp;C (Day 1 → Gateway, no overdraft, 5% early exit).</span>
+                <span>I accept AJO EXPRESS T&amp;C (tiered daily fee, no overdraft, 1st contrib + 5% remaining on early exit).</span>
             </label>
             <button type="button" class="modal-btn" style="background:#10b981;margin-top:0;width:100%;" onclick="enrollAjoPlan()">✅ Start My Ajo Space</button>
             <div id="ajoActionFeedback" style="margin-top:10px;font-size:0.78rem;color:#38bdf8;"></div>
@@ -1270,9 +1327,18 @@ async function enrollAjoPlan() {
 
 async function runAjoAutoDebit(planId) {
     const feedback = document.getElementById('ajoActionFeedback');
+    const plan = (ajoCache.plans || []).find(p => p.planId === planId) || ajoCache.activePlan || {};
+    const dailyAmount = Number(plan.dailyAmount ?? 1000);
+    const gatewayFee = ajoTieredGatewayFee(dailyAmount);
+    const totalDebit = Math.ceil(dailyAmount + gatewayFee);
+
     const resp = await postServerJson(['/api/v1/ajo/auto-debit/run', '/api/ajo/auto-debit'], {
         phone: getMerchantIdentifier(),
-        planId
+        planId,
+        dailyAmount,
+        gatewayFee,
+        totalDebit,
+        applyGatewayCharges: true
     });
     if (typeof resp?.balance === 'number' && Number.isFinite(resp.balance)) {
         merchant.balance = resp.balance;
@@ -1281,16 +1347,26 @@ async function runAjoAutoDebit(planId) {
     }
     const status = resp?.outcome?.status || resp?.status || 'DONE';
     const copy = ajoStatusCopy(status);
-    if (feedback) feedback.textContent = `${copy.headline} | Ledger: ${formatNaira(merchant.balance || 0)}`;
-    setTimeout(() => openAjoExpressModal('space', planId), 650);
+    if (feedback) {
+        feedback.innerHTML = `${copy.headline} (Drop: ${formatNaira(dailyAmount)} + Fee: ${formatNaira(gatewayFee)}) | Ledger: ${formatNaira(merchant.balance || 0)}`;
+    }
+    setTimeout(() => openAjoExpressModal('space', planId), 750);
 }
 
-async function payoutAjoPlan(planId, exitType) {
+async function payoutAjoPlan(planId, exitType, confirmed = false) {
     const feedback = document.getElementById('ajoActionFeedback');
+    const isEarlyExit = String(exitType || '').toUpperCase() === 'EARLY_EXIT';
+    if (isEarlyExit && !confirmed) {
+        const plan = (ajoCache.plans || []).find(p => p.planId === planId) || ajoCache.activePlan || {};
+        confirmEarlyExitAjo(planId, Number(plan.accumulatedAmount ?? 0), Number(plan.firstContribution ?? plan.dailyAmount ?? 0));
+        return;
+    }
+
     const resp = await postServerJson(['/api/v1/ajo/payout', '/api/v1/ajo/early-exit'], {
         phone: getMerchantIdentifier(),
         planId,
-        exitType
+        exitType,
+        confirmed: true
     });
     if (typeof resp?.balance === 'number' && Number.isFinite(resp.balance)) {
         merchant.balance = resp.balance;
@@ -1308,7 +1384,7 @@ async function openStocksModal(event) {
     const rows = stocks.length
         ? stocks.map(s => `<div style="display:flex;justify-content:space-between;padding:8px;border-bottom:1px solid #334155;"><span><b>${s.symbol || s.ticker || 'EQ'}</b> — ${s.name || 'Equity'}</span><span style="color:#10b981;font-weight:700;">${formatNaira(s.price || 0)}</span></div>`).join('')
         : `<p style="font-size:0.82rem;color:#94a3b8;">Equity desk ready. Connect or query your server equities endpoint to list live NGX/global counters.</p>`;
-
+    
     showModal('📈 BUY STOCKS & EQUITY', `<div style="text-align:left;background:#0f172a;border:1px solid #334155;border-radius:10px;padding:10px;">${rows}</div>`);
 }
 </script>
