@@ -7,25 +7,37 @@
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
         body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
-        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 30px; width: 100%; max-width: 520px; box-shadow: 0 20px 25px rgba(0,0,0,0.5); }
+        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 30px; width: 100%; max-width: 540px; box-shadow: 0 20px 25px rgba(0,0,0,0.5); }
         .brand-header { text-align: center; margin-bottom: 20px; }
         .brand-header h2 { font-size: 1.3rem; font-weight: 800; color: #38bdf8; margin: 0; }
         .brand-header p { font-size: 0.75rem; color: #94a3b8; letter-spacing: 1px; margin-top: 2px; text-transform: uppercase; }
 
-        .banner { background: rgba(56, 189, 248, 0.1); border: 1px solid #38bdf8; border-radius: 10px; padding: 14px; text-align: center; margin-bottom: 20px; }
+        .banner { background: rgba(56, 189, 248, 0.1); border: 1px solid #38bdf8; border-radius: 10px; padding: 14px; text-align: center; margin-bottom: 18px; }
         .banner h4 { color: #f59e0b; font-size: 0.9rem; margin-bottom: 4px; }
         .banner p { font-size: 0.8rem; color: #cbd5e1; }
 
-        .merchant-profile-bar { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .merchant-profile-bar { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 12px 16px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
         .merchant-profile-bar div { font-size: 0.85rem; color: #cbd5e1; }
         .merchant-profile-bar strong { color: #38bdf8; font-size: 0.95rem; }
+
+        .credit-line-card { background: #0f172a; border: 1px solid #38bdf8; border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; }
+        .credit-line-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+        .credit-line-label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.8px; color: #94a3b8; font-weight: 700; }
+        .credit-line-status { font-size: 0.72rem; color: #f59e0b; font-weight: 700; }
+        .credit-line-amount { font-size: 1.5rem; font-weight: 800; color: #fff; margin-bottom: 10px; }
+
+        .repayment-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; margin-top: 8px; }
+        .repayment-slot { border-radius: 6px; padding: 6px 2px; text-align: center; font-size: 0.7rem; font-weight: 700; color: #f8fafc; border: 1px solid #334155; background: #1e293b; }
+        .repayment-slot.paid { background: rgba(16,185,129,0.18); border-color: #10b981; }
+        .repayment-slot.missed { background: rgba(239,68,68,0.18); border-color: #ef4444; }
+        .btn-repay { width: 100%; padding: 10px; background: #0ea5e9; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 0.84rem; margin-top: 10px; }
+        .btn-repay:hover { background: #0284c7; }
 
         .form-group { margin-bottom: 14px; }
         label { display: block; font-size: 0.85rem; color: #cbd5e1; margin-bottom: 6px; }
         input, select { width: 100%; padding: 12px; border-radius: 8px; background: #0f172a; border: 1px solid #334155; color: #fff; font-size: 0.9rem; outline: none; }
         input:focus, select:focus { border-color: #38bdf8; }
 
-        /* Financial Breakdown Calculator */
         .calc-box { background: #0f172a; border: 1px dashed #38bdf8; border-radius: 10px; padding: 16px; margin: 16px 0; }
         .calc-row { display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 8px; color: #cbd5e1; }
         .calc-row strong { color: #fff; }
@@ -53,20 +65,34 @@
         <p>ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY</p>
     </div>
 
-    <!-- Onboarded Merchant Identity Bar -->
     <div class="merchant-profile-bar">
-        <div>Merchant Account: <strong id="merchantDisplayName">Tope Ogegbo</strong></div>
+        <div>Merchant Account: <strong id="merchantDisplayName">Merchant</strong></div>
         <span style="font-size:0.7rem; background:rgba(16,185,129,0.15); color:#10b981; border:1px solid #10b981; padding:3px 8px; border-radius:6px; font-weight:700;">VERIFIED GATEWAY PROFILE</span>
+    </div>
+
+    <!-- SAIL Credit Line Only (No Ledger Balance Override) -->
+    <div class="credit-line-card">
+        <div class="credit-line-top">
+            <span class="credit-line-label">SAIL Credit Line</span>
+            <span class="credit-line-status" id="creditLineStatus">Awaiting Volume</span>
+        </div>
+        <div class="credit-line-amount" id="creditLineAmount">₦0.00</div>
+        <div style="font-size:0.75rem; color:#94a3b8; display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+            <span>20-Day Auto Repayment Card</span>
+            <span id="repaymentScoreboard">0 Paid • 0 Missed</span>
+        </div>
+        <div class="repayment-grid" id="repaymentCardGrid"></div>
+        <button type="button" class="btn-repay" id="runRepaymentBtn" onclick="runSailRepayment()">▶ Mark Today’s Repayment (Gateway Fee Applied)</button>
     </div>
 
     <div class="banner">
         <h4>WORKING CAPITAL FINANCING (MAX FACILITY: ₦100,000)</h4>
-        <p>Approval is dynamically evaluated from your live platform transaction history.</p>
+        <p>Upfront fees are settled separately and never deducted from your facility disbursement.</p>
     </div>
 
     <form id="creditForm">
-        <input type="hidden" id="merchantId" value="Tope Ogegbo">
-        <input type="hidden" id="merchantPhone" value="08022552528">
+        <input type="hidden" id="merchantId" value="Merchant">
+        <input type="hidden" id="merchantPhone" value="">
         <input type="hidden" id="merchantEmail" value="">
 
         <div class="form-group">
@@ -75,10 +101,9 @@
             <small style="color:#94a3b8; font-size:0.75rem;">Limit: ₦5,000 – ₦100,000 max accessibility.</small>
         </div>
 
-        <!-- Automatic Financial Breakdown Engine -->
         <div class="calc-box">
             <div class="calc-row">
-                <span>Loan Amount Applied/Credited:</span>
+                <span>Facility Principal (Full Disbursement):</span>
                 <strong id="dispApplied">₦50,000.00</strong>
             </div>
             <div class="calc-row">
@@ -89,14 +114,18 @@
                 <span>Upfront Insurance (1%):</span>
                 <strong id="dispInsurance" style="color:#ef4444;">₦500.00</strong>
             </div>
+            <div class="calc-row">
+                <span>Gateway Fee on Upfront:</span>
+                <strong id="dispUpfrontGatewayFee" style="color:#38bdf8;">₦25.00</strong>
+            </div>
             <div class="calc-divider"></div>
             <div class="calc-row total">
-                <span>Total Upfront Fee (16%):</span>
-                <strong id="dispUpfrontTotal">₦8,000.00</strong>
+                <span>Total Upfront Payable (Incl. Gateway Fee):</span>
+                <strong id="dispUpfrontTotal">₦8,025.00</strong>
             </div>
             <div class="calc-row daily">
-                <span>Daily Repayment Target (5%):</span>
-                <strong id="dispDailyTarget">₦2,500.00 / working day</strong>
+                <span>Daily Repayment Debit (5% + Gateway Fee):</span>
+                <strong id="dispDailyTarget">₦2,525.00 / working day</strong>
             </div>
         </div>
 
@@ -118,7 +147,6 @@
     </form>
 </div>
 
-<!-- Custom Branded Modal -->
 <div class="modal-overlay" id="customModal">
     <div class="modal-box">
         <h3 style="color:#38bdf8; margin-bottom:10px;">⚡ @BL SOVEREIGN GATEWAY</h3>
@@ -129,22 +157,33 @@
 </div>
 
 <script>
+let activeFacility = null;
+
 function stripWarningPrefix(msg) {
     return String(msg || '').replace(/^(?:\s*application\s+warning\s*:\s*)+/i, '').trim();
 }
 
 function normalizePhone(rawPhone) {
-    if (!rawPhone) return '08022552528';
+    if (!rawPhone) return '';
     let cleaned = String(rawPhone).trim().replace(/\s+/g, '').replace(/-/g, '');
     if (cleaned.startsWith('+234')) cleaned = '0' + cleaned.slice(4);
     else if (cleaned.startsWith('234')) cleaned = '0' + cleaned.slice(3);
-    return cleaned || '08022552528';
+    return cleaned;
 }
 
 function formatNaira(amount) {
     const num = Number(amount);
     const safe = Number.isFinite(num) ? num : 0;
     return `₦${safe.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function computeTieredGatewayFee(amount) {
+    const amt = Number(amount || 0);
+    if (!Number.isFinite(amt) || amt <= 0) return 0;
+    if (amt >= 51000) return 30;
+    if (amt >= 21000) return 25;
+    if (amt >= 1000) return 20;
+    return 10;
 }
 
 function calculateBreakdown() {
@@ -156,14 +195,62 @@ function calculateBreakdown() {
 
     const interest = amount * 0.15;
     const insurance = amount * 0.01;
-    const upfrontTotal = interest + insurance;
-    const dailyTarget = amount * 0.05;
+    const upfrontFee = interest + insurance;
+    const upfrontGatewayFee = computeTieredGatewayFee(upfrontFee);
+    const upfrontTotalPayable = Math.ceil(upfrontFee + upfrontGatewayFee);
+
+    const dailyTarget = amount / 20;
+    const dailyGatewayFee = computeTieredGatewayFee(dailyTarget);
+    const dailyTotalDebit = Math.ceil(dailyTarget + dailyGatewayFee);
 
     document.getElementById('dispApplied').textContent = formatNaira(amount);
     document.getElementById('dispInterest').textContent = formatNaira(interest);
     document.getElementById('dispInsurance').textContent = formatNaira(insurance);
-    document.getElementById('dispUpfrontTotal').textContent = formatNaira(upfrontTotal);
-    document.getElementById('dispDailyTarget').textContent = `${formatNaira(dailyTarget)} / working day`;
+    document.getElementById('dispUpfrontGatewayFee').textContent = formatNaira(upfrontGatewayFee);
+    document.getElementById('dispUpfrontTotal').textContent = formatNaira(upfrontTotalPayable);
+    document.getElementById('dispDailyTarget').textContent = `${formatNaira(dailyTotalDebit)} / working day`;
+}
+
+function renderRepaymentCard(facility) {
+    const grid = document.getElementById('repaymentCardGrid');
+    const scoreEl = document.getElementById('repaymentScoreboard');
+    const lineAmountEl = document.getElementById('creditLineAmount');
+    const lineStatusEl = document.getElementById('creditLineStatus');
+
+    const card = Array.isArray(facility?.repaymentCard) && facility.repaymentCard.length
+        ? facility.repaymentCard
+        : Array.from({ length: 20 }, (_, i) => ({ dayNumber: i + 1, label: `WD ${i + 1}`, mark: 'PENDING' }));
+
+    const paid = card.filter(s => s.mark === 'PAID').length;
+    const missed = card.filter(s => s.mark === 'MISSED').length;
+
+    const lineBalance = Number(facility?.outstandingPrincipal ?? facility?.facilityAmount ?? 0);
+    lineAmountEl.textContent = formatNaira(lineBalance);
+    lineStatusEl.textContent = facility?.status || 'Awaiting Volume';
+    lineStatusEl.style.color = facility?.status === 'APPROVED_DISBURSED' ? '#10b981' : '#f59e0b';
+    scoreEl.textContent = `${paid} Paid • ${missed} Missed`;
+
+    grid.innerHTML = card.map(slot => {
+        const mark = String(slot.mark || 'PENDING').toUpperCase();
+        const cls = mark === 'PAID' ? 'paid' : (mark === 'MISSED' ? 'missed' : '');
+        const badge = mark === 'PAID' ? `W${slot.dayNumber}✓` : (mark === 'MISSED' ? `W${slot.dayNumber}✕` : `W${slot.dayNumber}`);
+        return `<div class="repayment-slot ${cls}" title="${slot.label || `WD ${slot.dayNumber}`}: ${mark}">${badge}</div>`;
+    }).join('');
+}
+
+async function syncSailCreditStatus() {
+    const phone = normalizePhone(document.getElementById('merchantPhone').value || localStorage.getItem('merchantPhone') || '');
+    const url = phone ? `/api/v1/credit/status/${encodeURIComponent(phone)}` : '/api/v1/credit/status';
+    try {
+        const res = await fetch(url, { cache: 'no-store', credentials: 'include' });
+        const data = await res.json().catch(() => null);
+        if (data?.status === 'success') {
+            activeFacility = data.activeFacility || data.latest || null;
+            renderRepaymentCard(activeFacility);
+        }
+    } catch (_) {
+        renderRepaymentCard(null);
+    }
 }
 
 async function hydrateMerchantIdentity() {
@@ -176,8 +263,8 @@ async function hydrateMerchantIdentity() {
                 document.getElementById('merchantDisplayName').textContent = name;
                 document.getElementById('merchantId').value = name;
             }
-            const phone = normalizePhone(merchant.phone || localStorage.getItem('merchantPhone') || '08022552528');
-            document.getElementById('merchantPhone').value = phone;
+            const phone = normalizePhone(merchant.phone || localStorage.getItem('merchantPhone') || '');
+            if (phone) document.getElementById('merchantPhone').value = phone;
             if (merchant.email) document.getElementById('merchantEmail').value = merchant.email;
         } catch (e) {
             console.warn('Session parse error:', e);
@@ -203,15 +290,51 @@ async function hydrateMerchantIdentity() {
 window.onload = async () => {
     await hydrateMerchantIdentity();
     calculateBreakdown();
+    await syncSailCreditStatus();
 };
+
+async function runSailRepayment() {
+    const btn = document.getElementById('runRepaymentBtn');
+    const noteEl = document.getElementById('creditStatusNote');
+    const merchantPhone = normalizePhone(document.getElementById('merchantPhone').value || localStorage.getItem('merchantPhone') || '');
+
+    btn.disabled = true;
+    try {
+        const res = await fetch('/api/v1/credit/repayment/run', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({
+                phone: merchantPhone,
+                merchantPhone,
+                creditId: activeFacility?.creditId || ''
+            })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data.facility) {
+            activeFacility = data.facility;
+            renderRepaymentCard(activeFacility);
+        }
+        if (data.outcome?.status === 'PAID') {
+            noteEl.textContent = `WD ${data.outcome.dayNumber} marked PAID (${formatNaira(data.outcome.totalDebit)} incl. gateway fee).`;
+        } else if (data.outcome?.status === 'MISSED') {
+            noteEl.textContent = `WD ${data.outcome.dayNumber} marked MISSED (insufficient available balance; no overdraft).`;
+        } else {
+            noteEl.textContent = data.message || 'Repayment check completed.';
+        }
+    } catch (_) {
+        noteEl.textContent = '❌ Unable to run repayment right now.';
+    }
+    btn.disabled = false;
+}
 
 async function submitCreditApplication(payUpfrontFee = false) {
     const submitBtn = document.getElementById('submitCreditBtn');
     const feeBtn = document.getElementById('payFeeBtn');
     const noteEl = document.getElementById('creditStatusNote');
 
-    const merchantName = (document.getElementById('merchantId').value || 'Tope Ogegbo').trim();
-    const merchantPhone = normalizePhone(document.getElementById('merchantPhone').value || '08022552528');
+    const merchantName = (document.getElementById('merchantId').value || 'Merchant').trim();
+    const merchantPhone = normalizePhone(document.getElementById('merchantPhone').value || localStorage.getItem('merchantPhone') || '');
     const merchantEmail = (document.getElementById('merchantEmail').value || '').trim();
     const creditAmount = Number(document.getElementById('creditAmount').value);
     const turnover = Number(document.getElementById('turnover').value || 100000);
@@ -228,8 +351,10 @@ async function submitCreditApplication(payUpfrontFee = false) {
 
     const interest = creditAmount * 0.15;
     const insurance = creditAmount * 0.01;
-    const upfrontTotal = interest + insurance;
-    const dailyTarget = creditAmount * 0.05;
+    const upfrontFee = interest + insurance;
+    const upfrontGatewayFee = computeTieredGatewayFee(upfrontFee);
+    const upfrontTotal = Math.ceil(upfrontFee + upfrontGatewayFee);
+    const dailyTarget = creditAmount / 20;
 
     try {
         const response = await fetch('/api/v1/credit/apply', {
@@ -248,6 +373,7 @@ async function submitCreditApplication(payUpfrontFee = false) {
                 settleUpfrontFee: Boolean(payUpfrontFee),
                 interest,
                 insurance,
+                upfrontGatewayFee,
                 upfrontTotal,
                 dailyTarget,
                 tenorDays: 20,
@@ -260,19 +386,22 @@ async function submitCreditApplication(payUpfrontFee = false) {
 
         if (response.ok && resData.status === 'success') {
             const fac = resData.facility || {};
+            activeFacility = fac;
+            renderRepaymentCard(activeFacility);
+
             const statusLabel = fac.status || 'PENDING_REVIEW';
             const creditId = fac.creditId || 'SAIL-PENDING';
-            noteEl.textContent = `Logged ${creditId} (${statusLabel}) • Balance: ${formatNaira(resData.balance ?? 0)}`;
+            noteEl.textContent = `Logged ${creditId} (${statusLabel}) • SAIL Credit Line: ${formatNaira(fac.outstandingPrincipal ?? creditAmount)}`;
 
             document.getElementById('modalBody').innerHTML = `
                 <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid #10b981; text-align:left;">
                     <p style="color:#10b981; font-weight:800; margin-bottom:8px;">✅ CREDIT APPLICATION RECEIVED (${statusLabel})</p>
                     <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Reference:</strong> ${creditId}</p>
-                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Merchant:</strong> ${merchantName} (${merchantPhone})</p>
-                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Facility Amount:</strong> ${formatNaira(creditAmount)}</p>
-                    <p style="font-size:0.85rem; color:#f59e0b; margin-bottom:4px;"><strong>Upfront Fee (16%):</strong> ${formatNaira(upfrontTotal)} (${fac.upfrontFeePaid ? 'Settled' : 'Pending Review'})</p>
-                    <p style="font-size:0.85rem; color:#10b981; margin-bottom:8px;"><strong>Daily Target (5%):</strong> ${formatNaira(dailyTarget)} / working day</p>
-                    <p style="font-size:0.8rem; color:#38bdf8; margin-bottom:4px;"><strong>Updated Ledger Balance:</strong> ${formatNaira(resData.balance ?? 0)}</p>
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Merchant:</strong> ${merchantName} (${merchantPhone || 'N/A'})</p>
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Facility Amount (Full Disbursement):</strong> ${formatNaira(creditAmount)}</p>
+                    <p style="font-size:0.85rem; color:#f59e0b; margin-bottom:4px;"><strong>Upfront Fee (16%):</strong> ${formatNaira(upfrontFee)} (${fac.upfrontFeePaid ? 'Settled' : 'Pending Review'})</p>
+                    <p style="font-size:0.85rem; color:#38bdf8; margin-bottom:4px;"><strong>Gateway Fee on Upfront:</strong> ${formatNaira(upfrontGatewayFee)}</p>
+                    <p style="font-size:0.85rem; color:#10b981; margin-bottom:8px;"><strong>Daily Target (5% + Fee):</strong> ${formatNaira(Math.ceil(dailyTarget + computeTieredGatewayFee(dailyTarget)))} / working day</p>
                     <p style="font-size:0.8rem; color:#94a3b8; margin-top:8px;">${resData.message || 'Application queued for review.'}</p>
                 </div>
             `;
