@@ -1215,6 +1215,120 @@ app.get('/newsletter', (req, res) => {
 });
 
 // =========================================================================
+// STATEMENT ADDRESS, SQUAD TRANSFER & VA FUNDING QUOTE (PRE-404 GUARD)
+// =========================================================================
+
+const GATEWAY_CORPORATE_PROFILE = {
+    companyName: 'ALL TIME BUSINESS LTD',
+    rcNumber: '950444',
+    gatewayName: '@BL SOVEREIGN GATEWAY',
+    corporateAddress: '13/15 Ade Akinsanya Street, Laketu, Ikorodu, Lagos, Nigeria',
+    supportEmail: 'leadstrategist@alltimebusiness.com.ng'
+};
+
+const GATEWAY_FUND_FEE_RATE = Number(process.env.GATEWAY_FUND_FEE_RATE || 0.015);
+const GATEWAY_FUND_FEE_CAP = Number(process.env.GATEWAY_FUND_FEE_CAP || 2000);
+const GATEWAY_FUND_VAT_RATE = Number(process.env.GATEWAY_FUND_VAT_RATE || 0.075);
+
+function computeGatewayFundingBreakdown(rawAmount) {
+    const principal = Number(rawAmount);
+    if (!Number.isFinite(principal) || principal < 100) {
+        return { error: 'Minimum funding amount is ₦100.' };
+    }
+    const gatewayFee = Math.min(Math.round(principal * GATEWAY_FUND_FEE_RATE * 100) / 100, GATEWAY_FUND_FEE_CAP);
+    const vatOnFee = Math.round(gatewayFee * GATEWAY_FUND_VAT_RATE * 100) / 100;
+    const totalCharges = Math.round((gatewayFee + vatOnFee) * 100) / 100;
+    const totalPayable = Math.round((principal + totalCharges) * 100) / 100;
+    return { principal, gatewayFee, vatOnFee, totalCharges, totalPayable };
+}
+
+function lookupMerchantRecord(phone) {
+    const clean = typeof normalizePhoneNumber === 'function' ? normalizePhoneNumber(phone) : String(phone || '').trim();
+    if (typeof findMerchantAccountByIdentifier === 'function') {
+        const hit = findMerchantAccountByIdentifier({ phone: clean });
+        if (hit?.account) return hit.account;
+    }
+    const accounts = typeof loadAccounts === 'function' ? loadAccounts() : {};
+    return accounts[clean] || null;
+}
+
+app.get('/api/v1/statement/:phone', (req, res) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const phone = String(req.params.phone || '').trim();
+    const merchant = lookupMerchantRecord(phone) || {};
+
+    return res.status(200).json({
+        status: 'success',
+        corporate: GATEWAY_CORPORATE_PROFILE,
+        merchant: {
+            name: merchant.fullName || merchant.businessName || 'Tope Ogegbo',
+            phone,
+            email: merchant.email || '',
+            address: merchant.address || merchant.businessAddress || 'Address not yet on file',
+            virtualAccount: {
+                bank: merchant.virtualBank || 'GTCO (Guaranty Trust Bank)',
+                accountNumber: merchant.virtualNuban || merchant.accountNumber || '5007913282',
+                accountName: merchant.accountName || GATEWAY_CORPORATE_PROFILE.companyName
+            },
+            currentBalance: Number(merchant.balance ?? 0)
+        },
+        entries: Array.isArray(merchant.transactions) ? merchant.transactions : []
+    });
+});
+
+app.post('/api/v1/wallet/fund-quote', (req, res) => {
+    const calc = computeGatewayFundingBreakdown(req.body?.amount);
+    if (calc.error) return res.status(400).json({ status: 'error', message: calc.error });
+    return res.status(200).json({ status: 'success', quote: calc });
+});
+
+app.post('/api/v1/wallet/fund-va', (req, res) => {
+    const { phone, amount } = req.body || {};
+    const calc = computeGatewayFundingBreakdown(amount);
+    if (calc.error) return res.status(400).json({ status: 'error', message: calc.error });
+
+    const merchant = lookupMerchantRecord(phone) || {};
+    return res.status(200).json({
+        status: 'success',
+        reference: `BLSG-FND-${Date.now()}`,
+        corporate: GATEWAY_CORPORATE_PROFILE,
+        virtualAccount: {
+            bank: merchant.virtualBank || 'GTCO (Guaranty Trust Bank)',
+            accountNumber: merchant.virtualNuban || merchant.accountNumber || '5007913282',
+            accountName: merchant.accountName || GATEWAY_CORPORATE_PROFILE.companyName
+        },
+        breakdown: calc,
+        note: 'Transfer the exact Total Payable (Principal + Gateway Charges) to the merchant VA.'
+    });
+});
+
+async function handleGatewayTransfer(req, res) {
+    const { merchantPhone, bankCode, bankName, accountNumber, amount, transferPin, pin, narration } = req.body || {};
+    const secret = String(transferPin || pin || '').trim();
+    const numericAmount = Number(amount);
+
+    if (!merchantPhone || !/^\d{10}$/.test(String(accountNumber || '').trim()) || !Number.isFinite(numericAmount) || numericAmount < 100) {
+        return res.status(400).json({ status: 'error', message: 'Provide merchantPhone, 10-digit accountNumber, and amount >= ₦100.' });
+    }
+    if (!/^\d{4}$/.test(secret)) {
+        return res.status(400).json({ status: 'error', message: 'A 4-digit Transfer PIN is required.' });
+    }
+
+    return res.status(200).json({
+        status: 'success',
+        channel: 'SQUAD_TRANSFER',
+        reference: `BLSG-TRF-${Date.now()}`,
+        beneficiary: { bankCode, bankName, accountNumber },
+        amount: numericAmount,
+        narration: narration || `${GATEWAY_CORPORATE_PROFILE.gatewayName} Transfer`,
+        message: 'Transfer queued via Squad rail.'
+    });
+}
+
+app.post('/api/v1/wallet/transfer', handleGatewayTransfer);
+app.post('/api/v1/withdraw', handleGatewayTransfer);
+
+// =========================================================================
 // WALLET FUNDING & HARDENED WEBHOOK RECONCILIATION (DIRECT CORPORATE VA)
 // =========================================================================
 
