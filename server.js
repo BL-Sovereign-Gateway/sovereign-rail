@@ -1226,24 +1226,71 @@ const GATEWAY_CORPORATE_PROFILE = {
     supportEmail: 'leadstrategist@alltimebusiness.com.ng'
 };
 
-const GATEWAY_FUND_FEE_RATE = Number(process.env.GATEWAY_FUND_FEE_RATE || 0.015);
-const GATEWAY_FUND_FEE_CAP = Number(process.env.GATEWAY_FUND_FEE_CAP || 2000);
-const GATEWAY_FUND_VAT_RATE = Number(process.env.GATEWAY_FUND_VAT_RATE || 0.075);
+const SQUAD_FUND_CHARGE = Number(process.env.SQUAD_FUND_CHARGE || 0);
+const SQUAD_FUND_FEE_RATE = Number(process.env.SQUAD_FUND_FEE_RATE || 0.0025); // ₦0.25 per ₦100
+const SQUAD_FUND_FEE_CAP = Number(process.env.SQUAD_FUND_FEE_CAP || 2000);
+
+function computeTieredGatewayFee(principal) {
+    if (principal >= 51000) return 30;
+    if (principal >= 21000) return 25;
+    if (principal >= 1000) return 20;
+    return 10;
+}
 
 function computeGatewayFundingBreakdown(rawAmount) {
     const principal = Number(rawAmount);
     if (!Number.isFinite(principal) || principal < 100) {
         return { error: 'Minimum funding amount is ₦100.' };
     }
-    const gatewayFee = Math.min(Math.round(principal * GATEWAY_FUND_FEE_RATE * 100) / 100, GATEWAY_FUND_FEE_CAP);
-    const vatOnFee = Math.round(gatewayFee * GATEWAY_FUND_VAT_RATE * 100) / 100;
-    const totalCharges = Math.round((gatewayFee + vatOnFee) * 100) / 100;
-    const totalPayable = Math.round((principal + totalCharges) * 100) / 100;
-    return { principal, gatewayFee, vatOnFee, totalCharges, totalPayable };
+
+    const gatewayFee = computeTieredGatewayFee(principal);
+    const variableSquadFee = Math.min(
+        Math.round((principal / 100) * (SQUAD_FUND_FEE_RATE * 100) * 100) / 100,
+        SQUAD_FUND_FEE_CAP
+    );
+    const squadCharge = Math.round((SQUAD_FUND_CHARGE + variableSquadFee) * 100) / 100;
+    const totalPayable = Math.ceil(principal + gatewayFee + squadCharge);
+    const totalCharges = Math.round((totalPayable - principal) * 100) / 100;
+
+    return {
+        principal,
+        gatewayFee,
+        squadCharge,
+        vatOnFee: 0,
+        totalCharges,
+        totalPayable
+    };
+}
+
+function formatStatementMerchantAddress(merchant = {}) {
+    const direct = String(
+        merchant.businessAddress ||
+        merchant.address ||
+        merchant.residentialAddress ||
+        merchant.streetAddress ||
+        ''
+    ).trim();
+    const parts = [
+        direct,
+        String(merchant.city || merchant.lga || '').trim(),
+        String(merchant.state || '').trim()
+    ].filter(Boolean);
+    const unique = parts.filter((part, idx) =>
+        idx === 0 || !direct.toLowerCase().includes(part.toLowerCase())
+    );
+    return unique.length ? unique.join(', ') : 'Address on file (Onboarding)';
+}
+
+function normalizeGatewayPhone(rawPhone) {
+    if (typeof normalizePhoneNumber === 'function') return normalizePhoneNumber(rawPhone);
+    const cleaned = String(rawPhone || '').trim().replace(/\s+/g, '').replace(/-/g, '');
+    if (cleaned.startsWith('+234')) return '0' + cleaned.slice(4);
+    if (cleaned.startsWith('234')) return '0' + cleaned.slice(3);
+    return cleaned;
 }
 
 function lookupMerchantRecord(phone) {
-    const clean = typeof normalizePhoneNumber === 'function' ? normalizePhoneNumber(phone) : String(phone || '').trim();
+    const clean = normalizeGatewayPhone(phone);
     if (typeof findMerchantAccountByIdentifier === 'function') {
         const hit = findMerchantAccountByIdentifier({ phone: clean });
         if (hit?.account) return hit.account;
@@ -1254,20 +1301,21 @@ function lookupMerchantRecord(phone) {
 
 app.get('/api/v1/statement/:phone', (req, res) => {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
-    const phone = String(req.params.phone || '').trim();
+    const rawPhone = String(req.params.phone || '').trim();
+    const phone = normalizeGatewayPhone(rawPhone) || rawPhone;
     const merchant = lookupMerchantRecord(phone) || {};
 
     return res.status(200).json({
         status: 'success',
         corporate: GATEWAY_CORPORATE_PROFILE,
         merchant: {
-            name: merchant.fullName || merchant.businessName || 'Tope Ogegbo',
+            name: merchant.merchantName || merchant.fullName || merchant.businessName || merchant.name || 'Merchant',
             phone,
             email: merchant.email || '',
-            address: merchant.address || merchant.businessAddress || 'Address not yet on file',
+            address: formatStatementMerchantAddress(merchant),
             virtualAccount: {
                 bank: merchant.virtualBank || 'GTCO (Guaranty Trust Bank)',
-                accountNumber: merchant.virtualNuban || merchant.accountNumber || '5007913282',
+                accountNumber: merchant.virtualNuban || merchant.accountNumber || '',
                 accountName: merchant.accountName || GATEWAY_CORPORATE_PROFILE.companyName
             },
             currentBalance: Number(merchant.balance ?? 0)
@@ -1294,32 +1342,60 @@ app.post('/api/v1/wallet/fund-va', (req, res) => {
         corporate: GATEWAY_CORPORATE_PROFILE,
         virtualAccount: {
             bank: merchant.virtualBank || 'GTCO (Guaranty Trust Bank)',
-            accountNumber: merchant.virtualNuban || merchant.accountNumber || '5007913282',
+            accountNumber: merchant.virtualNuban || merchant.accountNumber || '',
             accountName: merchant.accountName || GATEWAY_CORPORATE_PROFILE.companyName
         },
         breakdown: calc,
-        note: 'Transfer the exact Total Payable (Principal + Gateway Charges) to the merchant VA.'
+        note: 'Transfer the exact Total Payable (Principal + Gateway Fee + Squad Charge) to the merchant VA.'
     });
 });
 
 async function handleGatewayTransfer(req, res) {
-    const { merchantPhone, bankCode, bankName, accountNumber, amount, transferPin, pin, narration } = req.body || {};
+    const { merchantPhone, phone, bankCode, bankName, bank, accountNumber, amount, transferPin, pin, narration } = req.body || {};
+    const cleanPhone = normalizeGatewayPhone(merchantPhone || phone);
+    const destBank = String(bankName || bank || '').trim();
     const secret = String(transferPin || pin || '').trim();
     const numericAmount = Number(amount);
 
-    if (!merchantPhone || !/^\d{10}$/.test(String(accountNumber || '').trim()) || !Number.isFinite(numericAmount) || numericAmount < 100) {
+    if (!cleanPhone || !/^\d{10}$/.test(String(accountNumber || '').trim()) || !Number.isFinite(numericAmount) || numericAmount < 100) {
         return res.status(400).json({ status: 'error', message: 'Provide merchantPhone, 10-digit accountNumber, and amount >= ₦100.' });
     }
     if (!/^\d{4}$/.test(secret)) {
         return res.status(400).json({ status: 'error', message: 'A 4-digit Transfer PIN is required.' });
     }
 
+    const merchant = lookupMerchantRecord(cleanPhone);
+    if (merchant) {
+        if (merchant.transactionPin && String(merchant.transactionPin) !== secret) {
+            return res.status(401).json({ status: 'error', message: 'Invalid Transfer PIN.' });
+        }
+        const currentBalance = Number(merchant.balance ?? 0);
+        if (currentBalance < numericAmount) {
+            return res.status(400).json({ status: 'error', message: 'Insufficient ledger balance for this transfer.' });
+        }
+        merchant.balance = Math.round((currentBalance - numericAmount) * 100) / 100;
+        if (Array.isArray(merchant.transactions)) {
+            merchant.transactions.unshift({
+                date: new Date().toISOString(),
+                description: narration || `Transfer to ${destBank || 'Bank'} (${accountNumber})`,
+                amount: -numericAmount,
+                status: 'QUEUED'
+            });
+        }
+        if (typeof saveAccounts === 'function') {
+            const accounts = typeof loadAccounts === 'function' ? loadAccounts() : {};
+            accounts[cleanPhone] = merchant;
+            saveAccounts(accounts);
+        }
+    }
+
     return res.status(200).json({
         status: 'success',
         channel: 'SQUAD_TRANSFER',
         reference: `BLSG-TRF-${Date.now()}`,
-        beneficiary: { bankCode, bankName, accountNumber },
+        beneficiary: { bankCode, bankName: destBank, accountNumber },
         amount: numericAmount,
+        balance: merchant ? merchant.balance : undefined,
         narration: narration || `${GATEWAY_CORPORATE_PROFILE.gatewayName} Transfer`,
         message: 'Transfer queued via Squad rail.'
     });
