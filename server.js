@@ -3454,6 +3454,8 @@ app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'
 // (ONE-FIT-FOR-ALL)
 // =========================================================================
 
+const SAIL_REPAYMENT_DAYS = 20;
+
 function stripApplicationWarningPrefix(msg) {
     return String(msg || '')
         .replace(/^(?:\s*application\s+warning\s*:\s*)+/i, '')
@@ -3502,7 +3504,35 @@ function extractSailRequestedAmount(body = {}) {
     return NaN;
 }
 
-function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
+function sailTieredGatewayFee(amount) {
+    const amt = Number(amount || 0);
+    if (!Number.isFinite(amt) || amt <= 0) return 0;
+    if (typeof computeTieredGatewayFee === 'function') return roundMoney(computeTieredGatewayFee(amt));
+    if (amt >= 51000) return 30;
+    if (amt >= 21000) return 25;
+    if (amt >= 1000) return 20;
+    return 10;
+}
+
+function buildSailRepaymentCard(facilityAmount, days = SAIL_REPAYMENT_DAYS, existingCard = null) {
+    const count = Math.max(1, parseInt(days, 10) || SAIL_REPAYMENT_DAYS);
+    if (Array.isArray(existingCard) && existingCard.length === count) return existingCard;
+
+    const total = roundMoney(facilityAmount || 0);
+    const dailyTarget = roundMoney(total / count);
+
+    return Array.from({ length: count }, (_, idx) => ({
+        dayNumber: idx + 1,
+        label: `WD ${idx + 1}`,
+        expectedAmount: dailyTarget,
+        gatewayFee: sailTieredGatewayFee(dailyTarget),
+        mark: 'PENDING',
+        reference: null,
+        markedAt: null
+    }));
+}
+
+function evaluateSailCreditTerms(rawAmount, tenorDays = SAIL_REPAYMENT_DAYS) {
     const amount = parseSailFacilityAmount(rawAmount);
     const minLimit = 5000;
     const maxLimit = 100000;
@@ -3517,9 +3547,16 @@ function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
     const upfrontInterest = roundMoney(amount * 0.15);
     const upfrontInsurance = roundMoney(amount * 0.01);
     const totalUpfrontFee = roundMoney(upfrontInterest + upfrontInsurance);
-    const dailyRepaymentTarget = roundMoney(amount * 0.05);
-    const days = Math.max(1, parseInt(tenorDays, 10) || 20);
-    const netDisbursedToLedger = roundMoney(amount - totalUpfrontFee);
+    const upfrontGatewayFee = sailTieredGatewayFee(totalUpfrontFee);
+    const upfrontTotalPayable = Math.ceil(totalUpfrontFee + upfrontGatewayFee);
+
+    const days = Math.max(1, parseInt(tenorDays, 10) || SAIL_REPAYMENT_DAYS);
+    const dailyRepaymentTarget = roundMoney(amount / days);
+    const dailyGatewayFee = sailTieredGatewayFee(dailyRepaymentTarget);
+    const dailyTotalDebit = Math.ceil(dailyRepaymentTarget + dailyGatewayFee);
+
+    // Upfront fee is paid separately and never deducted from disbursement principal
+    const netDisbursedToLedger = amount;
 
     return {
         valid: true,
@@ -3528,7 +3565,11 @@ function evaluateSailCreditTerms(rawAmount, tenorDays = 20) {
         upfrontInterest,
         upfrontInsurance,
         totalUpfrontFee,
+        upfrontGatewayFee,
+        upfrontTotalPayable,
         dailyRepaymentTarget,
+        dailyGatewayFee,
+        dailyTotalDebit,
         tenorWorkingDays: days,
         repaymentStart: 'Day 2 Post-Disbursement',
         netDisbursedToLedger
@@ -3575,26 +3616,28 @@ function settleUpfrontFeeToCorporateWallet({
     terms
 }) {
     const feeAmount = roundMoney(terms.totalUpfrontFee || 0);
-    if (feeAmount <= 0) return { ok: true, feeAmount: 0 };
+    const gatewayFee = roundMoney(terms.upfrontGatewayFee || sailTieredGatewayFee(feeAmount));
+    const totalPayable = Math.ceil(feeAmount + gatewayFee);
+    if (totalPayable <= 0) return { ok: true, feeAmount: 0, gatewayFee: 0, totalPayable: 0 };
 
     const currentMerchantBal = roundMoney(merchantAccount.balance || 0);
-    if (currentMerchantBal < feeAmount) {
+    if (currentMerchantBal < totalPayable) {
         return {
             ok: false,
-            message: `Fund merchant wallet with at least ₦${formatMoneyNgn(feeAmount)} before paying the total upfront fee (current balance: ₦${formatMoneyNgn(currentMerchantBal)}).`
+            message: `Fund merchant wallet with at least ₦${formatMoneyNgn(totalPayable)} (Upfront ₦${formatMoneyNgn(feeAmount)} + Gateway Fee ₦${formatMoneyNgn(gatewayFee)}) before settling upfront charges (current balance: ₦${formatMoneyNgn(currentMerchantBal)}).`
         };
     }
 
-    const nextMerchantBal = roundMoney(currentMerchantBal - feeAmount);
+    const nextMerchantBal = roundMoney(currentMerchantBal - totalPayable);
     merchantAccount.balance = nextMerchantBal;
     appendMerchantTransaction(merchantAccount, {
         type: 'DEBIT',
         service: 'SAIL_UPFRONT_FEE_PAYMENT',
         target: CORPORATE_BENEFICIARY_ACCOUNT,
-        description: `Upfront Interest (₦${formatMoneyNgn(terms.upfrontInterest)}) + Insurance (₦${formatMoneyNgn(terms.upfrontInsurance)}) for ${creditId}`,
-        amount: feeAmount,
+        description: `Upfront Interest (₦${formatMoneyNgn(terms.upfrontInterest)}) + Insurance (₦${formatMoneyNgn(terms.upfrontInsurance)}) + Gateway Fee (₦${formatMoneyNgn(gatewayFee)}) for ${creditId}`,
+        amount: totalPayable,
         principalAmount: feeAmount,
-        gatewayCharge: 0,
+        gatewayCharge: gatewayFee,
         newBalance: nextMerchantBal,
         reference: `${creditId}-FEE`,
         status: 'SUCCESS'
@@ -3616,6 +3659,8 @@ function settleUpfrontFeeToCorporateWallet({
         ok: corpCredit.ok,
         message: corpCredit.message,
         feeAmount,
+        gatewayFee,
+        totalPayable,
         merchantBalance: nextMerchantBal,
         corporateBalance: corpCredit.balance
     };
@@ -3650,7 +3695,7 @@ async function handleSailCreditApply(req, res) {
         const rawRequested = extractSailRequestedAmount(body);
         const terms = evaluateSailCreditTerms(
             rawRequested,
-            body.tenorDays ?? body.tenor ?? 20
+            body.tenorDays ?? body.tenor ?? SAIL_REPAYMENT_DAYS
         );
 
         if (!terms.valid) {
@@ -3674,7 +3719,6 @@ async function handleSailCreditApply(req, res) {
         const nowIso = new Date().toISOString();
         const creditId = `SAIL-${Date.now()}`;
         const explicitApproval = Boolean(body.approve === true || body.approved === true || body.disburse === true);
-        // Keep initial applications PENDING_REVIEW without blocking on wallet balance unless explicitly requested
         const payUpfrontFeeNow = Boolean(
             body.payUpfrontFee === true ||
             body.pay_upfront_fee === true ||
@@ -3699,6 +3743,7 @@ async function handleSailCreditApply(req, res) {
         }
 
         const initialStatus = explicitApproval ? 'APPROVED_DISBURSED' : 'PENDING_REVIEW';
+        const repaymentCard = buildSailRepaymentCard(terms.facilityAmount, terms.tenorWorkingDays);
         const facilityRecord = {
             creditId,
             merchantPhone: activeAccount.phone || merchantKey,
@@ -3710,7 +3755,12 @@ async function handleSailCreditApply(req, res) {
             upfrontFeePaid: Boolean(upfrontSettlement && upfrontSettlement.ok),
             corporateBeneficiaryAccount: CORPORATE_BENEFICIARY_ACCOUNT,
             ...terms,
-            disbursedAmount: explicitApproval ? terms.netDisbursedToLedger : 0,
+            outstandingPrincipal: terms.facilityAmount,
+            repaymentCard,
+            repaymentPaidDays: 0,
+            repaymentMissedDays: 0,
+            gatewayFeesCollected: upfrontSettlement && upfrontSettlement.ok ? (upfrontSettlement.gatewayFee || 0) : 0,
+            disbursedAmount: explicitApproval ? terms.facilityAmount : 0,
             createdAt: nowIso,
             updatedAt: nowIso
         };
@@ -3725,7 +3775,7 @@ async function handleSailCreditApply(req, res) {
         if (explicitApproval) {
             const refreshedMap = loadAccounts();
             const refreshedAccount = refreshedMap[merchantKey] || activeAccount;
-            const payoutAmt = payUpfrontFeeNow ? terms.requestedAmount : terms.netDisbursedToLedger;
+            const payoutAmt = terms.facilityAmount;
             const nextBalance = roundMoney(Number(refreshedAccount.balance || 0) + payoutAmt);
             facilityRecord.disbursedAmount = payoutAmt;
             refreshedAccount.balance = nextBalance;
@@ -3736,7 +3786,7 @@ async function handleSailCreditApply(req, res) {
                 target: creditId,
                 amount: payoutAmt,
                 principalAmount: terms.requestedAmount,
-                gatewayCharge: payUpfrontFeeNow ? 0 : terms.totalUpfrontFee,
+                gatewayCharge: 0,
                 newBalance: nextBalance,
                 reference: creditId,
                 status: 'SUCCESS'
@@ -3751,7 +3801,8 @@ async function handleSailCreditApply(req, res) {
                 amount: payoutAmt,
                 principalAmount: terms.requestedAmount,
                 upfrontFee: terms.totalUpfrontFee,
-                netDisbursedToLedger: payoutAmt,
+                upfrontGatewayFee: terms.upfrontGatewayFee,
+                disbursedAmount: payoutAmt,
                 dailyRepaymentTarget: terms.dailyRepaymentTarget,
                 status: 'APPROVED_DISBURSED'
             });
@@ -3762,7 +3813,7 @@ async function handleSailCreditApply(req, res) {
             return res.status(201).json({
                 status: 'success',
                 ok: true,
-                message: `SAIL Credit Line (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} approved and disbursed.`,
+                message: `SAIL Credit Line (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} approved and disbursed in full.`,
                 requestedAmount: terms.requestedAmount,
                 upfrontSettlement,
                 facility: facilityRecord,
@@ -3777,7 +3828,7 @@ async function handleSailCreditApply(req, res) {
             status: 'success',
             ok: true,
             message: upfrontSettlement && upfrontSettlement.ok
-                ? `SAIL Credit Line (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} logged as PENDING_REVIEW and ₦${formatMoneyNgn(terms.totalUpfrontFee)} upfront fee settled to corporate account.`
+                ? `SAIL Credit Line (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} logged as PENDING_REVIEW and upfront fee (₦${formatMoneyNgn(upfrontSettlement.totalPayable)} incl. gateway fee) settled to corporate account.`
                 : `SAIL Credit Line request (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} logged as PENDING_REVIEW.`,
             requestedAmount: terms.requestedAmount,
             upfrontSettlement,
@@ -3807,7 +3858,14 @@ app.get(['/api/v1/credit/status', '/api/v1/credit/status/:identifier', '/api/cre
     const merchantKey = found.account?.phone || found.key || normalizePhoneNumber(extractIdentifier(req)) || '';
     const facilitiesMap = loadCreditFacilities();
     const list = merchantKey && Array.isArray(facilitiesMap[merchantKey]) ? facilitiesMap[merchantKey] : [];
-    const activeFacility = list[0] || null;
+    const activeFacility = list[0] ? {
+        ...list[0],
+        repaymentCard: buildSailRepaymentCard(
+            list[0].facilityAmount || list[0].requestedAmount || 0,
+            list[0].tenorWorkingDays || SAIL_REPAYMENT_DAYS,
+            list[0].repaymentCard
+        )
+    } : null;
 
     return res.status(200).json({
         status: 'success',
@@ -3822,6 +3880,106 @@ app.get(['/api/v1/credit/status', '/api/v1/credit/status/:identifier', '/api/cre
         activeFacility,
         facilities: list
     });
+});
+
+app.post(['/api/v1/credit/repayment/run', '/api/credit/repayment/run'], (req, res) => {
+    try {
+        const body = req.body || {};
+        const found = findSailMerchant(req, body);
+        if (!found.account || !found.key) {
+            return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
+        }
+
+        const merchantKey = found.key;
+        const facilitiesMap = loadCreditFacilities();
+        const list = Array.isArray(facilitiesMap[merchantKey]) ? facilitiesMap[merchantKey] : [];
+        if (!list.length) {
+            return res.status(404).json({ status: 'error', message: 'No SAIL Credit Line found for this merchant.' });
+        }
+
+        const creditId = String(body.creditId || '').trim();
+        const facility = creditId
+            ? (list.find((f) => String(f.creditId) === creditId) || list[0])
+            : list[0];
+
+        const card = buildSailRepaymentCard(
+            facility.facilityAmount || facility.requestedAmount || 0,
+            facility.tenorWorkingDays || SAIL_REPAYMENT_DAYS,
+            facility.repaymentCard
+        );
+        facility.repaymentCard = card;
+
+        const slot = card.find((s) => s.mark === 'PENDING');
+        if (!slot) {
+            return res.status(400).json({ status: 'error', message: 'All 20 working-day repayment slots are already marked.' });
+        }
+
+        const activeAccount = found.map[merchantKey] || found.account;
+        const currentBal = roundMoney(activeAccount.balance || 0);
+        const dailyTarget = roundMoney(facility.dailyRepaymentTarget || slot.expectedAmount || 0);
+        const gatewayFee = sailTieredGatewayFee(dailyTarget);
+        const totalDebit = Math.ceil(dailyTarget + gatewayFee);
+        const nowIso = new Date().toISOString();
+
+        if (currentBal < totalDebit) {
+            slot.mark = 'MISSED';
+            slot.markedAt = nowIso;
+            facility.repaymentMissedDays = Number(facility.repaymentMissedDays || 0) + 1;
+            facility.updatedAt = nowIso;
+            saveCreditFacilities(facilitiesMap);
+
+            return res.status(200).json({
+                status: 'warning',
+                ok: false,
+                outcome: { status: 'MISSED', dayNumber: slot.dayNumber, requiredDebit: totalDebit, availableBalance: currentBal },
+                facility,
+                balance: currentBal
+            });
+        }
+
+        const nextBalance = roundMoney(currentBal - totalDebit);
+        const txRef = `SAIL-REP-${slot.dayNumber}-${Date.now()}`;
+        const prevPrincipal = roundMoney(facility.outstandingPrincipal ?? facility.facilityAmount ?? 0);
+        const nextPrincipal = Math.max(0, roundMoney(prevPrincipal - dailyTarget));
+
+        activeAccount.balance = nextBalance;
+        slot.mark = 'PAID';
+        slot.reference = txRef;
+        slot.markedAt = nowIso;
+
+        facility.outstandingPrincipal = nextPrincipal;
+        facility.repaymentPaidDays = Number(facility.repaymentPaidDays || 0) + 1;
+        facility.gatewayFeesCollected = roundMoney(Number(facility.gatewayFeesCollected || 0) + gatewayFee);
+        facility.status = nextPrincipal <= 0 ? 'REPAID' : facility.status;
+        facility.updatedAt = nowIso;
+
+        appendMerchantTransaction(activeAccount, {
+            type: 'DEBIT',
+            service: 'SAIL_CREDIT_DAILY_REPAYMENT',
+            target: facility.creditId,
+            amount: totalDebit,
+            principalAmount: dailyTarget,
+            gatewayCharge: gatewayFee,
+            newBalance: nextBalance,
+            reference: txRef,
+            status: 'SUCCESS'
+        });
+
+        found.map[merchantKey] = activeAccount;
+        saveAccounts(found.map);
+        saveCreditFacilities(facilitiesMap);
+
+        return res.status(200).json({
+            status: 'success',
+            ok: true,
+            outcome: { status: 'PAID', dayNumber: slot.dayNumber, dailyTarget, gatewayFee, totalDebit, reference: txRef },
+            facility,
+            balance: nextBalance
+        });
+    } catch (err) {
+        console.error('❌ SAIL Repayment Error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Unable to process SAIL repayment.' });
+    }
 });
 
 app.get(['/api/v1/credit/applications', '/api/v1/credit/requests', '/api/credit/applications'], (req, res) => {
@@ -3901,6 +4059,12 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
         const safeRequested = Number.isFinite(exactRequested) ? exactRequested : 0;
         facility.requestedAmount = safeRequested;
         facility.facilityAmount = safeRequested;
+        facility.outstandingPrincipal = safeRequested;
+        facility.repaymentCard = buildSailRepaymentCard(
+            safeRequested,
+            facility.tenorWorkingDays || SAIL_REPAYMENT_DAYS,
+            facility.repaymentCard
+        );
 
         const nowIso = new Date().toISOString();
         facility.status = decision;
@@ -3912,7 +4076,7 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
         const activeAccount = found.account || {};
 
         if (decision === 'APPROVED_DISBURSED' && found.account) {
-            const payoutAmt = roundMoney(facility.netDisbursedToLedger ?? safeRequested);
+            const payoutAmt = safeRequested;
             const nextBalance = roundMoney(Number(activeAccount.balance || 0) + payoutAmt);
 
             facility.disbursedAmount = payoutAmt;
@@ -3924,7 +4088,7 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
                 target: facility.creditId,
                 amount: payoutAmt,
                 principalAmount: safeRequested,
-                gatewayCharge: roundMoney(facility.totalUpfrontFee || 0),
+                gatewayCharge: 0,
                 newBalance: nextBalance,
                 reference: facility.creditId,
                 status: 'SUCCESS'
@@ -3963,7 +4127,7 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
         return res.status(200).json({
             status: 'success',
             ok: true,
-            message: `Credit request ${facility.creditId} for ₦${formatMoneyNgn(safeRequested)} marked as ${decision === 'APPROVED_DISBURSED' ? 'APPROVED' : 'REJECTED'}.`,
+            message: `Credit request ${facility.creditId} for ₦${formatMoneyNgn(safeRequested)} marked as ${decision === 'APPROVED_DISBURSED' ? 'APPROVED (Full Principal)' : 'REJECTED'}.`,
             facility,
             balance: roundMoney(activeAccount.balance || 0)
         });
