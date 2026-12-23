@@ -1245,6 +1245,15 @@ function applyCanonicalGatewayHeaders(req, res, next) {
 
 app.use(applyCanonicalGatewayHeaders);
 
+app.use((req, res, next) => {
+    const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
+    if (req.method === 'GET' && forwardedHost.endsWith('.up.railway.app')) {
+        const target = `${GATEWAY_CORPORATE_PROFILE.portalUrl}${req.originalUrl || '/dashboard'}`;
+        return res.redirect(301, target);
+    }
+    next();
+});
+
 const SQUAD_FUND_CHARGE = Number(process.env.SQUAD_FUND_CHARGE || 0);
 const SQUAD_FUND_FEE_RATE = Number(process.env.SQUAD_FUND_FEE_RATE || 0.0025); // ₦0.25 per ₦100
 const SQUAD_FUND_FEE_CAP = Number(process.env.SQUAD_FUND_FEE_CAP || 1000);
