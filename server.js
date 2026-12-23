@@ -1309,7 +1309,7 @@ function settleInboundVaCredit({
         merchant.transactions = Array.isArray(merchant.transactions) ? merchant.transactions : [];
 
         const vaAcct = merchant.virtualNuban || merchant.accountNumber || '';
-        const corpAcct = GATEWAY_CORPORATE_PROFILE.corporateBank.accountNumber;
+        const corpAcct = GATEWAY_CORPORATE_PROFILE?.corporateBank?.accountNumber || '3006003043';
 
         merchant.transactions.unshift({
             date: new Date().toISOString(),
@@ -1358,6 +1358,52 @@ function settleInboundVaCredit({
         };
     });
 }
+
+// Explicit route registrations (place before final 404 catch-all)
+app.post('/api/v1/wallet/fund-quote', (req, res) => {
+    const calc = computeGatewayFundingBreakdown(req.body?.amount);
+    if (calc.error) return res.status(400).json({ status: 'error', message: calc.error });
+    return res.status(200).json({ status: 'success', quote: calc });
+});
+
+app.post('/api/v1/wallet/fund-va', (req, res) => {
+    const { phone, amount } = req.body || {};
+    const calc = computeGatewayFundingBreakdown(amount);
+    if (calc.error) return res.status(400).json({ status: 'error', message: calc.error });
+
+    const merchant = lookupMerchantRecord(phone) || {};
+    return res.status(200).json({
+        status: 'success',
+        reference: `BLSG-FND-${Date.now()}`,
+        corporate: GATEWAY_CORPORATE_PROFILE,
+        virtualAccount: {
+            bank: merchant.virtualBank || 'GTCO (Guaranty Trust Bank)',
+            accountNumber: merchant.virtualNuban || merchant.accountNumber || '',
+            accountName: merchant.accountName || GATEWAY_CORPORATE_PROFILE?.companyName || 'ALL TIME BUSINESS LTD'
+        },
+        breakdown: calc,
+        note: 'Transfer the exact Total Payable (Principal + Gateway Fee + Squad Charge) to the merchant VA so full Principal credits the ledger.'
+    });
+});
+
+app.post('/api/v1/wallet/settle-va', async (req, res) => {
+    const { phone, reference, grossAmount, squadFee, settledAmount, mode } = req.body || {};
+    if (!phone || (!grossAmount && !settledAmount)) {
+        return res.status(400).json({ status: 'error', message: 'Provide phone and grossAmount (or settledAmount).' });
+    }
+    const result = await settleInboundVaCredit({
+        phone,
+        reference,
+        grossAmount,
+        squadFee,
+        settledAmount,
+        mode: mode || 'DIRECT_VA'
+    });
+    if (result.error) {
+        return res.status(404).json({ status: 'error', message: result.error });
+    }
+    return res.status(200).json({ status: 'success', ...result });
+});
 
 // =========================================================================
 // WALLET FUNDING & HARDENED WEBHOOK RECONCILIATION (DIRECT CORPORATE VA)
