@@ -1223,7 +1223,7 @@ const GATEWAY_CORPORATE_PROFILE = {
     rcNumber: '950444',
     gatewayName: '@BL SOVEREIGN GATEWAY',
     corporateAddress: '14 Jinadu Odesanya Street, off Wera Palace, Eyita, Ikorodu, Lagos, Nigeria',
-    supportEmail: 'leadstrategist@alltimebusiness.com.ng'
+    supportEmail: 'compliance@alltimebusiness.com.ng'
 };
 
 const SQUAD_FUND_CHARGE = Number(process.env.SQUAD_FUND_CHARGE || 0);
