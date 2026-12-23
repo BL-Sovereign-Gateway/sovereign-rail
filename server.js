@@ -1222,28 +1222,9 @@ const GATEWAY_CORPORATE_PROFILE = {
     companyName: 'ALL TIME BUSINESS LTD',
     rcNumber: '950444',
     gatewayName: '@BL SOVEREIGN GATEWAY',
-    portalUrl: 'https://www.alltimebusiness.com.ng',
-    apiUrl: 'https://www.alltimebusiness.com.ng',
     corporateAddress: '14 Jinadu Odesanya Street, off Wera Palace, Eyita, Ikorodu, Lagos, Nigeria',
     supportEmail: 'compliance@alltimebusiness.com.ng'
 };
-
-const CANONICAL_GATEWAY_ORIGINS = new Set([
-    'https://www.alltimebusiness.com.ng',
-    'https://alltimebusiness.com.ng'
-]);
-
-function applyCanonicalGatewayHeaders(req, res, next) {
-    const origin = String(req.headers.origin || '').trim();
-    if (CANONICAL_GATEWAY_ORIGINS.has(origin)) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Vary', 'Origin');
-    }
-    res.setHeader('X-Gateway-Portal', GATEWAY_CORPORATE_PROFILE.portalUrl);
-    next();
-}
-
-app.use(applyCanonicalGatewayHeaders);
 
 const SQUAD_FUND_CHARGE = Number(process.env.SQUAD_FUND_CHARGE || 0);
 const SQUAD_FUND_FEE_RATE = Number(process.env.SQUAD_FUND_FEE_RATE || 0.0025); // ₦0.25 per ₦100
@@ -1749,7 +1730,6 @@ async function handleGatewayTransfer(req, res) {
             const errBody = {
                 status: 'error',
                 reference: transferRef,
-                portalUrl: GATEWAY_CORPORATE_PROFILE.portalUrl,
                 amount: numericAmount,
                 gatewayCharge: transferGatewayFee,
                 totalDebited: 0,
@@ -1788,7 +1768,6 @@ async function handleGatewayTransfer(req, res) {
             status: 'success',
             channel: 'SQUAD_TRANSFER',
             reference: transferRef,
-            portalUrl: GATEWAY_CORPORATE_PROFILE.portalUrl,
             beneficiary: {
                 bankCode: resolvedBankCode,
                 bankName: destBank,
