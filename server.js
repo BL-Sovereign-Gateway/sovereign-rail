@@ -1271,6 +1271,13 @@ function roundNaira(val) {
     return Math.round(Number(val || 0) * 100) / 100;
 }
 
+function formatNairaPlain(val) {
+    return Number(val || 0).toLocaleString('en-NG', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+    });
+}
+
 function withTransferLock(key, fn) {
     const lockKey = String(key || 'global');
     const prev = gatewayTransferLocks.get(lockKey) || Promise.resolve();
@@ -1285,9 +1292,10 @@ function withTransferLock(key, fn) {
 }
 
 function computeTieredGatewayFee(principal) {
-    if (principal >= 51000) return 30;
-    if (principal >= 21000) return 25;
-    if (principal >= 1000) return 20;
+    const amt = Number(principal || 0);
+    if (amt >= 51000) return 30;
+    if (amt >= 21000) return 25;
+    if (amt >= 1000) return 20;
     return 10;
 }
 
@@ -1393,6 +1401,38 @@ function saveMerchantEntry(entry, fallbackKey, merchant) {
         accounts[targetKey] = merchant;
     }
     saveAccounts(accounts);
+}
+
+function readCachedTransferResult(idemKey) {
+    if (!idemKey) return null;
+    if (gatewayTransferResults.has(idemKey)) return gatewayTransferResults.get(idemKey);
+    if (typeof loadProcessedTxns === 'function') {
+        const processed = loadProcessedTxns() || {};
+        const hit = processed[idemKey];
+        if (hit?.transferResponse) {
+            return {
+                statusCode: hit.transferStatusCode || 200,
+                body: hit.transferResponse
+            };
+        }
+    }
+    return null;
+}
+
+function cacheTransferResult(idemKey, statusCode, body, extra = {}) {
+    if (!idemKey) return;
+    gatewayTransferResults.set(idemKey, { statusCode, body });
+    if (typeof loadProcessedTxns === 'function' && typeof saveProcessedTxns === 'function') {
+        const processed = loadProcessedTxns() || {};
+        processed[idemKey] = {
+            ...(processed[idemKey] || {}),
+            transferStatusCode: statusCode,
+            transferResponse: body,
+            ...extra,
+            updatedAt: new Date().toISOString()
+        };
+        saveProcessedTxns(processed);
+    }
 }
 
 async function resolveSquadBeneficiary({ bankCode, bankName, accountNumber }) {
@@ -1601,15 +1641,18 @@ async function handleGatewayTransfer(req, res) {
         return res.status(400).json({ status: 'error', message: `Unsupported or missing bank code for ${destBank || 'destination bank'}.` });
     }
 
-    if (idemKey && gatewayTransferResults.has(idemKey)) {
-        const cached = gatewayTransferResults.get(idemKey);
-        return res.status(cached.statusCode).json({ ...cached.body, duplicate: true });
+    const transferGatewayFee = computeTieredGatewayFee(numericAmount);
+    const totalDebitAmount = roundNaira(numericAmount + transferGatewayFee);
+
+    const cachedBeforeLock = readCachedTransferResult(idemKey);
+    if (cachedBeforeLock) {
+        return res.status(cachedBeforeLock.statusCode).json({ ...cachedBeforeLock.body, duplicate: true });
     }
 
     return withTransferLock(cleanPhone, async () => {
-        if (idemKey && gatewayTransferResults.has(idemKey)) {
-            const cached = gatewayTransferResults.get(idemKey);
-            return res.status(cached.statusCode).json({ ...cached.body, duplicate: true });
+        const cachedInLock = readCachedTransferResult(idemKey);
+        if (cachedInLock) {
+            return res.status(cachedInLock.statusCode).json({ ...cachedInLock.body, duplicate: true });
         }
 
         const transferRef = idemKey || `BLSG-TRF-${Date.now()}`;
@@ -1622,17 +1665,22 @@ async function handleGatewayTransfer(req, res) {
                 return res.status(401).json({ status: 'error', message: 'Invalid Transfer PIN.' });
             }
             const currentBalance = Number(merchant.balance ?? 0);
-            if (currentBalance < numericAmount) {
-                return res.status(400).json({ status: 'error', message: 'Insufficient ledger balance for this transfer.' });
+            if (currentBalance < totalDebitAmount) {
+                return res.status(400).json({
+                    status: 'error',
+                    message: `Insufficient ledger balance. Need ₦${formatNairaPlain(totalDebitAmount)} (₦${formatNairaPlain(numericAmount)} + ₦${formatNairaPlain(transferGatewayFee)} gateway fee).`
+                });
             }
 
-            merchant.balance = roundNaira(currentBalance - numericAmount);
+            merchant.balance = roundNaira(currentBalance - totalDebitAmount);
             merchant.transactions = Array.isArray(merchant.transactions) ? merchant.transactions : [];
             txEntry = {
                 date: new Date().toISOString(),
                 reference: transferRef,
                 description: narration || `Transfer to ${accountName || destBank || 'Bank'} (${cleanAcct})`,
-                amount: -numericAmount,
+                amount: -totalDebitAmount,
+                principalAmount: numericAmount,
+                gatewayCharge: transferGatewayFee,
                 status: 'QUEUED'
             };
             merchant.transactions.unshift(txEntry);
@@ -1652,7 +1700,7 @@ async function handleGatewayTransfer(req, res) {
             if (merchant) {
                 const latestEntry = lookupMerchantEntry(cleanPhone);
                 const latestMerchant = latestEntry.account || merchant;
-                latestMerchant.balance = roundNaira(Number(latestMerchant.balance ?? 0) + numericAmount);
+                latestMerchant.balance = roundNaira(Number(latestMerchant.balance ?? 0) + totalDebitAmount);
                 latestMerchant.transactions = Array.isArray(latestMerchant.transactions) ? latestMerchant.transactions : [];
                 const existingTx = latestMerchant.transactions.find((t) => t.reference === transferRef);
                 if (existingTx) {
@@ -1669,6 +1717,9 @@ async function handleGatewayTransfer(req, res) {
                     type: 'GATEWAY_TRANSFER',
                     merchantPhone: cleanPhone,
                     amount: numericAmount,
+                    principalAmount: numericAmount,
+                    gatewayCharge: transferGatewayFee,
+                    totalDebitAmount,
                     bankCode: resolvedBankCode,
                     accountNumber: cleanAcct,
                     status: 'REVERSED',
@@ -1679,9 +1730,12 @@ async function handleGatewayTransfer(req, res) {
             const errBody = {
                 status: 'error',
                 reference: transferRef,
+                amount: numericAmount,
+                gatewayCharge: transferGatewayFee,
+                totalDebited: 0,
                 message: payoutResult.message || 'Squad transfer failed; ledger balance refunded.'
             };
-            if (idemKey) gatewayTransferResults.set(idemKey, { statusCode: 502, body: errBody });
+            cacheTransferResult(idemKey, 502, errBody, { status: 'REVERSED' });
             return res.status(502).json(errBody);
         }
 
@@ -1701,6 +1755,9 @@ async function handleGatewayTransfer(req, res) {
                 type: 'GATEWAY_TRANSFER',
                 merchantPhone: cleanPhone,
                 amount: numericAmount,
+                principalAmount: numericAmount,
+                gatewayCharge: transferGatewayFee,
+                totalDebitAmount,
                 bankCode: resolvedBankCode,
                 accountNumber: cleanAcct,
                 status: payoutResult.status || 'PROCESSING'
@@ -1718,11 +1775,13 @@ async function handleGatewayTransfer(req, res) {
                 accountName: accountName || undefined
             },
             amount: numericAmount,
+            gatewayCharge: transferGatewayFee,
+            totalDebited: totalDebitAmount,
             balance: merchant ? lookupMerchantEntry(cleanPhone).account?.balance : undefined,
             narration: narration || `${GATEWAY_CORPORATE_PROFILE.gatewayName} Transfer`,
             message: payoutResult.message || 'Transfer queued via Squad rail.'
         };
-        if (idemKey) gatewayTransferResults.set(idemKey, { statusCode: 200, body: okBody });
+        cacheTransferResult(idemKey, 200, okBody, { status: payoutResult.status || 'PROCESSING' });
         return res.status(200).json(okBody);
     });
 }
