@@ -3409,6 +3409,15 @@ app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'
 // (ONE-FIT-FOR-ALL — ALIGNED WITH PERSISTENT LEDGER & ACTIVE-LOAN GUARD)
 // =========================================================================
 
+const SAIL_REPAYMENT_DAYS = 20;
+
+var SAIL_DATA_DIR =
+    process.env.CREDIT_DATA_DIR ||
+    process.env.RAILWAY_VOLUME_MOUNT_PATH ||
+    (fs.existsSync('/data') ? '/data' : path.join(__dirname, 'data'));
+
+var SAIL_FACILITIES_FILE = path.join(SAIL_DATA_DIR, 'sail_credit_facilities.json');
+
 const BLOCKING_SAIL_STATUSES = new Set([
     'PENDING',
     'PENDING_REVIEW',
@@ -3419,6 +3428,21 @@ const BLOCKING_SAIL_STATUSES = new Set([
     'ACTIVE',
     'OVERDUE'
 ]);
+
+function getSailStoragePaths() {
+    const baseDir =
+        process.env.CREDIT_DATA_DIR ||
+        process.env.RAILWAY_VOLUME_MOUNT_PATH ||
+        (fs.existsSync('/data') ? '/data' : path.join(__dirname, 'data'));
+
+    SAIL_DATA_DIR = baseDir;
+    SAIL_FACILITIES_FILE = path.join(baseDir, 'sail_credit_facilities.json');
+
+    return {
+        baseDir,
+        facilitiesFile: SAIL_FACILITIES_FILE
+    };
+}
 
 function roundMoney(val) {
     return Math.round(Number(val || 0) * 100) / 100;
@@ -3432,16 +3456,18 @@ function formatMoneyNgn(val) {
 }
 
 function ensureSailStorageDir() {
-    if (!fs.existsSync(SAIL_DATA_DIR)) {
-        fs.mkdirSync(SAIL_DATA_DIR, { recursive: true });
+    const { baseDir } = getSailStoragePaths();
+    if (!fs.existsSync(baseDir)) {
+        fs.mkdirSync(baseDir, { recursive: true });
     }
 }
 
 function readSailFacilitiesFromDisk() {
     try {
+        const { facilitiesFile } = getSailStoragePaths();
         ensureSailStorageDir();
-        if (!fs.existsSync(SAIL_FACILITIES_FILE)) return {};
-        const raw = fs.readFileSync(SAIL_FACILITIES_FILE, 'utf8');
+        if (!fs.existsSync(facilitiesFile)) return {};
+        const raw = fs.readFileSync(facilitiesFile, 'utf8');
         const parsed = JSON.parse(raw || '{}');
         return parsed && typeof parsed === 'object' ? parsed : {};
     } catch (err) {
@@ -3451,10 +3477,11 @@ function readSailFacilitiesFromDisk() {
 }
 
 function writeSailFacilitiesToDisk(map) {
+    const { facilitiesFile } = getSailStoragePaths();
     ensureSailStorageDir();
-    const tmpFile = `${SAIL_FACILITIES_FILE}.tmp`;
+    const tmpFile = `${facilitiesFile}.tmp`;
     fs.writeFileSync(tmpFile, JSON.stringify(map, null, 2), 'utf8');
-    fs.renameSync(tmpFile, SAIL_FACILITIES_FILE);
+    fs.renameSync(tmpFile, facilitiesFile);
 }
 
 function getSailFacilitiesMap() {
