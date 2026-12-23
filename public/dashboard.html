@@ -245,22 +245,9 @@
             background: rgba(56, 189, 248, 0.05);
         }
 
-        .product-icon {
-            font-size: 2rem;
-        }
-
-        .product-name {
-            font-size: 0.95rem;
-            font-weight: 700;
-            color: #f1f5f9;
-        }
-
-        .product-desc {
-            font-size: 0.75rem;
-            color: #94a3b8;
-            margin-top: 4px;
-            font-weight: 400;
-        }
+        .product-icon { font-size: 2rem; }
+        .product-name { font-size: 0.95rem; font-weight: 700; color: #f1f5f9; }
+        .product-desc { font-size: 0.75rem; color: #94a3b8; margin-top: 4px; font-weight: 400; }
 
         /* FOOTER */
         .footer {
@@ -300,8 +287,8 @@
 
     <ul class="nav-links">
         <li class="nav-item"><a href="/dashboard" class="active">📊 Dashboard Desk</a></li>
-        <li class="nav-item"><a href="/vtu-support">📞 Buy Airtime & Data</a></li>
-        <li class="nav-item"><a href="/bill-payments">💡 Cable TV & Electricity</a></li>
+        <li class="nav-item"><a href="/vtu-support">📞 Buy Airtime &amp; Data</a></li>
+        <li class="nav-item"><a href="/bill-payments">💡 Cable TV &amp; Electricity</a></li>
         <li class="nav-item"><a href="/education-support">🎓 Education Support</a></li>
         <li class="nav-item"><a href="/betting-topup">🎮 Betting Topup</a></li>
         <li class="nav-item"><a href="/newsletter">📰 Newsletter</a></li>
@@ -357,13 +344,13 @@
     </div>
 
     <!-- VTU, BILLS & FINANCIAL PRODUCTS -->
-    <div class="section-title">VTU, Bills & Financial Products</div>
+    <div class="section-title">VTU, Bills &amp; Financial Products</div>
     <div class="products-grid">
         <div class="product-card" onclick="openAjoExpressModal()" style="cursor: pointer;">
             <div class="product-icon">🏺</div>
             <div>
                 <div class="product-name">AJO EXPRESS</div>
-                <div class="product-desc">Ajo / Esusu Digital Thrift & Micro-Contributions</div>
+                <div class="product-desc">Ajo / Esusu Digital Thrift &amp; Micro-Contributions</div>
             </div>
         </div>
         <a href="/education-support" class="product-card">
@@ -381,7 +368,7 @@
         <a href="#" class="product-card" onclick="openStocksModal(event)">
             <div class="product-icon">📈</div>
             <div>
-                <div class="product-name">Buy Stocks & Equity</div>
+                <div class="product-name">Buy Stocks &amp; Equity</div>
             </div>
         </a>
     </div>
@@ -407,7 +394,7 @@ const MASKED_BALANCE_TEXT = '₦••••••••';
 const CORPORATE_DEFAULTS = {
     companyName: 'ALL TIME BUSINESS LTD',
     rcNumber: '950444',
-    corporateAddress: '13/15 Ade Akinsanya Street, Laketu, Ikorodu, Lagos, Nigeria'
+    corporateAddress: '14 Jinadu Odesanya Street, off Wera Palace, Eyita, Ikorodu, Lagos, Nigeria'
 };
 
 const SQUAD_FALLBACK_CHARGE = 0;
@@ -443,16 +430,12 @@ const NIGERIAN_BANKS = [
     "Solid Allianze Microfinance Bank"
 ];
 
-// =========================================================================
-// 🛡️ SERVER.JS ALIGNMENT, SESSION SYNC & CRASH GUARDS
-// =========================================================================
-
 window.addEventListener('error', (event) => {
-    console.warn('🛡️ Dashboard runtime error guarded:', event?.message || event);
+    console.warn('Dashboard runtime error guarded:', event?.message || event);
 });
 
 window.addEventListener('unhandledrejection', (event) => {
-    console.warn('🛡️ Dashboard promise rejection guarded:', event?.reason || event);
+    console.warn('Dashboard promise rejection guarded:', event?.reason || event);
 });
 
 async function dashFetchFirst(urls, init = undefined) {
@@ -471,17 +454,17 @@ async function dashFetchFirst(urls, init = undefined) {
     return null;
 }
 
-function postServerJson(urls, payload) {
+function postServerJson(urls, payload, extraHeaders = {}) {
     return dashFetchFirst(urls, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...extraHeaders },
         body: JSON.stringify(payload || {})
     });
 }
 
 function normalizePhone(rawPhone) {
     if (!rawPhone) return '';
-    let cleaned = String(rawPhone).trim().replace(/\s+/g, '').replace(/-/g, '');
+    const cleaned = String(rawPhone).trim().replace(/\s+/g, '').replace(/-/g, '');
     if (cleaned.startsWith('+234')) return '0' + cleaned.slice(4);
     if (cleaned.startsWith('234')) return '0' + cleaned.slice(3);
     return cleaned;
@@ -642,6 +625,7 @@ async function syncGatewayLedgerBalance(options = {}) {
     if (normSessionPhone) {
         const encPhone = encodeURIComponent(normSessionPhone);
         endpoints.unshift(
+            `/api/v1/statement/${encPhone}`,
             `/api/v1/merchant/balance/${encPhone}`,
             `/api/merchant/balance/${encPhone}`,
             `/api/v1/merchant/balance?phone=${encPhone}`
@@ -650,12 +634,13 @@ async function syncGatewayLedgerBalance(options = {}) {
 
     const data = await dashFetchFirst(endpoints);
     if (data?.status === 'success') {
-        const rawBal = data.balance ?? data.ledgerBalance ?? data.walletBalance ?? data.merchant?.balance;
+        const stmtVa = data.merchant?.virtualAccount || {};
+        const rawBal = data.merchant?.currentBalance ?? data.balance ?? data.ledgerBalance ?? data.walletBalance ?? data.merchant?.balance;
         if (typeof rawBal !== 'undefined' && rawBal !== null && Number.isFinite(Number(rawBal))) {
             resolvedBalance = Number(rawBal);
         }
-        resolvedNuban = data.virtualNuban || data.accountNumber || data.merchant?.virtualNuban || resolvedNuban;
-        resolvedBank = data.virtualBank || data.bankName || data.merchant?.virtualBank || resolvedBank;
+        resolvedNuban = stmtVa.accountNumber || data.virtualNuban || data.accountNumber || data.merchant?.virtualNuban || resolvedNuban;
+        resolvedBank = stmtVa.bank || data.virtualBank || data.bankName || data.merchant?.virtualBank || resolvedBank;
         serverMerchant = data.merchant || null;
     }
 
@@ -743,7 +728,7 @@ function setup5MinIdleTimer() {
     idleTimer = setTimeout(autoLockSession, 300000);
     ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'].forEach(evt => {
         window.removeEventListener(evt, resetIdleTimer);
-        window.addEventListener(evt, resetIdleTimer);
+        window.addEventListener(evt, resetIdleTimer, { passive: true });
     });
 }
 
@@ -799,9 +784,10 @@ function refreshLedgerDisplay() {
 }
 
 function computeTieredGatewayFee(principal) {
-    if (principal >= 51000) return 30;
-    if (principal >= 21000) return 25;
-    if (principal >= 1000) return 20;
+    const amt = Number(principal || 0);
+    if (amt >= 51000) return 30;
+    if (amt >= 21000) return 25;
+    if (amt >= 1000) return 20;
     return 10;
 }
 
@@ -821,14 +807,7 @@ async function computeLocalFundQuote(rawAmount) {
     const totalPayable = Math.ceil(principal + gatewayFee + squadCharge);
     const totalCharges = Math.round((totalPayable - principal) * 100) / 100;
 
-    return {
-        principal,
-        gatewayFee,
-        squadCharge,
-        vatOnFee: 0,
-        totalCharges,
-        totalPayable
-    };
+    return { principal, gatewayFee, squadCharge, vatOnFee: 0, totalCharges, totalPayable };
 }
 
 async function refreshFundQuotePreview() {
@@ -838,18 +817,17 @@ async function refreshFundQuotePreview() {
 
     const amt = Number(input.value || 0);
     if (!Number.isFinite(amt) || amt < 100) {
-        preview.innerHTML = 'Enter at least ₦100 to auto-calculate gateway & Squad charges.';
+        preview.innerHTML = 'Enter at least ₦100 to auto-calculate gateway &amp; Squad charges.';
         return;
     }
 
     const q = await computeLocalFundQuote(amt);
     if (!q) return;
 
-    const squadFee = Number(q.squadCharge ?? 0);
     preview.innerHTML = `
         <div>Principal: <b>${formatNaira(q.principal)}</b></div>
         <div>Gateway Fee: <b style="color:#f59e0b;">${formatNaira(q.gatewayFee)}</b></div>
-        <div>Squad Charge (₦0.25/₦100): <b style="color:#f59e0b;">${formatNaira(squadFee)}</b></div>
+        <div>Squad Charge (₦0.25/₦100): <b style="color:#f59e0b;">${formatNaira(Number(q.squadCharge ?? 0))}</b></div>
         <div style="margin-top:4px;color:#10b981;">Total to Pay into VA: <b>${formatNaira(q.totalPayable)}</b></div>
     `;
 }
@@ -923,7 +901,7 @@ function openWithdrawModal() {
         '💸 TRANSFER FUNDS FROM LEDGER',
         `
         <div class="form-group">
-            <label>Search & Select Destination Bank (${NIGERIAN_BANKS.length} Banks)</label>
+            <label>Search &amp; Select Destination Bank (${NIGERIAN_BANKS.length} Banks)</label>
             <input type="text" id="withdrawBankSearch" placeholder="Type bank name (e.g. OPay, GTBank, Moniepoint, TAJBank)..." oninput="filterWithdrawBanks(this.value)" style="margin-bottom:8px;">
             <select id="withdrawBank">${NIGERIAN_BANKS.map(b => `<option value="${b}">${b}</option>`).join('')}</select>
         </div>
@@ -940,14 +918,16 @@ async function processWithdrawal() {
     const acct = (document.getElementById('withdrawAcct')?.value || '').trim();
     const amt = parseFloat(document.getElementById('withdrawAmount')?.value || 0);
     const pin = (document.getElementById('withdrawPin')?.value || '').trim();
-    if (!bank || acct.length !== 10 || isNaN(amt) || amt <= 0) {
-        return alert('Please select a bank and enter a valid 10-digit account number and transfer amount.');
+    if (!bank || !/^\d{10}$/.test(acct) || isNaN(amt) || amt < 100) {
+        return alert('Please select a bank and enter a valid 10-digit account number and transfer amount (min ₦100).');
     }
 
     const phone = getMerchantIdentifier();
+    const idempotencyKey = `BLSG-TRF-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const resp = await postServerJson(
         ['/api/v1/wallet/transfer', '/api/v1/merchant/withdraw', '/api/v1/withdraw', '/api/withdraw'],
-        { merchantPhone: phone, phone, bankName: bank, bank, accountNumber: acct, amount: amt, transferPin: pin, pin }
+        { merchantPhone: phone, phone, bankName: bank, bank, accountNumber: acct, amount: amt, transferPin: pin, pin, idempotencyKey },
+        { 'Idempotency-Key': idempotencyKey }
     );
     if (resp && resp.status === 'error') return alert(resp.message || 'Transfer could not be completed.');
 
@@ -1048,32 +1028,18 @@ async function downloadBankStatement() {
     );
 }
 
-// =========================================================================
-// 🏺 AJO EXPRESS — MY AJO SPACE (ONE-FIT-FOR-ALL)
-// =========================================================================
-
 function ajoStatusCopy(status) {
     const code = String(status || '').toUpperCase();
-    if (code === 'MARKED_PAID') {
-        return { headline: 'Sharp! Today’s Ajo drop locked in.', detail: 'Your thrift box moved up with zero hidden cuts.' };
-    }
-    if (code === 'MARKED_MISSED') {
-        return { headline: 'No wahala—balance no reach today.', detail: 'Skipped cleanly with zero minus/overdraft. Fund your VA and retry.' };
-    }
-    if (code === 'READY_FOR_PAYOUT') {
-        return { headline: 'Cycle complete! Your Ajo bag is full.', detail: 'Ready to cash out with 0% early-exit cut.' };
-    }
-    return { headline: 'Small drop every day, big relief at month-end.', detail: 'Your free wallet stays yours until you approve a debit or payout.' };
+    if (code === 'MARKED_PAID') return { headline: 'Sharp! Today’s Ajo drop locked in.' };
+    if (code === 'MARKED_MISSED') return { headline: 'No wahala—balance no reach today.' };
+    if (code === 'READY_FOR_PAYOUT') return { headline: 'Cycle complete! Your Ajo bag is full.' };
+    return { headline: 'Small drop every day, big relief at month-end.' };
 }
 
 function ajoTieredGatewayFee(amount) {
     const amt = Number(amount || 0);
     if (!Number.isFinite(amt) || amt <= 0) return 0;
-    if (typeof computeTieredGatewayFee === 'function') return computeTieredGatewayFee(amt);
-    if (amt >= 51000) return 30;
-    if (amt >= 21000) return 25;
-    if (amt >= 1000) return 20;
-    return 10;
+    return computeTieredGatewayFee(amt);
 }
 
 function ajoComputeEarlyExitBreakdown(memberPool, firstContribution = 0) {
@@ -1083,15 +1049,7 @@ function ajoComputeEarlyExitBreakdown(memberPool, firstContribution = 0) {
     const penaltyAmount = Math.round(remainingAfterFirstContribution * 0.05 * 100) / 100;
     const gatewayTotalTake = Math.min(pool, Math.round((day1 + penaltyAmount) * 100) / 100);
     const actualPayout = Math.max(0, Math.round((pool - gatewayTotalTake) * 100) / 100);
-
-    return {
-        pool,
-        firstContribution: day1,
-        remainingAfterFirstContribution,
-        penaltyAmount,
-        gatewayTotalTake,
-        actualPayout
-    };
+    return { pool, firstContribution: day1, remainingAfterFirstContribution, penaltyAmount, gatewayTotalTake, actualPayout };
 }
 
 function ajoRenderCalendarGrid(calendar = [], startDay = 20) {
@@ -1102,50 +1060,21 @@ function ajoRenderCalendarGrid(calendar = [], startDay = 20) {
         const dayNum = Number(slot.dayNumber || 0);
         const isDay1 = dayNum === 1 || slot.allocation === 'GATEWAY_FIRST_CONTRIBUTION';
         const mark = String(slot.mark || 'PENDING').toUpperCase();
-        let bg = '#0f172a';
-        let border = '#334155';
-        let badge = `${dayNum}`;
-        let title = `Day ${dayNum} (${slot.date}): Pending`;
-
+        let bg = '#0f172a', border = '#334155', badge = `${dayNum}`;
         if (mark === 'PRE_ENROLLMENT' || dayNum < startDay) {
-            bg = 'rgba(148, 163, 184, 0.08)';
-            border = '#1e293b';
-            badge = `${dayNum}—`;
-            title = `Day ${dayNum} (${slot.date}): Before your Day ${startDay} start`;
+            bg = 'rgba(148, 163, 184, 0.08)'; border = '#1e293b'; badge = `${dayNum}—`;
         } else if (mark === 'MARKED_PAID' && isDay1) {
-            bg = 'rgba(56, 189, 248, 0.16)';
-            border = '#38bdf8';
-            badge = `${dayNum}★`;
-            title = `Day ${dayNum} (${slot.date}): Gateway Day-1 Paid`;
+            bg = 'rgba(56, 189, 248, 0.16)'; border = '#38bdf8'; badge = `${dayNum}★`;
         } else if (mark === 'MARKED_PAID') {
-            bg = 'rgba(16, 185, 129, 0.18)';
-            border = '#10b981';
-            badge = `${dayNum}✓`;
-            title = `Day ${dayNum} (${slot.date}): Paid`;
+            bg = 'rgba(16, 185, 129, 0.18)'; border = '#10b981'; badge = `${dayNum}✓`;
         } else if (mark === 'MARKED_MISSED') {
-            bg = 'rgba(239, 68, 68, 0.18)';
-            border = '#ef4444';
-            badge = `${dayNum}✕`;
-            title = `Day ${dayNum} (${slot.date}): Missed (No Overdraft)`;
+            bg = 'rgba(239, 68, 68, 0.18)'; border = '#ef4444'; badge = `${dayNum}✕`;
         } else if (isDay1) {
-            border = '#38bdf8';
-            badge = `${dayNum}★`;
-            title = `Day ${dayNum} (${slot.date}): Day-1 Gateway Slot`;
+            border = '#38bdf8'; badge = `${dayNum}★`;
         }
-
-        return `<div title="${title}" style="background:${bg};border:1px solid ${border};border-radius:6px;padding:6px 2px;text-align:center;font-size:0.72rem;font-weight:700;color:#f8fafc;">${badge}</div>`;
+        return `<div style="background:${bg};border:1px solid ${border};border-radius:6px;padding:6px 2px;text-align:center;font-size:0.72rem;font-weight:700;color:#f8fafc;">${badge}</div>`;
     }).join('');
-
-    return `
-        <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin-top:6px;">${cells}</div>
-        <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:8px;font-size:0.7rem;color:#94a3b8;">
-            <span><b>—</b> Pre-Start</span>
-            <span><b style="color:#38bdf8;">★</b> Day 1 (Gateway)</span>
-            <span><b style="color:#10b981;">✓</b> Paid</span>
-            <span><b style="color:#ef4444;">✕</b> Missed</span>
-            <span><b>#</b> Pending</span>
-        </div>
-    `;
+    return `<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin-top:6px;">${cells}</div>`;
 }
 
 async function openAjoExpressModal(forceView = 'auto', selectedPlanId = '') {
@@ -1155,20 +1084,18 @@ async function openAjoExpressModal(forceView = 'auto', selectedPlanId = '') {
         dashFetchFirst(phone ? [`/api/v1/ajo/current-month?phone=${encPhone}`, `/api/v1/ajo/plans/${encPhone}`, '/api/v1/ajo/current-month'] : ['/api/v1/ajo/current-month']),
         dashFetchFirst(['/api/v1/ajo/terms', '/api/ajo/terms'])
     ]);
-
     const cycleInfo = cur?.cycleInfo || currentServerMonth;
     const cycleLabel = cur?.cycle || currentServerMonth.cycleLabel || `${cycleInfo.monthName || 'December'} ${cycleInfo.year || 2026}`;
     const terms = termsRes?.terms || cur?.terms || {};
     const plans = Array.isArray(cur?.plans) ? cur.plans : [];
     const activePlan = (selectedPlanId && plans.find(p => p.planId === selectedPlanId)) || cur?.plan || plans[0] || null;
-
     ajoCache = { plans, activePlan, terms, cycleLabel, cycleInfo };
 
     if (activePlan && forceView !== 'onboarding') {
         renderMyAjoSpace({ phone, encPhone, cycleLabel, cycleInfo, activePlan, plans, terms });
         return;
     }
-    renderAjoOnboarding({ phone, cycleLabel, cycleInfo, terms, hasExistingPlan: Boolean(activePlan) });
+    renderAjoOnboarding({ phone, cycleLabel, cycleInfo, hasExistingPlan: Boolean(activePlan) });
 }
 
 function switchAjoPlan(planId) {
@@ -1184,13 +1111,11 @@ function confirmEarlyExitAjo(planId, memberPool = 0, firstContribution = 0) {
     const feedback = document.getElementById('ajoActionFeedback');
     const ex = ajoComputeEarlyExitBreakdown(memberPool, firstContribution);
     if (!feedback) return;
-
     feedback.innerHTML = `
         <div style="background:#1e293b;border:1px solid #f59e0b;border-radius:8px;padding:10px;color:#f8fafc;">
             <div style="color:#f59e0b;font-weight:800;margin-bottom:4px;">⚠️ Confirm Early Exit?</div>
             <div style="font-size:0.75rem;color:#cbd5e1;margin-bottom:8px;">
-                Pool: <b>${formatNaira(ex.pool)}</b> • 1st Contrib (Gateway): <b>${formatNaira(ex.firstContribution)}</b> • 5% of Remaining (${formatNaira(ex.remainingAfterFirstContribution)}): <b>${formatNaira(ex.penaltyAmount)}</b><br>
-                Total to Gateway: <b style="color:#f59e0b;">${formatNaira(ex.gatewayTotalTake)}</b> • You Receive: <b style="color:#10b981;">${formatNaira(ex.actualPayout)}</b>
+                Pool: <b>${formatNaira(ex.pool)}</b> • Gateway Take: <b style="color:#f59e0b;">${formatNaira(ex.gatewayTotalTake)}</b> • You Receive: <b style="color:#10b981;">${formatNaira(ex.actualPayout)}</b>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <button type="button" class="modal-btn" style="background:#ef4444;margin-top:0;padding:6px 12px;font-size:0.75rem;" onclick="payoutAjoPlan('${planId}','EARLY_EXIT',true)">Confirm Exit</button>
@@ -1202,9 +1127,7 @@ function confirmEarlyExitAjo(planId, memberPool = 0, firstContribution = 0) {
 
 function cancelEarlyExitAjo() {
     const feedback = document.getElementById('ajoActionFeedback');
-    if (feedback) {
-        feedback.innerHTML = '<span style="color:#10b981;">Early exit cancelled. Your Ajo pool remains active.</span>';
-    }
+    if (feedback) feedback.innerHTML = '<span style="color:#10b981;">Early exit cancelled. Your Ajo pool remains active.</span>';
 }
 
 function renderMyAjoSpace({ phone, encPhone, cycleLabel, cycleInfo, activePlan, plans = [], terms = {} }) {
@@ -1219,11 +1142,7 @@ function renderMyAjoSpace({ phone, encPhone, cycleLabel, cycleInfo, activePlan, 
     const firstContribution = Number(activePlan.firstContribution ?? dailyAmt);
     const gatewayDay1 = Number(activePlan.gatewayFirstContributionTotal ?? 0);
     const cal = Array.isArray(activePlan.calendar) ? activePlan.calendar : [];
-    const paidCount = cal.length ? cal.filter(c => c.mark === 'MARKED_PAID').length : Number(activePlan.daysDeducted || 0);
-    const missedCount = cal.length ? cal.filter(c => c.mark === 'MARKED_MISSED').length : Number(activePlan.missedDays || 0);
-
     const exitCalc = activePlan.earlyExitProjection || ajoComputeEarlyExitBreakdown(memberPool, firstContribution);
-    const fullTarget = dailyAmt * activeDaysLeft;
     const copy = ajoStatusCopy(activePlan.status);
     const merchantName = merchant.merchantName || merchant.fullName || merchant.name || 'Merchant';
 
@@ -1256,9 +1175,7 @@ function renderMyAjoSpace({ phone, encPhone, cycleLabel, cycleInfo, activePlan, 
 
             <div style="background:#1e293b;border:1px solid #334155;border-radius:8px;padding:10px;margin-bottom:10px;font-size:0.76rem;">
                 <div style="color:#f59e0b;font-weight:800;margin-bottom:4px;">OPEN MATH (${formatNaira(dailyAmt)}/day + ${formatNaira(dailyFee)} fee • ${activeDaysLeft} days from Day ${startDay})</div>
-                <div>• Target Pool: <b>${formatNaira(fullTarget)}</b> • Daily Debit: <b>${formatNaira(dailyTotalDebit)}</b></div>
-                <div>• Early Exit Today: <b>${formatNaira(exitCalc.actualPayout)}</b> (1st contrib + 5% remaining to Gateway: ${formatNaira(exitCalc.gatewayTotalTake)})</div>
-                <div>• Scoreboard: <b style="color:#10b981;">${paidCount} Paid</b> • <b style="color:#ef4444;">${missedCount} Missed</b></div>
+                <div>• Daily Debit: <b>${formatNaira(dailyTotalDebit)}</b> • Early Exit Today: <b>${formatNaira(exitCalc.actualPayout)}</b></div>
             </div>
 
             <div style="background:#1e293b;border:1px solid #334155;border-radius:8px;padding:10px;">
@@ -1275,9 +1192,9 @@ function renderMyAjoSpace({ phone, encPhone, cycleLabel, cycleInfo, activePlan, 
 
             <div id="ajoTermsDrawer" style="display:none;margin-top:8px;background:#1e293b;padding:8px;border-radius:8px;font-size:0.73rem;color:#94a3b8;">
                 ${(terms.clauses || [
-                    'Daily contributions and auto-debits include tiered Gateway charges (<₦1k: ₦10, ₦1k–₦20k: ₦20, ₦21k–₦50k: ₦25, ≥₦51k: ₦30).',
-                    'Day 1 contribution belongs to the Gateway on full-month cycles; auto-debit uses available wallet balance (no overdraft).',
-                    'On early exit, the 1st contribution plus 5% of the remaining balance goes to the Gateway.'
+                    'Daily contributions include tiered Gateway charges (₦10–₦30).',
+                    'Auto-debit uses available wallet balance with no overdraft.',
+                    'Early exit allocates 1st contribution plus 5% of remaining balance to the Gateway.'
                 ]).map(c => `<div>• ${c}</div>`).join('')}
             </div>
             <div id="ajoActionFeedback" style="margin-top:10px;font-size:0.78rem;color:#38bdf8;font-weight:600;"></div>
@@ -1286,7 +1203,7 @@ function renderMyAjoSpace({ phone, encPhone, cycleLabel, cycleInfo, activePlan, 
     );
 }
 
-function renderAjoOnboarding({ phone, cycleLabel, cycleInfo, terms, hasExistingPlan }) {
+function renderAjoOnboarding({ phone, cycleLabel, cycleInfo, hasExistingPlan }) {
     const daysInMonth = Number(cycleInfo.daysInMonth || 31);
     const defaultStart = Math.min(daysInMonth, Math.max(1, new Date().getDate() || 20));
     showModal(
@@ -1313,6 +1230,12 @@ async function enrollAjoPlan() {
     const dailyAmount = Number(document.getElementById('ajoDailyAmt')?.value || 1000);
     const startDay = Number(document.getElementById('ajoStartDay')?.value || 20);
     const termsAccepted = Boolean(document.getElementById('ajoTermsCheck')?.checked);
+
+    if (!Number.isFinite(dailyAmount) || dailyAmount < 100 || !termsAccepted) {
+        if (feedback) feedback.textContent = 'Enter at least ₦100 and accept AJO EXPRESS T&C.';
+        return;
+    }
+
     const resp = await postServerJson(['/api/v1/ajo/enroll', '/api/ajo/enroll'], {
         phone: getMerchantIdentifier(),
         dailyAmount,
@@ -1322,7 +1245,9 @@ async function enrollAjoPlan() {
         termsAccepted
     });
     if (feedback) feedback.textContent = resp?.message || 'Enrollment completed.';
-    if (resp?.ok || resp?.status === 'success') setTimeout(() => openAjoExpressModal('space', resp?.plan?.planId || ''), 500);
+    if (resp?.status !== 'error' && (resp?.ok || resp?.status === 'success')) {
+        setTimeout(() => openAjoExpressModal('space', resp?.plan?.planId || ''), 500);
+    }
 }
 
 async function runAjoAutoDebit(planId) {
@@ -1350,7 +1275,9 @@ async function runAjoAutoDebit(planId) {
     if (feedback) {
         feedback.innerHTML = `${copy.headline} (Drop: ${formatNaira(dailyAmount)} + Fee: ${formatNaira(gatewayFee)}) | Ledger: ${formatNaira(merchant.balance || 0)}`;
     }
-    setTimeout(() => openAjoExpressModal('space', planId), 750);
+    if (resp?.status !== 'error') {
+        setTimeout(() => openAjoExpressModal('space', planId), 750);
+    }
 }
 
 async function payoutAjoPlan(planId, exitType, confirmed = false) {
@@ -1374,7 +1301,9 @@ async function payoutAjoPlan(planId, exitType, confirmed = false) {
         refreshLedgerDisplay();
     }
     if (feedback) feedback.textContent = resp?.message || 'Payout processed.';
-    setTimeout(() => openAjoExpressModal('space', planId), 650);
+    if (resp?.status !== 'error') {
+        setTimeout(() => openAjoExpressModal('space', planId), 650);
+    }
 }
 
 async function openStocksModal(event) {
@@ -1384,7 +1313,6 @@ async function openStocksModal(event) {
     const rows = stocks.length
         ? stocks.map(s => `<div style="display:flex;justify-content:space-between;padding:8px;border-bottom:1px solid #334155;"><span><b>${s.symbol || s.ticker || 'EQ'}</b> — ${s.name || 'Equity'}</span><span style="color:#10b981;font-weight:700;">${formatNaira(s.price || 0)}</span></div>`).join('')
         : `<p style="font-size:0.82rem;color:#94a3b8;">Equity desk ready. Connect or query your server equities endpoint to list live NGX/global counters.</p>`;
-    
     showModal('📈 BUY STOCKS & EQUITY', `<div style="text-align:left;background:#0f172a;border:1px solid #334155;border-radius:10px;padding:10px;">${rows}</div>`);
 }
 </script>
