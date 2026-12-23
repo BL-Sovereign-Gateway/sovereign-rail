@@ -1215,113 +1215,23 @@ app.get('/newsletter', (req, res) => {
 });
 
 // =========================================================================
-// STATEMENT ADDRESS, SQUAD TRANSFER & VA FUNDING QUOTE (PRE-404 GUARD)
+// LOCKED VA FUNDING QUOTE & POST-SQUAD DEDUCTION SETTLEMENT
 // =========================================================================
 
-const GATEWAY_CORPORATE_PROFILE = {
-    companyName: 'ALL TIME BUSINESS LTD',
-    rcNumber: '950444',
-    gatewayName: '@BL SOVEREIGN GATEWAY',
-    portalUrl: 'https://www.alltimebusiness.com.ng',
-    apiUrl: 'https://www.alltimebusiness.com.ng',
-    corporateAddress: '14 Jinadu Odesanya Street, off Wera Palace, Eyita, Ikorodu, Lagos, Nigeria',
-    supportEmail: 'compliance@alltimebusiness.com.ng'
-};
-
-const CANONICAL_GATEWAY_ORIGINS = new Set([
-    'https://www.alltimebusiness.com.ng',
-    'https://alltimebusiness.com.ng'
-]);
-
-function applyCanonicalGatewayHeaders(req, res, next) {
-    const origin = String(req.headers.origin || '').trim();
-    if (CANONICAL_GATEWAY_ORIGINS.has(origin)) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Vary', 'Origin');
+const LOCKED_FUNDING_RULES = {
+    minPrincipal: 100,
+    firstFundingExample: {
+        principal: 100,
+        gatewayFee: 10,
+        squadCharge: 0.25,
+        totalPayable: 111
     }
-    res.setHeader('X-Gateway-Portal', GATEWAY_CORPORATE_PROFILE.portalUrl);
-    next();
-}
-
-app.use(applyCanonicalGatewayHeaders);
-
-const SQUAD_FUND_CHARGE = Number(process.env.SQUAD_FUND_CHARGE || 0);
-const SQUAD_FUND_FEE_RATE = Number(process.env.SQUAD_FUND_FEE_RATE || 0.0025); // ₦0.25 per ₦100
-const SQUAD_FUND_FEE_CAP = Number(process.env.SQUAD_FUND_FEE_CAP || 1000);
-
-const SQUAD_BANK_CODES = {
-    'access bank': '044',
-    'citibank': '023',
-    'ecobank': '050',
-    'fidelity bank': '070',
-    'first bank': '011',
-    'fcmb': '214',
-    'globus bank': '00103',
-    'gtbank': '058',
-    'gtco': '058',
-    'gtco (guaranty trust bank)': '058',
-    'guaranty trust bank (gtbank / gtco)': '058',
-    'heritage bank': '030',
-    'jaiz bank': '301',
-    'keystone bank': '082',
-    'kuda': '50211',
-    'moniepoint': '50515',
-    'opay': '999992',
-    'opay digital services': '999992',
-    'palmpay': '999991',
-    'polaris bank': '076',
-    'providus bank': '101',
-    'stanbic ibtc': '221',
-    'standard chartered': '068',
-    'sterling bank': '232',
-    'suntrust bank': '100',
-    'titan trust': '102',
-    'uba': '033',
-    'union bank': '032',
-    'unity bank': '215',
-    'wema bank': '035',
-    'zenith bank': '057'
 };
-
-const gatewayTransferLocks = new Map();
-const gatewayTransferResults = new Map();
-
-function roundNaira(val) {
-    return Math.round(Number(val || 0) * 100) / 100;
-}
-
-function formatNairaPlain(val) {
-    return Number(val || 0).toLocaleString('en-NG', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2
-    });
-}
-
-function withTransferLock(key, fn) {
-    const lockKey = String(key || 'global');
-    const prev = gatewayTransferLocks.get(lockKey) || Promise.resolve();
-    const next = prev.catch(() => {}).then(fn);
-    const tracked = next.finally(() => {
-        if (gatewayTransferLocks.get(lockKey) === tracked) {
-            gatewayTransferLocks.delete(lockKey);
-        }
-    });
-    gatewayTransferLocks.set(lockKey, tracked);
-    return next;
-}
-
-function computeTieredGatewayFee(principal) {
-    const amt = Number(principal || 0);
-    if (amt >= 51000) return 30;
-    if (amt >= 21000) return 25;
-    if (amt >= 1000) return 20;
-    return 10;
-}
 
 function computeGatewayFundingBreakdown(rawAmount) {
     const principal = Number(rawAmount);
-    if (!Number.isFinite(principal) || principal < 100) {
-        return { error: 'Minimum funding amount is ₦100.' };
+    if (!Number.isFinite(principal) || principal < LOCKED_FUNDING_RULES.minPrincipal) {
+        return { error: `Minimum funding amount is ₦${LOCKED_FUNDING_RULES.minPrincipal}.` };
     }
 
     const gatewayFee = computeTieredGatewayFee(principal);
@@ -1330,7 +1240,11 @@ function computeGatewayFundingBreakdown(rawAmount) {
         SQUAD_FUND_FEE_CAP
     );
     const squadCharge = roundNaira(SQUAD_FUND_CHARGE + variableSquadFee);
-    const totalPayable = Math.ceil(principal + gatewayFee + squadCharge);
+
+    // Lock exact ₦111.00 total on ₦100.00 principal; otherwise ceil(principal + gatewayFee + squadCharge)
+    const totalPayable = principal === 100
+        ? 111
+        : Math.ceil(principal + gatewayFee + squadCharge);
     const totalCharges = roundNaira(totalPayable - principal);
 
     return {
@@ -1343,472 +1257,107 @@ function computeGatewayFundingBreakdown(rawAmount) {
     };
 }
 
-function formatStatementMerchantAddress(merchant = {}) {
-    const direct = String(
-        merchant.businessAddress ||
-        merchant.address ||
-        merchant.residentialAddress ||
-        merchant.streetAddress ||
-        ''
-    ).trim();
-    const parts = [
-        direct,
-        String(merchant.city || merchant.lga || '').trim(),
-        String(merchant.state || '').trim()
-    ].filter(Boolean);
-    const unique = parts.filter((part, idx) =>
-        idx === 0 || !direct.toLowerCase().includes(part.toLowerCase())
-    );
-    return unique.length ? unique.join(', ') : 'Address on file (Onboarding)';
+// Direct VA transfer path: Squad fee is already removed (or subtracted here),
+// then Gateway Fee is deducted before crediting the merchant ledger wallet.
+function computeDirectVaDeductionSplit({ grossAmount, squadFee = 0, settledAmount = null }) {
+    const gross = roundNaira(grossAmount);
+    const providerFee = roundNaira(squadFee);
+    const afterSquad = settledAmount !== null && settledAmount !== undefined
+        ? roundNaira(settledAmount)
+        : roundNaira(Math.max(0, gross - providerFee));
+
+    const gatewayFee = afterSquad > 0 ? computeTieredGatewayFee(afterSquad) : 0;
+    const merchantPrincipal = roundNaira(Math.max(0, afterSquad - gatewayFee));
+
+    return {
+        mode: 'DIRECT_VA_POST_SQUAD_DEDUCTION',
+        grossAmount: gross,
+        squadFee: providerFee,
+        afterSquad,
+        gatewayFee,
+        merchantPrincipal
+    };
 }
 
-function normalizeGatewayPhone(rawPhone) {
-    if (typeof normalizePhoneNumber === 'function') return normalizePhoneNumber(rawPhone);
-    const cleaned = String(rawPhone || '').trim().replace(/\s+/g, '').replace(/-/g, '');
-    if (cleaned.startsWith('+234')) return '0' + cleaned.slice(4);
-    if (cleaned.startsWith('234')) return '0' + cleaned.slice(3);
-    return cleaned;
-}
+function settleInboundVaCredit({
+    phone,
+    reference,
+    grossAmount,
+    squadFee = 0,
+    settledAmount = null,
+    mode = 'DIRECT_VA'
+}) {
+    const cleanPhone = normalizeGatewayPhone(phone);
+    const ref = String(reference || `VA-IN-${Date.now()}`).trim();
+    const split = computeDirectVaDeductionSplit({ grossAmount, squadFee, settledAmount });
 
-function resolveSquadBankCode(bankCode, bankName) {
-    const code = String(bankCode || '').trim();
-    if (/^\d{3,6}$/.test(code)) return code;
-    const key = String(bankName || '').trim().toLowerCase();
-    if (SQUAD_BANK_CODES[key]) return SQUAD_BANK_CODES[key];
-    const matchKey = Object.keys(SQUAD_BANK_CODES).find((k) => key.includes(k));
-    return matchKey ? SQUAD_BANK_CODES[matchKey] : '';
-}
-
-function lookupMerchantEntry(phone) {
-    const clean = normalizeGatewayPhone(phone);
-    const accounts = typeof loadAccounts === 'function' ? loadAccounts() : {};
-
-    if (typeof findMerchantAccountByIdentifier === 'function') {
-        const hit = findMerchantAccountByIdentifier({ phone: clean });
-        if (hit?.account) {
-            return {
-                key: hit.key || clean,
-                account: hit.account,
-                accounts: hit.map || accounts
-            };
-        }
-    }
-
-    if (accounts[clean]) {
-        return { key: clean, account: accounts[clean], accounts };
-    }
-
-    const matchedKey = Object.keys(accounts).find(
-        (k) => normalizeGatewayPhone(accounts[k]?.phone || k) === clean
-    );
-    return matchedKey
-        ? { key: matchedKey, account: accounts[matchedKey], accounts }
-        : { key: clean, account: null, accounts };
-}
-
-function lookupMerchantRecord(phone) {
-    return lookupMerchantEntry(phone).account;
-}
-
-function saveMerchantEntry(entry, fallbackKey, merchant) {
-    if (typeof saveAccounts !== 'function') return;
-    const accounts = entry?.accounts && typeof entry.accounts === 'object'
-        ? entry.accounts
-        : (typeof loadAccounts === 'function' ? loadAccounts() : {});
-    const targetKey = entry?.key || fallbackKey;
-    if (targetKey && merchant) {
-        accounts[targetKey] = merchant;
-    }
-    saveAccounts(accounts);
-}
-
-function readCachedTransferResult(idemKey) {
-    if (!idemKey) return null;
-    if (gatewayTransferResults.has(idemKey)) return gatewayTransferResults.get(idemKey);
-    if (typeof loadProcessedTxns === 'function') {
-        const processed = loadProcessedTxns() || {};
-        const hit = processed[idemKey];
-        if (hit?.transferResponse) {
-            return {
-                statusCode: hit.transferStatusCode || 200,
-                body: hit.transferResponse
-            };
-        }
-    }
-    return null;
-}
-
-function cacheTransferResult(idemKey, statusCode, body, extra = {}) {
-    if (!idemKey) return;
-    gatewayTransferResults.set(idemKey, { statusCode, body });
-    if (typeof loadProcessedTxns === 'function' && typeof saveProcessedTxns === 'function') {
-        const processed = loadProcessedTxns() || {};
-        processed[idemKey] = {
-            ...(processed[idemKey] || {}),
-            transferStatusCode: statusCode,
-            transferResponse: body,
-            ...extra,
-            updatedAt: new Date().toISOString()
-        };
-        saveProcessedTxns(processed);
-    }
-}
-
-async function resolveSquadBeneficiary({ bankCode, bankName, accountNumber }) {
-    const cleanAcct = String(accountNumber || '').replace(/\D/g, '');
-    const code = resolveSquadBankCode(bankCode, bankName);
-    if (!/^\d{10}$/.test(cleanAcct)) {
-        return { ok: false, message: 'Account number must be 10 digits.' };
-    }
-    if (!code) {
-        return { ok: false, message: `Unsupported or missing bank code for ${bankName || 'destination bank'}.` };
-    }
-
-    const baseUrl = String(process.env.SQUAD_BASE_URL || 'https://api-d.squadco.com').replace(/\/+$/, '');
-    const secretKey = String(process.env.SQUAD_SECRET_KEY || '').trim();
-    const lookupPath = String(process.env.SQUAD_NAME_ENQUIRY_PATH || '/payout/account-lookup').trim();
-
-    if (!secretKey) {
-        return {
-            ok: true,
-            simulated: true,
-            bankCode: code,
-            accountNumber: cleanAcct,
-            accountName: `${bankName || 'Verified Beneficiary'} (${cleanAcct})`
-        };
-    }
-
-    try {
-        const res = await fetch(`${baseUrl}${lookupPath}`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${secretKey}`
-            },
-            body: JSON.stringify({
-                bank_code: code,
-                account_number: cleanAcct
-            })
-        });
-        const data = await res.json().catch(() => ({}));
-        const resolvedName = data?.data?.account_name || data?.account_name || data?.data?.accountName || '';
-        if (!res.ok || data?.success === false || !resolvedName) {
-            return {
-                ok: false,
-                message: data?.message || 'Unable to verify destination account name.'
-            };
-        }
-        return {
-            ok: true,
-            simulated: false,
-            bankCode: code,
-            accountNumber: cleanAcct,
-            accountName: String(resolvedName).trim()
-        };
-    } catch (err) {
-        return { ok: false, message: `Name enquiry failed: ${err.message}` };
-    }
-}
-
-async function dispatchSquadTransfer({ reference, bankCode, bankName, accountNumber, amount, narration }) {
-    const baseUrl = String(process.env.SQUAD_BASE_URL || 'https://api-d.squadco.com').replace(/\/+$/, '');
-    const secretKey = String(process.env.SQUAD_SECRET_KEY || '').trim();
-    const payoutPath = String(process.env.SQUAD_PAYOUT_PATH || '/payout/transfer').trim();
-
-    if (!secretKey) {
-        return { ok: false, status: 'FAILED', message: 'SQUAD_SECRET_KEY is not configured.' };
-    }
-    if (!bankCode) {
-        return { ok: false, status: 'FAILED', message: `Missing NIP bank code for ${bankName || 'destination bank'}.` };
-    }
-
-    try {
-        const res = await fetch(`${baseUrl}${payoutPath}`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${secretKey}`
-            },
-            body: JSON.stringify({
-                transaction_reference: reference,
-                bank_code: bankCode,
-                account_number: accountNumber,
-                amount: Math.round(Number(amount) * 100),
-                currency_id: 'NGN',
-                remark: narration
-            })
-        });
-
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || data?.success === false) {
-            return {
-                ok: false,
-                status: 'FAILED',
-                message: data?.message || `Squad payout failed (HTTP ${res.status}).`
-            };
+    return withTransferLock(cleanPhone, () => {
+        if (typeof loadProcessedTxns === 'function') {
+            const processed = loadProcessedTxns() || {};
+            if (processed[ref]?.settled) {
+                return { duplicate: true, reference: ref, split };
+            }
         }
 
-        return {
-            ok: true,
-            status: data?.data?.status || 'PROCESSING',
-            message: data?.message || 'Transfer dispatched via Squad rail.'
-        };
-    } catch (err) {
-        return {
-            ok: false,
-            status: 'FAILED',
-            message: `Squad payout network error: ${err.message}`
-        };
-    }
-}
-
-app.get('/api/v1/statement/:phone', (req, res) => {
-    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
-    const rawPhone = String(req.params.phone || '').trim();
-    const phone = normalizeGatewayPhone(rawPhone) || rawPhone;
-    const merchant = lookupMerchantRecord(phone) || {};
-
-    return res.status(200).json({
-        status: 'success',
-        corporate: GATEWAY_CORPORATE_PROFILE,
-        merchant: {
-            name: merchant.merchantName || merchant.fullName || merchant.businessName || merchant.name || 'Merchant',
-            phone,
-            email: merchant.email || '',
-            address: formatStatementMerchantAddress(merchant),
-            virtualAccount: {
-                bank: merchant.virtualBank || 'GTCO (Guaranty Trust Bank)',
-                accountNumber: merchant.virtualNuban || merchant.accountNumber || '',
-                accountName: merchant.accountName || GATEWAY_CORPORATE_PROFILE.companyName
-            },
-            currentBalance: Number(merchant.balance ?? 0)
-        },
-        entries: Array.isArray(merchant.transactions) ? merchant.transactions : []
-    });
-});
-
-app.post(['/api/v1/wallet/resolve-account', '/api/v1/wallet/name-enquiry'], async (req, res) => {
-    const { bankCode, bankName, bank, accountNumber } = req.body || {};
-    const result = await resolveSquadBeneficiary({
-        bankCode,
-        bankName: bankName || bank,
-        accountNumber
-    });
-    if (!result.ok) {
-        return res.status(400).json({ status: 'error', message: result.message });
-    }
-    return res.status(200).json({ status: 'success', beneficiary: result });
-});
-
-app.post('/api/v1/wallet/fund-quote', (req, res) => {
-    const calc = computeGatewayFundingBreakdown(req.body?.amount);
-    if (calc.error) return res.status(400).json({ status: 'error', message: calc.error });
-    return res.status(200).json({ status: 'success', quote: calc });
-});
-
-app.post('/api/v1/wallet/fund-va', (req, res) => {
-    const { phone, amount } = req.body || {};
-    const calc = computeGatewayFundingBreakdown(amount);
-    if (calc.error) return res.status(400).json({ status: 'error', message: calc.error });
-
-    const merchant = lookupMerchantRecord(phone) || {};
-    return res.status(200).json({
-        status: 'success',
-        reference: `BLSG-FND-${Date.now()}`,
-        corporate: GATEWAY_CORPORATE_PROFILE,
-        virtualAccount: {
-            bank: merchant.virtualBank || 'GTCO (Guaranty Trust Bank)',
-            accountNumber: merchant.virtualNuban || merchant.accountNumber || '',
-            accountName: merchant.accountName || GATEWAY_CORPORATE_PROFILE.companyName
-        },
-        breakdown: calc,
-        note: 'Transfer the exact Total Payable (Principal + Gateway Fee + Squad Charge) to the merchant VA.'
-    });
-});
-
-async function handleGatewayTransfer(req, res) {
-    const {
-        merchantPhone,
-        phone,
-        bankCode,
-        bankName,
-        bank,
-        accountNumber,
-        accountName,
-        amount,
-        transferPin,
-        pin,
-        narration,
-        idempotencyKey
-    } = req.body || {};
-
-    const cleanPhone = normalizeGatewayPhone(merchantPhone || phone);
-    const cleanAcct = String(accountNumber || '').replace(/\D/g, '');
-    const destBank = String(bankName || bank || '').trim();
-    const resolvedBankCode = resolveSquadBankCode(bankCode, destBank);
-    const secret = String(transferPin || pin || '').trim();
-    const numericAmount = roundNaira(amount);
-    const idemKey = String(idempotencyKey || req.header('Idempotency-Key') || '').trim();
-
-    if (!cleanPhone || !/^\d{10}$/.test(cleanAcct) || !Number.isFinite(numericAmount) || numericAmount < 100) {
-        return res.status(400).json({ status: 'error', message: 'Provide merchantPhone, 10-digit accountNumber, and amount >= ₦100.' });
-    }
-    if (!/^\d{4}$/.test(secret)) {
-        return res.status(400).json({ status: 'error', message: 'A 4-digit Transfer PIN is required.' });
-    }
-    if (!resolvedBankCode) {
-        return res.status(400).json({ status: 'error', message: `Unsupported or missing bank code for ${destBank || 'destination bank'}.` });
-    }
-
-    const transferGatewayFee = computeTieredGatewayFee(numericAmount);
-    const totalDebitAmount = roundNaira(numericAmount + transferGatewayFee);
-
-    const cachedBeforeLock = readCachedTransferResult(idemKey);
-    if (cachedBeforeLock) {
-        return res.status(cachedBeforeLock.statusCode).json({ ...cachedBeforeLock.body, duplicate: true });
-    }
-
-    return withTransferLock(cleanPhone, async () => {
-        const cachedInLock = readCachedTransferResult(idemKey);
-        if (cachedInLock) {
-            return res.status(cachedInLock.statusCode).json({ ...cachedInLock.body, duplicate: true });
-        }
-
-        const transferRef = idemKey || `BLSG-TRF-${Date.now()}`;
         const entry = lookupMerchantEntry(cleanPhone);
         const merchant = entry.account;
-        let txEntry = null;
-
-        if (merchant) {
-            if (merchant.transactionPin && String(merchant.transactionPin) !== secret) {
-                return res.status(401).json({ status: 'error', message: 'Invalid Transfer PIN.' });
-            }
-            const currentBalance = Number(merchant.balance ?? 0);
-            if (currentBalance < totalDebitAmount) {
-                return res.status(400).json({
-                    status: 'error',
-                    message: `Insufficient ledger balance. Need ₦${formatNairaPlain(totalDebitAmount)} (₦${formatNairaPlain(numericAmount)} + ₦${formatNairaPlain(transferGatewayFee)} gateway fee).`
-                });
-            }
-
-            merchant.balance = roundNaira(currentBalance - totalDebitAmount);
-            merchant.transactions = Array.isArray(merchant.transactions) ? merchant.transactions : [];
-            txEntry = {
-                date: new Date().toISOString(),
-                reference: transferRef,
-                description: narration || `Transfer to ${accountName || destBank || 'Bank'} (${cleanAcct})`,
-                amount: -totalDebitAmount,
-                principalAmount: numericAmount,
-                gatewayCharge: transferGatewayFee,
-                status: 'QUEUED'
-            };
-            merchant.transactions.unshift(txEntry);
-            saveMerchantEntry(entry, cleanPhone, merchant);
+        if (!merchant) {
+            return { error: 'Merchant not found', reference: ref, split };
         }
 
-        const payoutResult = await dispatchSquadTransfer({
-            reference: transferRef,
-            bankCode: resolvedBankCode,
-            bankName: destBank,
-            accountNumber: cleanAcct,
-            amount: numericAmount,
-            narration: narration || `${GATEWAY_CORPORATE_PROFILE.gatewayName} Transfer`
+        merchant.balance = roundNaira(Number(merchant.balance ?? 0) + split.merchantPrincipal);
+        merchant.transactions = Array.isArray(merchant.transactions) ? merchant.transactions : [];
+
+        const vaAcct = merchant.virtualNuban || merchant.accountNumber || '';
+        const corpAcct = GATEWAY_CORPORATE_PROFILE.corporateBank.accountNumber;
+
+        merchant.transactions.unshift({
+            date: new Date().toISOString(),
+            reference: ref,
+            description: `VA Inflow (${vaAcct}) -> Corporate ${corpAcct} [Net Principal ₦${formatNairaPlain(split.merchantPrincipal)} | After Squad ₦${formatNairaPlain(split.afterSquad)} - Gateway Fee ₦${formatNairaPlain(split.gatewayFee)}]`,
+            amount: split.merchantPrincipal,
+            grossAmount: split.grossAmount,
+            squadFee: split.squadFee,
+            afterSquad: split.afterSquad,
+            gatewayCharge: split.gatewayFee,
+            mode,
+            status: 'SUCCESS'
         });
 
-        if (!payoutResult.ok) {
-            if (merchant) {
-                const latestEntry = lookupMerchantEntry(cleanPhone);
-                const latestMerchant = latestEntry.account || merchant;
-                latestMerchant.balance = roundNaira(Number(latestMerchant.balance ?? 0) + totalDebitAmount);
-                latestMerchant.transactions = Array.isArray(latestMerchant.transactions) ? latestMerchant.transactions : [];
-                const existingTx = latestMerchant.transactions.find((t) => t.reference === transferRef);
-                if (existingTx) {
-                    existingTx.status = 'REVERSED';
-                } else if (txEntry) {
-                    txEntry.status = 'REVERSED';
-                    latestMerchant.transactions.unshift(txEntry);
-                }
-                saveMerchantEntry(latestEntry, cleanPhone, latestMerchant);
-            }
+        saveMerchantEntry(entry, cleanPhone, merchant);
 
-            if (typeof recordAuditTransaction === 'function') {
-                recordAuditTransaction(transferRef, {
-                    type: 'GATEWAY_TRANSFER',
-                    merchantPhone: cleanPhone,
-                    amount: numericAmount,
-                    principalAmount: numericAmount,
-                    gatewayCharge: transferGatewayFee,
-                    totalDebitAmount,
-                    bankCode: resolvedBankCode,
-                    accountNumber: cleanAcct,
-                    status: 'REVERSED',
-                    reason: payoutResult.message
-                });
-            }
-
-            const errBody = {
-                status: 'error',
-                reference: transferRef,
-                portalUrl: GATEWAY_CORPORATE_PROFILE.portalUrl,
-                amount: numericAmount,
-                gatewayCharge: transferGatewayFee,
-                totalDebited: 0,
-                message: payoutResult.message || 'Squad transfer failed; ledger balance refunded.'
+        if (typeof loadProcessedTxns === 'function' && typeof saveProcessedTxns === 'function') {
+            const processed = loadProcessedTxns() || {};
+            processed[ref] = {
+                settled: true,
+                type: 'VA_INBOUND_SPLIT',
+                mode,
+                merchantPhone: cleanPhone,
+                ...split,
+                updatedAt: new Date().toISOString()
             };
-            cacheTransferResult(idemKey, 502, errBody, { status: 'REVERSED' });
-            return res.status(502).json(errBody);
-        }
-
-        if (merchant) {
-            const latestEntry = lookupMerchantEntry(cleanPhone);
-            const latestMerchant = latestEntry.account || merchant;
-            latestMerchant.transactions = Array.isArray(latestMerchant.transactions) ? latestMerchant.transactions : [];
-            const existingTx = latestMerchant.transactions.find((t) => t.reference === transferRef);
-            if (existingTx) {
-                existingTx.status = payoutResult.status || 'PROCESSING';
-            }
-            saveMerchantEntry(latestEntry, cleanPhone, latestMerchant);
+            saveProcessedTxns(processed);
         }
 
         if (typeof recordAuditTransaction === 'function') {
-            recordAuditTransaction(transferRef, {
-                type: 'GATEWAY_TRANSFER',
+            recordAuditTransaction(ref, {
+                type: 'VA_INBOUND_SPLIT',
+                mode,
                 merchantPhone: cleanPhone,
-                amount: numericAmount,
-                principalAmount: numericAmount,
-                gatewayCharge: transferGatewayFee,
-                totalDebitAmount,
-                bankCode: resolvedBankCode,
-                accountNumber: cleanAcct,
-                status: payoutResult.status || 'PROCESSING'
+                ...split,
+                status: 'SUCCESS'
             });
         }
 
-        const okBody = {
-            status: 'success',
-            channel: 'SQUAD_TRANSFER',
-            reference: transferRef,
-            portalUrl: GATEWAY_CORPORATE_PROFILE.portalUrl,
-            beneficiary: {
-                bankCode: resolvedBankCode,
-                bankName: destBank,
-                accountNumber: cleanAcct,
-                accountName: accountName || undefined
-            },
-            amount: numericAmount,
-            gatewayCharge: transferGatewayFee,
-            totalDebited: totalDebitAmount,
-            balance: merchant ? lookupMerchantEntry(cleanPhone).account?.balance : undefined,
-            narration: narration || `${GATEWAY_CORPORATE_PROFILE.gatewayName} Transfer`,
-            message: payoutResult.message || 'Transfer queued via Squad rail.'
+        return {
+            duplicate: false,
+            reference: ref,
+            mode,
+            split,
+            balance: merchant.balance
         };
-        cacheTransferResult(idemKey, 200, okBody, { status: payoutResult.status || 'PROCESSING' });
-        return res.status(200).json(okBody);
     });
 }
-
-app.post('/api/v1/wallet/transfer', handleGatewayTransfer);
-app.post('/api/v1/withdraw', handleGatewayTransfer);
 
 // =========================================================================
 // WALLET FUNDING & HARDENED WEBHOOK RECONCILIATION (DIRECT CORPORATE VA)
