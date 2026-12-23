@@ -3409,17 +3409,6 @@ app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'
 // (ONE-FIT-FOR-ALL — ALIGNED WITH PERSISTENT LEDGER & ACTIVE-LOAN GUARD)
 // =========================================================================
 
-const fs = require('fs');
-const path = require('path');
-
-const SAIL_REPAYMENT_DAYS = 20;
-
-const SAIL_DATA_DIR = process.env.CREDIT_DATA_DIR
-    || process.env.RAILWAY_VOLUME_MOUNT_PATH
-    || (fs.existsSync('/data') ? '/data' : path.join(__dirname, 'data'));
-
-const SAIL_FACILITIES_FILE = path.join(SAIL_DATA_DIR, 'sail_credit_facilities.json');
-
 const BLOCKING_SAIL_STATUSES = new Set([
     'PENDING',
     'PENDING_REVIEW',
