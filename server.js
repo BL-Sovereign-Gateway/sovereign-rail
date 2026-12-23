@@ -3406,10 +3406,87 @@ app.post(['/api/v1/merchant/register', '/api/merchant/register', '/api/register'
 
 // =========================================================================
 // SAIL CREDIT FACILITY APPLICATION, CORPORATE FEE SETTLEMENT & REVIEW
-// (ONE-FIT-FOR-ALL)
+// (ONE-FIT-FOR-ALL — ALIGNED WITH PERSISTENT LEDGER & ACTIVE-LOAN GUARD)
 // =========================================================================
 
+const fs = require('fs');
+const path = require('path');
+
 const SAIL_REPAYMENT_DAYS = 20;
+
+const SAIL_DATA_DIR = process.env.CREDIT_DATA_DIR
+    || process.env.RAILWAY_VOLUME_MOUNT_PATH
+    || (fs.existsSync('/data') ? '/data' : path.join(__dirname, 'data'));
+
+const SAIL_FACILITIES_FILE = path.join(SAIL_DATA_DIR, 'sail_credit_facilities.json');
+
+const BLOCKING_SAIL_STATUSES = new Set([
+    'PENDING',
+    'PENDING_REVIEW',
+    'UNDER_REVIEW',
+    'APPROVED',
+    'APPROVED_DISBURSED',
+    'DISBURSED',
+    'ACTIVE',
+    'OVERDUE'
+]);
+
+function roundMoney(val) {
+    return Math.round(Number(val || 0) * 100) / 100;
+}
+
+function formatMoneyNgn(val) {
+    return Number(val || 0).toLocaleString('en-NG', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+    });
+}
+
+function ensureSailStorageDir() {
+    if (!fs.existsSync(SAIL_DATA_DIR)) {
+        fs.mkdirSync(SAIL_DATA_DIR, { recursive: true });
+    }
+}
+
+function readSailFacilitiesFromDisk() {
+    try {
+        ensureSailStorageDir();
+        if (!fs.existsSync(SAIL_FACILITIES_FILE)) return {};
+        const raw = fs.readFileSync(SAIL_FACILITIES_FILE, 'utf8');
+        const parsed = JSON.parse(raw || '{}');
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (err) {
+        console.error('❌ SAIL Facilities Disk Read Error:', err.message);
+        return {};
+    }
+}
+
+function writeSailFacilitiesToDisk(map) {
+    ensureSailStorageDir();
+    const tmpFile = `${SAIL_FACILITIES_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(map, null, 2), 'utf8');
+    fs.renameSync(tmpFile, SAIL_FACILITIES_FILE);
+}
+
+function getSailFacilitiesMap() {
+    const diskMap = readSailFacilitiesFromDisk();
+    if (Object.keys(diskMap).length > 0) return diskMap;
+    if (typeof loadCreditFacilities === 'function') {
+        const memMap = loadCreditFacilities() || {};
+        if (Object.keys(memMap).length > 0) {
+            writeSailFacilitiesToDisk(memMap);
+            return memMap;
+        }
+    }
+    return {};
+}
+
+function persistSailFacilitiesMap(map) {
+    writeSailFacilitiesToDisk(map);
+    if (typeof saveCreditFacilities === 'function') {
+        saveCreditFacilities(map);
+    }
+}
 
 function stripApplicationWarningPrefix(msg) {
     return String(msg || '')
@@ -3531,6 +3608,21 @@ function evaluateSailCreditTerms(rawAmount, tenorDays = SAIL_REPAYMENT_DAYS) {
     };
 }
 
+function isBlockingSailFacility(facility) {
+    if (!facility || typeof facility !== 'object') return false;
+    const status = String(facility.status || '').trim().toUpperCase();
+    if (status === 'REJECTED' || status === 'REPAID' || status === 'SETTLED') return false;
+    const outstanding = roundMoney(
+        facility.outstandingPrincipal ?? facility.outstandingBalance ?? 0
+    );
+    return BLOCKING_SAIL_STATUSES.has(status) || outstanding > 0;
+}
+
+function findBlockingSailFacility(facilitiesList = []) {
+    if (!Array.isArray(facilitiesList)) return null;
+    return facilitiesList.find((item) => isBlockingSailFacility(item)) || null;
+}
+
 function findSailMerchant(req, body = {}) {
     let payload = body;
     if (typeof payload === 'string') {
@@ -3647,6 +3739,32 @@ async function handleSailCreditApply(req, res) {
             }
         }
 
+        const found = findSailMerchant(req, body);
+        if (!found.account || !found.key) {
+            return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
+        }
+
+        const merchantKey = found.key;
+        const facilitiesMap = getSailFacilitiesMap();
+        const existingList = Array.isArray(facilitiesMap[merchantKey]) ? facilitiesMap[merchantKey] : [];
+        const blockingFacility = findBlockingSailFacility(existingList);
+
+        if (blockingFacility) {
+            const outstanding = roundMoney(
+                blockingFacility.outstandingPrincipal ?? blockingFacility.outstandingBalance ?? 0
+            );
+            return res.status(409).json({
+                status: 'error',
+                code: 'ACTIVE_SAIL_FACILITY_EXISTS',
+                canApply: false,
+                eligible: false,
+                hasActiveCredit: true,
+                activeFacility: blockingFacility,
+                outstandingPrincipal: outstanding,
+                message: `Application blocked: facility ${blockingFacility.creditId} is currently ${blockingFacility.status} with ₦${formatMoneyNgn(outstanding)} outstanding.`
+            });
+        }
+
         const rawRequested = extractSailRequestedAmount(body);
         const terms = evaluateSailCreditTerms(
             rawRequested,
@@ -3662,12 +3780,6 @@ async function handleSailCreditApply(req, res) {
             });
         }
 
-        const found = findSailMerchant(req, body);
-        if (!found.account || !found.key) {
-            return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
-        }
-
-        const merchantKey = found.key;
         const activeAccount = found.map[merchantKey] || found.account;
         const txCount = Array.isArray(activeAccount.transactions) ? activeAccount.transactions.length : 0;
 
@@ -3720,12 +3832,8 @@ async function handleSailCreditApply(req, res) {
             updatedAt: nowIso
         };
 
-        const facilitiesMap = loadCreditFacilities();
-        if (!Array.isArray(facilitiesMap[merchantKey])) {
-            facilitiesMap[merchantKey] = [];
-        }
-        facilitiesMap[merchantKey].unshift(facilityRecord);
-        saveCreditFacilities(facilitiesMap);
+        facilitiesMap[merchantKey] = [facilityRecord, ...existingList];
+        persistSailFacilitiesMap(facilitiesMap);
 
         if (explicitApproval) {
             const refreshedMap = loadAccounts();
@@ -3768,6 +3876,9 @@ async function handleSailCreditApply(req, res) {
             return res.status(201).json({
                 status: 'success',
                 ok: true,
+                canApply: false,
+                eligible: false,
+                hasActiveCredit: true,
                 message: `SAIL Credit Line (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} approved and disbursed in full.`,
                 requestedAmount: terms.requestedAmount,
                 upfrontSettlement,
@@ -3782,6 +3893,9 @@ async function handleSailCreditApply(req, res) {
         return res.status(201).json({
             status: 'success',
             ok: true,
+            canApply: false,
+            eligible: false,
+            hasActiveCredit: true,
             message: upfrontSettlement && upfrontSettlement.ok
                 ? `SAIL Credit Line (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} logged as PENDING_REVIEW and upfront fee (₦${formatMoneyNgn(upfrontSettlement.totalPayable)} incl. gateway fee) settled to corporate account.`
                 : `SAIL Credit Line request (${creditId}) for ₦${formatMoneyNgn(terms.requestedAmount)} logged as PENDING_REVIEW.`,
@@ -3809,30 +3923,41 @@ removeConflictingCreditRoutes(app, SAIL_CREDIT_APPLY_PATHS);
 app.post(SAIL_CREDIT_APPLY_PATHS, handleSailCreditApply);
 
 app.get(['/api/v1/credit/status', '/api/v1/credit/status/:identifier', '/api/credit/status', '/api/credit/status/:identifier'], (req, res) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
     const found = findSailMerchant(req);
     const merchantKey = found.account?.phone || found.key || normalizePhoneNumber(extractIdentifier(req)) || '';
-    const facilitiesMap = loadCreditFacilities();
+    const facilitiesMap = getSailFacilitiesMap();
     const list = merchantKey && Array.isArray(facilitiesMap[merchantKey]) ? facilitiesMap[merchantKey] : [];
-    const activeFacility = list[0] ? {
-        ...list[0],
+    const blockingFacility = findBlockingSailFacility(list);
+    const latestRaw = blockingFacility || list[0] || null;
+    const activeFacility = latestRaw ? {
+        ...latestRaw,
         repaymentCard: buildSailRepaymentCard(
-            list[0].facilityAmount || list[0].requestedAmount || 0,
-            list[0].tenorWorkingDays || SAIL_REPAYMENT_DAYS,
-            list[0].repaymentCard
+            latestRaw.facilityAmount || latestRaw.requestedAmount || 0,
+            latestRaw.tenorWorkingDays || SAIL_REPAYMENT_DAYS,
+            latestRaw.repaymentCard
         )
     } : null;
+
+    const hasActiveCredit = Boolean(blockingFacility);
+    const outstandingPrincipal = hasActiveCredit
+        ? roundMoney(blockingFacility.outstandingPrincipal ?? blockingFacility.outstandingBalance ?? 0)
+        : 0;
 
     return res.status(200).json({
         status: 'success',
         ok: true,
         identifier: merchantKey,
-        eligible: true,
-        statusLabel: activeFacility?.status || 'ACTIVE',
+        eligible: !hasActiveCredit,
+        canApply: !hasActiveCredit,
+        hasActiveCredit,
+        statusLabel: activeFacility?.status || 'NONE',
         available_limit: 100000,
-        used_limit: roundMoney(activeFacility?.requestedAmount || 0),
+        used_limit: outstandingPrincipal,
+        outstandingPrincipal,
         balance: roundMoney(found.account?.balance || 0),
         latest: activeFacility,
-        activeFacility,
+        activeFacility: hasActiveCredit ? activeFacility : null,
         facilities: list
     });
 });
@@ -3846,7 +3971,7 @@ app.post(['/api/v1/credit/repayment/run', '/api/credit/repayment/run'], (req, re
         }
 
         const merchantKey = found.key;
-        const facilitiesMap = loadCreditFacilities();
+        const facilitiesMap = getSailFacilitiesMap();
         const list = Array.isArray(facilitiesMap[merchantKey]) ? facilitiesMap[merchantKey] : [];
         if (!list.length) {
             return res.status(404).json({ status: 'error', message: 'No SAIL Credit Line found for this merchant.' });
@@ -3855,7 +3980,7 @@ app.post(['/api/v1/credit/repayment/run', '/api/credit/repayment/run'], (req, re
         const creditId = String(body.creditId || '').trim();
         const facility = creditId
             ? (list.find((f) => String(f.creditId) === creditId) || list[0])
-            : list[0];
+            : (findBlockingSailFacility(list) || list[0]);
 
         const card = buildSailRepaymentCard(
             facility.facilityAmount || facility.requestedAmount || 0,
@@ -3881,7 +4006,7 @@ app.post(['/api/v1/credit/repayment/run', '/api/credit/repayment/run'], (req, re
             slot.markedAt = nowIso;
             facility.repaymentMissedDays = Number(facility.repaymentMissedDays || 0) + 1;
             facility.updatedAt = nowIso;
-            saveCreditFacilities(facilitiesMap);
+            persistSailFacilitiesMap(facilitiesMap);
 
             return res.status(200).json({
                 status: 'warning',
@@ -3922,11 +4047,13 @@ app.post(['/api/v1/credit/repayment/run', '/api/credit/repayment/run'], (req, re
 
         found.map[merchantKey] = activeAccount;
         saveAccounts(found.map);
-        saveCreditFacilities(facilitiesMap);
+        persistSailFacilitiesMap(facilitiesMap);
 
         return res.status(200).json({
             status: 'success',
             ok: true,
+            canApply: nextPrincipal <= 0,
+            eligible: nextPrincipal <= 0,
             outcome: { status: 'PAID', dayNumber: slot.dayNumber, dailyTarget, gatewayFee, totalDebit, reference: txRef },
             facility,
             balance: nextBalance
@@ -3939,7 +4066,7 @@ app.post(['/api/v1/credit/repayment/run', '/api/credit/repayment/run'], (req, re
 
 app.get(['/api/v1/credit/applications', '/api/v1/credit/requests', '/api/credit/applications'], (req, res) => {
     try {
-        const facilitiesMap = loadCreditFacilities();
+        const facilitiesMap = getSailFacilitiesMap();
         const rows = [];
         Object.keys(facilitiesMap || {}).forEach((phoneKey) => {
             const rawList = facilitiesMap[phoneKey];
@@ -3979,7 +4106,7 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
         const creditId = String(body.creditId || body.id || '').trim();
         const foundMerchant = findSailMerchant(req, body);
         const cleanPhone = foundMerchant.key || normalizePhoneNumber(body.merchantPhone || body.phone || '');
-        const facilitiesMap = loadCreditFacilities();
+        const facilitiesMap = getSailFacilitiesMap();
 
         let targetPhone = cleanPhone;
         let targetList = targetPhone && Array.isArray(facilitiesMap[targetPhone]) ? facilitiesMap[targetPhone] : null;
@@ -4066,6 +4193,7 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
             saveAccounts(found.map);
         } else {
             facility.disbursedAmount = 0;
+            facility.outstandingPrincipal = 0;
             recordAuditTransaction(facility.creditId, {
                 type: 'SAIL_CREDIT_LINE',
                 service: 'SAIL_CREDIT',
@@ -4077,7 +4205,7 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
             });
         }
 
-        saveCreditFacilities(facilitiesMap);
+        persistSailFacilitiesMap(facilitiesMap);
 
         return res.status(200).json({
             status: 'success',
