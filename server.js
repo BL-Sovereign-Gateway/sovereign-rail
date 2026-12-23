@@ -1228,6 +1228,25 @@ const LOCKED_FUNDING_RULES = {
     }
 };
 
+const safeRoundNaira = typeof roundNaira === 'function'
+    ? roundNaira
+    : (v) => Math.round(Number(v || 0) * 100) / 100;
+
+const safeTieredGatewayFee = typeof computeTieredGatewayFee === 'function'
+    ? computeTieredGatewayFee
+    : (amt) => (amt >= 51000 ? 30 : amt >= 21000 ? 25 : amt >= 1000 ? 20 : 10);
+
+app.post('/api/v1/wallet/fund-quote', (req, res) => {
+    try {
+        const calc = computeGatewayFundingBreakdown(req.body?.amount);
+        if (calc?.error) return res.status(400).json({ status: 'error', message: calc.error });
+        return res.status(200).json({ status: 'success', quote: calc });
+    } catch (err) {
+        console.error('❌ fund-quote error:', err);
+        return res.status(500).json({ status: 'error', message: err.message || 'Quote error' });
+    }
+});
+
 function computeGatewayFundingBreakdown(rawAmount) {
     const principal = Number(rawAmount);
     if (!Number.isFinite(principal) || principal < LOCKED_FUNDING_RULES.minPrincipal) {
