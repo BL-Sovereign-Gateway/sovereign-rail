@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SAIL Credit Support | @BL SOVEREIGN GATEWAY</title>
     <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
         body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
         .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 30px; width: 100%; max-width: 540px; box-shadow: 0 20px 25px rgba(0,0,0,0.5); }
         .brand-header { text-align: center; margin-bottom: 20px; }
@@ -26,17 +26,21 @@
         .credit-line-status { font-size: 0.72rem; color: #f59e0b; font-weight: 700; }
         .credit-line-amount { font-size: 1.5rem; font-weight: 800; color: #fff; margin-bottom: 10px; }
 
+        .lock-banner { display: none; background: rgba(245, 158, 11, 0.14); border: 1px solid #f59e0b; color: #fde68a; border-radius: 8px; padding: 10px 12px; font-size: 0.8rem; line-height: 1.4; margin-bottom: 12px; }
+
         .repayment-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; margin-top: 8px; }
         .repayment-slot { border-radius: 6px; padding: 6px 2px; text-align: center; font-size: 0.7rem; font-weight: 700; color: #f8fafc; border: 1px solid #334155; background: #1e293b; }
         .repayment-slot.paid { background: rgba(16,185,129,0.18); border-color: #10b981; }
         .repayment-slot.missed { background: rgba(239,68,68,0.18); border-color: #ef4444; }
         .btn-repay { width: 100%; padding: 10px; background: #0ea5e9; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 0.84rem; margin-top: 10px; }
-        .btn-repay:hover { background: #0284c7; }
+        .btn-repay:hover:not(:disabled) { background: #0284c7; }
+        .btn-repay:disabled { opacity: 0.55; cursor: not-allowed; }
 
         .form-group { margin-bottom: 14px; }
         label { display: block; font-size: 0.85rem; color: #cbd5e1; margin-bottom: 6px; }
         input, select { width: 100%; padding: 12px; border-radius: 8px; background: #0f172a; border: 1px solid #334155; color: #fff; font-size: 0.9rem; outline: none; }
         input:focus, select:focus { border-color: #38bdf8; }
+        input:disabled { opacity: 0.65; cursor: not-allowed; }
 
         .calc-box { background: #0f172a; border: 1px dashed #38bdf8; border-radius: 10px; padding: 16px; margin: 16px 0; }
         .calc-row { display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 8px; color: #cbd5e1; }
@@ -46,9 +50,10 @@
         .calc-row.daily strong { color: #10b981; font-size: 0.95rem; }
 
         .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; margin-top: 10px; }
-        .btn-submit:hover { background: #059669; }
+        .btn-submit:hover:not(:disabled) { background: #059669; }
         .btn-fee { width: 100%; padding: 11px; background: #f59e0b; color: #0f172a; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 0.88rem; margin-top: 8px; }
-        .btn-fee:hover { background: #d97706; }
+        .btn-fee:hover:not(:disabled) { background: #d97706; }
+        .btn-submit:disabled, .btn-fee:disabled { opacity: 0.5; cursor: not-allowed; background: #475569; color: #cbd5e1; }
 
         .status-note { font-size: 0.78rem; color: #94a3b8; text-align: center; margin-top: 10px; }
         .back-link { display: block; text-align: center; margin-top: 14px; font-size: 0.82rem; color: #38bdf8; text-decoration: none; font-weight: 600; }
@@ -90,6 +95,8 @@
         <p>Upfront fees are settled separately and never deducted from your facility disbursement.</p>
     </div>
 
+    <div class="lock-banner" id="activeFacilityLockBanner"></div>
+
     <form id="creditForm">
         <input type="hidden" id="merchantId" value="Merchant">
         <input type="hidden" id="merchantPhone" value="">
@@ -98,7 +105,7 @@
         <div class="form-group">
             <label>Facility Amount Requested (Maximum ₦100,000) *</label>
             <input type="number" id="creditAmount" min="5000" max="100000" step="100" value="50000" oninput="calculateBreakdown()" required>
-            <small style="color:#94a3b8; font-size:0.75rem;">Limit: ₦5,000 – ₦100,000 max accessibility.</small>
+            <small style="color:#94a3b8; font-size:0.75rem;">Limit: ₦5,000 – ₦100,000 max accessibility. One active facility per merchant.</small>
         </div>
 
         <div class="calc-box">
@@ -158,6 +165,9 @@
 
 <script>
 let activeFacility = null;
+let isApplicationLocked = false;
+const DEFAULT_SUBMIT_TEXT = 'Apply for Credit Line (Pending Review)';
+const DEFAULT_FEE_TEXT = 'Pay Upfront Fee Now & Apply';
 
 function stripWarningPrefix(msg) {
     return String(msg || '').replace(/^(?:\s*application\s+warning\s*:\s*)+/i, '').trim();
@@ -211,11 +221,44 @@ function calculateBreakdown() {
     document.getElementById('dispDailyTarget').textContent = `${formatNaira(dailyTotalDebit)} / working day`;
 }
 
+function applyApplicationLockState(locked, facility = null, outstandingOverride = null) {
+    isApplicationLocked = Boolean(locked);
+    const submitBtn = document.getElementById('submitCreditBtn');
+    const feeBtn = document.getElementById('payFeeBtn');
+    const amountInput = document.getElementById('creditAmount');
+    const lockBanner = document.getElementById('activeFacilityLockBanner');
+    const noteEl = document.getElementById('creditStatusNote');
+
+    const outstanding = outstandingOverride !== null
+        ? Number(outstandingOverride || 0)
+        : Number(facility?.outstandingPrincipal ?? facility?.facilityAmount ?? 0);
+
+    if (isApplicationLocked) {
+        submitBtn.disabled = true;
+        feeBtn.disabled = true;
+        amountInput.disabled = true;
+        submitBtn.textContent = `Active Facility Locked (${formatNaira(outstanding)} Due)`;
+        feeBtn.textContent = 'Clear Active Facility Before Reapplying';
+        lockBanner.style.display = 'block';
+        lockBanner.textContent = `You currently have an active SAIL facility (${facility?.creditId || 'ACTIVE'} • ${facility?.status || 'ACTIVE'}) with ${formatNaira(outstanding)} outstanding. Complete repayments before submitting a new application.`;
+        noteEl.textContent = `Locked: ${facility?.creditId || 'Active facility'} has ${formatNaira(outstanding)} remaining.`;
+    } else {
+        submitBtn.disabled = false;
+        feeBtn.disabled = false;
+        amountInput.disabled = false;
+        submitBtn.textContent = DEFAULT_SUBMIT_TEXT;
+        feeBtn.textContent = DEFAULT_FEE_TEXT;
+        lockBanner.style.display = 'none';
+        lockBanner.textContent = '';
+    }
+}
+
 function renderRepaymentCard(facility) {
     const grid = document.getElementById('repaymentCardGrid');
     const scoreEl = document.getElementById('repaymentScoreboard');
     const lineAmountEl = document.getElementById('creditLineAmount');
     const lineStatusEl = document.getElementById('creditLineStatus');
+    const repayBtn = document.getElementById('runRepaymentBtn');
 
     const card = Array.isArray(facility?.repaymentCard) && facility.repaymentCard.length
         ? facility.repaymentCard
@@ -223,6 +266,7 @@ function renderRepaymentCard(facility) {
 
     const paid = card.filter(s => s.mark === 'PAID').length;
     const missed = card.filter(s => s.mark === 'MISSED').length;
+    const hasPendingSlot = card.some(s => String(s.mark || 'PENDING').toUpperCase() === 'PENDING');
 
     const lineBalance = Number(facility?.outstandingPrincipal ?? facility?.facilityAmount ?? 0);
     lineAmountEl.textContent = formatNaira(lineBalance);
@@ -236,6 +280,8 @@ function renderRepaymentCard(facility) {
         const badge = mark === 'PAID' ? `W${slot.dayNumber}✓` : (mark === 'MISSED' ? `W${slot.dayNumber}✕` : `W${slot.dayNumber}`);
         return `<div class="repayment-slot ${cls}" title="${slot.label || `WD ${slot.dayNumber}`}: ${mark}">${badge}</div>`;
     }).join('');
+
+    repayBtn.disabled = !facility || !hasPendingSlot || lineBalance <= 0;
 }
 
 async function syncSailCreditStatus() {
@@ -247,9 +293,17 @@ async function syncSailCreditStatus() {
         if (data?.status === 'success') {
             activeFacility = data.activeFacility || data.latest || null;
             renderRepaymentCard(activeFacility);
+
+            const locked = Boolean(
+                data.hasActiveCredit === true ||
+                data.canApply === false ||
+                data.eligible === false
+            );
+            applyApplicationLockState(locked, activeFacility, data.outstandingPrincipal);
         }
     } catch (_) {
         renderRepaymentCard(null);
+        applyApplicationLockState(false, null, 0);
     }
 }
 
@@ -322,13 +376,25 @@ async function runSailRepayment() {
         } else {
             noteEl.textContent = data.message || 'Repayment check completed.';
         }
+
+        if (data.canApply === true || data.eligible === true || Number(activeFacility?.outstandingPrincipal ?? 0) <= 0) {
+            applyApplicationLockState(false, activeFacility, 0);
+        } else {
+            applyApplicationLockState(true, activeFacility);
+        }
     } catch (_) {
         noteEl.textContent = '❌ Unable to run repayment right now.';
+        renderRepaymentCard(activeFacility);
     }
-    btn.disabled = false;
 }
 
 async function submitCreditApplication(payUpfrontFee = false) {
+    if (isApplicationLocked) {
+        const msg = document.getElementById('activeFacilityLockBanner').textContent || 'You already have an active SAIL facility.';
+        alert(`⚠️ Application Blocked: ${msg}`);
+        return;
+    }
+
     const submitBtn = document.getElementById('submitCreditBtn');
     const feeBtn = document.getElementById('payFeeBtn');
     const noteEl = document.getElementById('creditStatusNote');
@@ -346,7 +412,6 @@ async function submitCreditApplication(payUpfrontFee = false) {
 
     submitBtn.disabled = true;
     feeBtn.disabled = true;
-    const prevText = submitBtn.textContent;
     submitBtn.textContent = payUpfrontFee ? 'Settling Upfront Fee...' : 'Submitting Application...';
 
     const interest = creditAmount * 0.15;
@@ -388,6 +453,7 @@ async function submitCreditApplication(payUpfrontFee = false) {
             const fac = resData.facility || {};
             activeFacility = fac;
             renderRepaymentCard(activeFacility);
+            applyApplicationLockState(true, activeFacility, fac.outstandingPrincipal ?? creditAmount);
 
             const statusLabel = fac.status || 'PENDING_REVIEW';
             const creditId = fac.creditId || 'SAIL-PENDING';
@@ -406,19 +472,26 @@ async function submitCreditApplication(payUpfrontFee = false) {
                 </div>
             `;
             document.getElementById('customModal').style.display = 'flex';
+        } else if (response.status === 409 || resData.code === 'ACTIVE_SAIL_FACILITY_EXISTS') {
+            const fac = resData.activeFacility || activeFacility;
+            if (fac) {
+                activeFacility = fac;
+                renderRepaymentCard(activeFacility);
+            }
+            applyApplicationLockState(true, fac, resData.outstandingPrincipal);
+            const cleanMsg = stripWarningPrefix(resData.message || 'An active SAIL facility already exists.');
+            alert(`⚠️ Active Facility Lock: ${cleanMsg}`);
         } else {
             const cleanMsg = stripWarningPrefix(resData.message || 'Submission failed.');
             noteEl.textContent = `⚠️ ${cleanMsg}`;
+            applyApplicationLockState(isApplicationLocked, activeFacility);
             alert(`⚠️ Application Warning: ${cleanMsg}`);
         }
     } catch (err) {
         noteEl.textContent = '❌ Connection error. Please try submitting again.';
+        applyApplicationLockState(isApplicationLocked, activeFacility);
         alert('❌ Connection error. Please try submitting again.');
     }
-
-    submitBtn.disabled = false;
-    feeBtn.disabled = false;
-    submitBtn.textContent = prevText;
 }
 
 document.getElementById('creditForm').addEventListener('submit', async (e) => {
