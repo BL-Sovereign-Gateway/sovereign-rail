@@ -4302,6 +4302,76 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
 });
 
 // =========================================================================
+// FORCE-REGISTER STATEMENT & SQUAD TRANSFER / WITHDRAWAL ROUTES (PRE-404)
+// =========================================================================
+
+const GATEWAY_TRANSFER_PATHS = [
+    '/api/v1/wallet/transfer',
+    '/api/v1/merchant/withdraw',
+    '/api/v1/withdraw',
+    '/api/wallet/transfer',
+    '/api/merchant/withdraw'
+];
+
+const GATEWAY_STATEMENT_PATHS = [
+    '/api/v1/statement/:phone',
+    '/api/v1/merchant/statement/:phone',
+    '/api/statement/:phone'
+];
+
+if (typeof removeConflictingCreditRoutes === 'function') {
+    removeConflictingCreditRoutes(app, [
+        ...GATEWAY_TRANSFER_PATHS,
+        ...GATEWAY_STATEMENT_PATHS,
+        '/api/v1/wallet/resolve-account',
+        '/api/v1/wallet/name-enquiry'
+    ]);
+}
+
+app.get(GATEWAY_STATEMENT_PATHS, (req, res) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const rawPhone = String(req.params.phone || '').trim();
+    const phone = normalizeGatewayPhone(rawPhone) || rawPhone;
+    const found = typeof findMerchantAccountByIdentifier === 'function'
+        ? findMerchantAccountByIdentifier({ phone })
+        : { account: lookupMerchantRecord(phone) };
+    const merchant = found?.account || lookupMerchantRecord(phone) || {};
+
+    return res.status(200).json({
+        status: 'success',
+        corporate: GATEWAY_CORPORATE_PROFILE,
+        merchant: {
+            name: merchant.merchantName || merchant.fullName || merchant.businessName || merchant.name || 'Merchant',
+            phone,
+            email: merchant.email || '',
+            address: formatStatementMerchantAddress(merchant),
+            virtualAccount: {
+                bank: merchant.virtualBank || 'GTCO (Guaranty Trust Bank)',
+                accountNumber: merchant.virtualNuban || merchant.accountNumber || '',
+                accountName: merchant.accountName || GATEWAY_CORPORATE_PROFILE.companyName
+            },
+            currentBalance: roundMoney(merchant.balance ?? 0)
+        },
+        entries: Array.isArray(merchant.transactions) ? merchant.transactions : []
+    });
+});
+
+app.post(['/api/v1/wallet/resolve-account', '/api/v1/wallet/name-enquiry'], async (req, res) => {
+    const { bankCode, bankName, bank, accountNumber } = req.body || {};
+    const result = await resolveSquadBeneficiary({
+        bankCode,
+        bankName: bankName || bank,
+        accountNumber
+    });
+    if (!result.ok) {
+        return res.status(400).json({ status: 'error', message: result.message });
+    }
+    return res.status(200).json({ status: 'success', beneficiary: result });
+});
+
+app.post(GATEWAY_TRANSFER_PATHS, handleGatewayTransfer);
+
+// =========================================================================
 // DISPUTES, AUDIT LEDGER & RECONCILIATION ENDPOINTS
 // =========================================================================
 
