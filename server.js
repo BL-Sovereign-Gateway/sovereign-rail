@@ -4348,49 +4348,108 @@ var SQUAD_API_BASE = normalizeSquadBaseUrl(
     process.env.SQUAD_SECRET_KEY
 );
 
+// Official Squad 6-digit NIP Bank Codes
 var NIGERIAN_BANK_CODE_MAP = {
     'opay': '100004',
     'opay digital services': '100004',
+    'opay digital services ltd': '100004',
     'opay digital services limited': '100004',
     'paycom': '100004',
     'palmpay': '100033',
-    'kuda': '50211',
-    'kuda microfinance bank': '50211',
-    'moniepoint': '50515',
-    'moniepoint mfb': '50515',
-    'gtbank': '058',
-    'gtco': '058',
-    'guaranty trust bank': '058',
-    'access bank': '044',
-    'zenith bank': '057',
-    'first bank': '011',
-    'first bank of nigeria': '011',
-    'uba': '033',
-    'united bank for africa': '033',
-    'wema bank': '035',
-    'alat': '035',
-    'fidelity bank': '070',
-    'fcmb': '214',
-    'stanbic ibtc': '221',
-    'sterling bank': '232',
-    'sterling': '232',
-    'union bank': '032',
-    'union': '032',
-    'polaris bank': '076',
-    'keystone bank': '082',
-    'ecobank': '050'
+    'palmpay limited': '100033',
+    'kuda': '090267',
+    'kuda microfinance bank': '090267',
+    'moniepoint': '110007',
+    'teamapt': '110007',
+    'gtbank': '000013',
+    'gtbank plc': '000013',
+    'gtco': '000013',
+    'guaranty trust bank': '000013',
+    'access bank': '000014',
+    'zenith bank': '000015',
+    'zenith bank plc': '000015',
+    'first bank': '000016',
+    'first bank of nigeria': '000016',
+    'uba': '000004',
+    'united bank for africa': '000004',
+    'wema bank': '000017',
+    'alat': '000017',
+    'fidelity bank': '000007',
+    'fcmb': '000003',
+    'stanbic ibtc': '000012',
+    'stanbicibtc bank': '000012',
+    'sterling bank': '000001',
+    'sterling': '000001',
+    'union bank': '000018',
+    'union': '000018',
+    'polaris bank': '000008',
+    'keystone bank': '000002',
+    'ecobank': '000010',
+    'jaiz bank': '000006',
+    'unity bank': '000011',
+    'heritage': '000020',
+    'providus bank': '000023',
+    'titan trust bank': '000025',
+    'taj bank': '000026',
+    'globus bank': '000027',
+    'lotus bank': '000029',
+    'premium trust bank': '000031',
+    'optimus bank': '000036',
+    'vfd mfb': '090110',
+    'fairmoney microfinance bank': '090551',
+    '9payment service bank': '120001',
+    'hopepsb': '120002',
+    'momo psb': '120003',
+    'smartcash psb': '120004',
+    'nombank mfb': '090645'
+};
+
+// Map legacy 3-digit CBN codes to Squad's 6-digit NIP codes
+var LEGACY_3_TO_6_BANK_CODE = {
+    '001': '000001',
+    '002': '000002',
+    '214': '000003',
+    '033': '000004',
+    '063': '000005',
+    '301': '000006',
+    '070': '000007',
+    '076': '000008',
+    '023': '000009',
+    '050': '000010',
+    '215': '000011',
+    '221': '000012',
+    '058': '000013',
+    '044': '000014',
+    '057': '000015',
+    '011': '000016',
+    '035': '000017',
+    '032': '000018',
+    '030': '000020',
+    '068': '000021',
+    '100': '000022',
+    '101': '000023',
+    '502': '000024',
+    '102': '000025',
+    '302': '000026',
+    '103': '000027',
+    '303': '000029',
+    '105': '000031',
+    '107': '000036',
+    '082': '000002',
+    '232': '000001',
+    '50211': '090267'
 };
 
 function resolveTransferBankCode(rawCode, rawBankName) {
     const explicit = String(rawCode || '').trim();
-    if (/^\d{3,6}$/.test(explicit)) return explicit;
+    if (/^\d{6}$/.test(explicit)) return explicit;
+    if (LEGACY_3_TO_6_BANK_CODE[explicit]) return LEGACY_3_TO_6_BANK_CODE[explicit];
 
     if (typeof resolveSquadBankCode === 'function') {
         try {
-            const fromHelper = resolveSquadBankCode(explicit, rawBankName);
-            if (fromHelper && /^\d{3,6}$/.test(String(fromHelper).trim())) {
-                return String(fromHelper).trim();
-            }
+            const fromHelper = String(resolveSquadBankCode(explicit, rawBankName) || '').trim();
+            if (/^\d{6}$/.test(fromHelper)) return fromHelper;
+            if (LEGACY_3_TO_6_BANK_CODE[fromHelper]) return LEGACY_3_TO_6_BANK_CODE[fromHelper];
         } catch (_) {}
     }
 
@@ -4458,6 +4517,70 @@ function persistMerchantRecordSafe(found, phone, merchant) {
     }
 }
 
+function buildSquadTransactionRef(baseRef) {
+    const merchantId = String(process.env.SQUAD_MERCHANT_ID || '').trim();
+    const cleanRef = String(baseRef || `TRF_${Date.now()}`)
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 48);
+
+    if (!merchantId) return cleanRef;
+    if (cleanRef.startsWith(`${merchantId}_`)) return cleanRef;
+    return `${merchantId}_${cleanRef}`;
+}
+
+async function lookupSquadBeneficiaryAccount({ bankCode, accountNumber }) {
+    const secretKey = String(process.env.SQUAD_SECRET_KEY || '').trim();
+    if (!secretKey) {
+        return { ok: false, message: 'SQUAD_SECRET_KEY is not configured in Railway Variables.' };
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+
+    try {
+        const res = await fetch(`${SQUAD_API_BASE}/payout/account/lookup`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${secretKey}`,
+                'Content-Type': 'application/json',
+                'User-Agent': 'BL-Sovereign-Gateway/1.0 (+https://www.alltimebusiness.com.ng)'
+            },
+            body: JSON.stringify({
+                bank_code: String(bankCode),
+                account_number: String(accountNumber)
+            }),
+            signal: controller.signal
+        });
+
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok || payload?.success === false || !payload?.data?.account_name) {
+            return {
+                ok: false,
+                status: res.status,
+                message: payload?.message || `Account lookup HTTP ${res.status}`,
+                raw: payload
+            };
+        }
+
+        return {
+            ok: true,
+            bankCode: String(bankCode),
+            accountNumber: String(payload.data.account_number || accountNumber),
+            accountName: String(payload.data.account_name).trim(),
+            raw: payload
+        };
+    } catch (err) {
+        return {
+            ok: false,
+            message: err?.name === 'AbortError'
+                ? 'Account lookup timed out.'
+                : (err?.message || 'Account lookup failed.')
+        };
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
 async function dispatchSquadTransfer({
     reference,
     bankCode,
@@ -4472,11 +4595,33 @@ async function dispatchSquadTransfer({
         return { ok: false, message: 'SQUAD_SECRET_KEY is not configured in Railway Variables.' };
     }
 
+    const merchantId = String(process.env.SQUAD_MERCHANT_ID || '').trim();
+    if (!merchantId) {
+        return {
+            ok: false,
+            message: 'SQUAD_MERCHANT_ID is required in Railway Variables (Squad requires transaction_reference prefixed with MerchantID_).'
+        };
+    }
+
     const amountKobo = Math.round(Number(amount || 0) * 100);
     if (!Number.isFinite(amountKobo) || amountKobo < 10000) {
         return { ok: false, message: 'Invalid transfer amount for Squad payout.' };
     }
 
+    let resolvedAccountName = String(accountName || '').trim();
+    if (!resolvedAccountName) {
+        const lookup = await lookupSquadBeneficiaryAccount({ bankCode, accountNumber });
+        if (!lookup.ok) {
+            return {
+                ok: false,
+                message: `Beneficiary lookup failed before transfer: ${lookup.message}`,
+                raw: lookup.raw
+            };
+        }
+        resolvedAccountName = lookup.accountName;
+    }
+
+    const squadTxRef = buildSquadTransactionRef(reference);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15000);
 
@@ -4489,19 +4634,19 @@ async function dispatchSquadTransfer({
                 'User-Agent': 'BL-Sovereign-Gateway/1.0 (+https://www.alltimebusiness.com.ng)'
             },
             body: JSON.stringify({
-                amount: amountKobo,
-                currency: 'NGN',
+                remark: String(narration || bankName || '@BL SOVEREIGN GATEWAY Transfer').slice(0, 100),
                 bank_code: String(bankCode),
+                currency_id: 'NGN',
+                amount: String(amountKobo),
                 account_number: String(accountNumber),
-                account_name: accountName || undefined,
-                narration: narration || '@BL SOVEREIGN GATEWAY Transfer',
-                remark: bankName || 'Transfer',
-                reference: String(reference)
+                transaction_reference: squadTxRef,
+                account_name: resolvedAccountName
             }),
             signal: controller.signal
         });
 
         const payload = await res.json().catch(() => ({}));
+        const data = payload?.data || {};
         if (!res.ok || payload?.success === false) {
             return {
                 ok: false,
@@ -4512,7 +4657,9 @@ async function dispatchSquadTransfer({
 
         return {
             ok: true,
-            providerReference: payload?.data?.transaction_ref || payload?.data?.reference || reference,
+            providerReference: data.transaction_reference || squadTxRef,
+            nipSessionId: data.nip_transaction_reference || undefined,
+            accountName: resolvedAccountName,
             raw: payload
         };
     } catch (err) {
@@ -4578,15 +4725,18 @@ app.post(GATEWAY_RESOLVE_PATHS, async (req, res) => {
         const { bankCode, bankName, bank, accountNumber } = req.body || {};
         const destBank = bankName || bank;
         const resolvedCode = resolveTransferBankCode(bankCode, destBank);
+        const cleanAcct = String(accountNumber || '').replace(/\D/g, '');
 
-        if (typeof resolveSquadBeneficiary !== 'function') {
-            return res.status(503).json({ status: 'error', message: 'Beneficiary resolver unavailable.' });
+        if (!resolvedCode || !/^\d{10}$/.test(cleanAcct)) {
+            return res.status(400).json({
+                status: 'error',
+                message: 'Provide a valid bank and 10-digit accountNumber.'
+            });
         }
 
-        const result = await resolveSquadBeneficiary({
-            bankCode: resolvedCode || bankCode,
-            bankName: destBank,
-            accountNumber
+        const result = await lookupSquadBeneficiaryAccount({
+            bankCode: resolvedCode,
+            accountNumber: cleanAcct
         });
         if (!result?.ok) {
             return res.status(400).json({ status: 'error', message: result?.message || 'Unable to resolve account.' });
@@ -4652,7 +4802,9 @@ async function handleGatewayTransfer(req, res) {
             });
         }
 
-        const transferRef = String(body.idempotencyKey || req.header('Idempotency-Key') || `BLSG-TRF-${Date.now()}`).trim();
+        const transferRef = buildSquadTransactionRef(
+            body.idempotencyKey || req.header('Idempotency-Key') || `BLSGTRF_${Date.now()}`
+        );
         const nextBalance = roundMoneySafe(currentBalance - totalDebitAmount);
 
         merchant.balance = nextBalance;
@@ -4707,6 +4859,7 @@ async function handleGatewayTransfer(req, res) {
 
         txEntry.status = 'DISPATCHED';
         txEntry.providerReference = payout.providerReference;
+        if (payout.nipSessionId) txEntry.nipSessionId = payout.nipSessionId;
         persistMerchantRecordSafe(found, phone, merchant);
 
         return res.status(200).json({
@@ -4714,11 +4867,12 @@ async function handleGatewayTransfer(req, res) {
             channel: 'SQUAD_TRANSFER',
             reference: transferRef,
             providerReference: payout.providerReference,
+            nipSessionId: payout.nipSessionId,
             beneficiary: {
                 bankCode: resolvedBankCode,
                 bankName: destBank,
                 accountNumber: cleanAcct,
-                accountName: body.accountName || undefined
+                accountName: payout.accountName || body.accountName || undefined
             },
             amount: numericAmount,
             gatewayCharge,
