@@ -4331,26 +4331,33 @@ if (typeof removeConflictingCreditRoutes === 'function') {
 app.get(GATEWAY_STATEMENT_PATHS, (req, res) => {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
     const rawPhone = String(req.params.phone || '').trim();
-    const phone = normalizeGatewayPhone(rawPhone) || rawPhone;
+    const phone = (typeof normalizeGatewayPhone === 'function' ? normalizeGatewayPhone(rawPhone) : '') || rawPhone;
     const found = typeof findMerchantAccountByIdentifier === 'function'
         ? findMerchantAccountByIdentifier({ phone })
-        : { account: lookupMerchantRecord(phone) };
-    const merchant = found?.account || lookupMerchantRecord(phone) || {};
+        : { account: (typeof lookupMerchantRecord === 'function' ? lookupMerchantRecord(phone) : null) };
+    const merchant = found?.account || (typeof lookupMerchantRecord === 'function' ? lookupMerchantRecord(phone) : null) || {};
+    const corporateProfile = typeof GATEWAY_CORPORATE_PROFILE === 'object'
+        ? GATEWAY_CORPORATE_PROFILE
+        : { companyName: 'ALL TIME BUSINESS LTD', rcNumber: '950444' };
 
     return res.status(200).json({
         status: 'success',
-        corporate: GATEWAY_CORPORATE_PROFILE,
+        corporate: corporateProfile,
         merchant: {
             name: merchant.merchantName || merchant.fullName || merchant.businessName || merchant.name || 'Merchant',
             phone,
             email: merchant.email || '',
-            address: formatStatementMerchantAddress(merchant),
+            address: typeof formatStatementMerchantAddress === 'function'
+                ? formatStatementMerchantAddress(merchant)
+                : (merchant.address || 'Address on file (Onboarding)'),
             virtualAccount: {
                 bank: merchant.virtualBank || 'GTCO (Guaranty Trust Bank)',
                 accountNumber: merchant.virtualNuban || merchant.accountNumber || '',
-                accountName: merchant.accountName || GATEWAY_CORPORATE_PROFILE.companyName
+                accountName: merchant.accountName || corporateProfile.companyName
             },
-            currentBalance: roundMoney(merchant.balance ?? 0)
+            currentBalance: typeof roundMoney === 'function'
+                ? roundMoney(merchant.balance ?? 0)
+                : Math.round(Number(merchant.balance ?? 0) * 100) / 100
         },
         entries: Array.isArray(merchant.transactions) ? merchant.transactions : []
     });
@@ -4358,6 +4365,9 @@ app.get(GATEWAY_STATEMENT_PATHS, (req, res) => {
 
 app.post(['/api/v1/wallet/resolve-account', '/api/v1/wallet/name-enquiry'], async (req, res) => {
     const { bankCode, bankName, bank, accountNumber } = req.body || {};
+    if (typeof resolveSquadBeneficiary !== 'function') {
+        return res.status(503).json({ status: 'error', message: 'Beneficiary resolver unavailable.' });
+    }
     const result = await resolveSquadBeneficiary({
         bankCode,
         bankName: bankName || bank,
@@ -4369,140 +4379,7 @@ app.post(['/api/v1/wallet/resolve-account', '/api/v1/wallet/name-enquiry'], asyn
     return res.status(200).json({ status: 'success', beneficiary: result });
 });
 
-if (typeof handleGatewayTransfer !== 'function') {
-    async function handleGatewayTransfer(req, res) {
-        const body = req.body || {};
-        const rawPhone = String(body.merchantPhone || body.phone || '').trim();
-        const phone = typeof normalizeGatewayPhone === 'function'
-            ? normalizeGatewayPhone(rawPhone)
-            : rawPhone;
-        const cleanAcct = String(body.accountNumber || '').replace(/\D/g, '');
-        const destBank = String(body.bankName || body.bank || '').trim();
-        const numericAmount = Math.round(Number(body.amount || 0) * 100) / 100;
-        const pin = String(body.transferPin || body.pin || '').trim();
-
-        if (!phone || !/^\d{10}$/.test(cleanAcct) || !Number.isFinite(numericAmount) || numericAmount < 100) {
-            return res.status(400).json({
-                status: 'error',
-                message: 'Provide merchantPhone, 10-digit accountNumber, and amount >= ₦100.'
-            });
-        }
-        if (!/^\d{4}$/.test(pin)) {
-            return res.status(400).json({
-                status: 'error',
-                message: 'A 4-digit Transfer PIN is required.'
-            });
-        }
-
-        const resolvedBankCode = typeof resolveSquadBankCode === 'function'
-            ? resolveSquadBankCode(body.bankCode, destBank)
-            : String(body.bankCode || '').trim();
-
-        if (!resolvedBankCode) {
-            return res.status(400).json({
-                status: 'error',
-                message: `Unsupported or missing bank code for ${destBank || 'destination bank'}.`
-            });
-        }
-
-        const gatewayCharge = typeof computeTieredGatewayFee === 'function'
-            ? computeTieredGatewayFee(numericAmount)
-            : (numericAmount >= 51000 ? 30 : numericAmount >= 21000 ? 25 : numericAmount >= 1000 ? 20 : 10);
-        const totalDebitAmount = Math.round((numericAmount + gatewayCharge) * 100) / 100;
-
-        const found = typeof findMerchantAccountByIdentifier === 'function'
-            ? findMerchantAccountByIdentifier({ phone })
-            : { account: null, map: null, key: phone };
-
-        const merchant = found?.account;
-        if (!merchant) {
-            return res.status(404).json({ status: 'error', message: 'Merchant account not found.' });
-        }
-        if (merchant.transactionPin && String(merchant.transactionPin) !== pin) {
-            return res.status(401).json({ status: 'error', message: 'Invalid Transfer PIN.' });
-        }
-
-        const currentBalance = Number(merchant.balance ?? 0);
-        if (currentBalance < totalDebitAmount) {
-            return res.status(400).json({
-                status: 'error',
-                message: `Insufficient ledger balance. Need ₦${totalDebitAmount.toFixed(2)} (₦${numericAmount.toFixed(2)} + ₦${gatewayCharge.toFixed(2)} gateway fee).`
-            });
-        }
-
-        const transferRef = String(body.idempotencyKey || req.header('Idempotency-Key') || `BLSG-TRF-${Date.now()}`).trim();
-        const nextBalance = Math.round((currentBalance - totalDebitAmount) * 100) / 100;
-
-        merchant.balance = nextBalance;
-        merchant.transactions = Array.isArray(merchant.transactions) ? merchant.transactions : [];
-        merchant.transactions.unshift({
-            date: new Date().toISOString(),
-            reference: transferRef,
-            description: body.narration || `Transfer to ${body.accountName || destBank || 'Bank'} (${cleanAcct})`,
-            amount: -totalDebitAmount,
-            principalAmount: numericAmount,
-            gatewayCharge,
-            status: 'QUEUED'
-        });
-
-        if (found.map && found.key && typeof saveAccounts === 'function') {
-            found.map[found.key] = merchant;
-            saveAccounts(found.map);
-        }
-
-        if (typeof dispatchSquadTransfer === 'function') {
-            const payout = await dispatchSquadTransfer({
-                reference: transferRef,
-                bankCode: resolvedBankCode,
-                bankName: destBank,
-                accountNumber: cleanAcct,
-                amount: numericAmount,
-                narration: body.narration || '@BL SOVEREIGN GATEWAY Transfer'
-            });
-
-            if (!payout?.ok) {
-                merchant.balance = currentBalance;
-                const tx = merchant.transactions.find((t) => t.reference === transferRef);
-                if (tx) tx.status = 'REVERSED';
-                if (found.map && found.key && typeof saveAccounts === 'function') {
-                    found.map[found.key] = merchant;
-                    saveAccounts(found.map);
-                }
-                return res.status(502).json({
-                    status: 'error',
-                    reference: transferRef,
-                    amount: numericAmount,
-                    gatewayCharge,
-                    totalDebited: 0,
-                    message: payout?.message || 'Squad transfer failed; ledger balance refunded.'
-                });
-            }
-        }
-
-        return res.status(200).json({
-            status: 'success',
-            channel: 'SQUAD_TRANSFER',
-            reference: transferRef,
-            beneficiary: {
-                bankCode: resolvedBankCode,
-                bankName: destBank,
-                accountNumber: cleanAcct,
-                accountName: body.accountName || undefined
-            },
-            amount: numericAmount,
-            gatewayCharge,
-            totalDebited: totalDebitAmount,
-            balance: merchant.balance,
-            message: 'Transfer queued via Squad rail.'
-        });
-    }
-}
-
-const gatewayTransferHandler = async (req, res) => {
-    if (typeof handleGatewayTransfer === 'function') {
-        return handleGatewayTransfer(req, res);
-    }
-
+async function handleGatewayTransfer(req, res) {
     const body = req.body || {};
     const rawPhone = String(body.merchantPhone || body.phone || '').trim();
     const phone = typeof normalizeGatewayPhone === 'function'
@@ -4627,9 +4504,8 @@ const gatewayTransferHandler = async (req, res) => {
         balance: merchant.balance,
         message: 'Transfer queued via Squad rail.'
     });
-};
+}
 
-app.post(GATEWAY_TRANSFER_PATHS, gatewayTransferHandler);
 app.post(GATEWAY_TRANSFER_PATHS, handleGatewayTransfer);
 
 // =========================================================================
