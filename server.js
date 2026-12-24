@@ -4328,6 +4328,7 @@ var GATEWAY_RESOLVE_PATHS = [
 ];
 
 var SQUAD_API_BASE = (
+    process.env.SQUAD_BASE_URL ||
     process.env.SQUAD_API_BASE ||
     (String(process.env.SQUAD_SECRET_KEY || '').startsWith('sandbox_')
         ? 'https://sandbox-api-d.squadco.com'
@@ -4471,7 +4472,8 @@ async function dispatchSquadTransfer({
             method: 'POST',
             headers: {
                 Authorization: `Bearer ${secretKey}`,
-                'Content-Type': 'application/json'
+                'Content-Type': 'application/json',
+                'User-Agent': 'BL-Sovereign-Gateway/1.0 (+https://www.alltimebusiness.com.ng)'
             },
             body: JSON.stringify({
                 amount: amountKobo,
@@ -4666,6 +4668,7 @@ async function handleGatewayTransfer(req, res) {
 
         if (!payout?.ok) {
             console.error('❌ Squad payout rejected:', {
+                baseUrl: SQUAD_API_BASE,
                 reference: transferRef,
                 bankCode: resolvedBankCode,
                 accountNumber: cleanAcct,
