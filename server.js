@@ -4319,6 +4319,13 @@ var GATEWAY_STATEMENT_PATHS = [
     '/api/statement/:phone'
 ];
 
+var SQUAD_API_BASE = (
+    process.env.SQUAD_API_BASE ||
+    (String(process.env.SQUAD_SECRET_KEY || '').startsWith('sandbox_')
+        ? 'https://sandbox-api-d.squadco.com'
+        : 'https://api-d.squadco.com')
+).replace(/\/+$/, '');
+
 var NIGERIAN_BANK_CODE_MAP = {
     'opay': '100004',
     'opay digital services': '100004',
@@ -4379,6 +4386,73 @@ function resolveTransferBankCode(rawCode, rawBankName) {
     }
 
     return '';
+}
+
+async function dispatchSquadTransfer({
+    reference,
+    bankCode,
+    bankName,
+    accountNumber,
+    accountName,
+    amount,
+    narration
+}) {
+    const secretKey = String(process.env.SQUAD_SECRET_KEY || '').trim();
+    if (!secretKey) {
+        return { ok: false, message: 'SQUAD_SECRET_KEY is not configured in Railway Variables.' };
+    }
+
+    const amountKobo = Math.round(Number(amount || 0) * 100);
+    if (!Number.isFinite(amountKobo) || amountKobo < 10000) {
+        return { ok: false, message: 'Invalid transfer amount for Squad payout.' };
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+
+    try {
+        const res = await fetch(`${SQUAD_API_BASE}/payout/transfer`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${secretKey}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                amount: amountKobo,
+                currency: 'NGN',
+                bank_code: String(bankCode),
+                account_number: String(accountNumber),
+                account_name: accountName || undefined,
+                narration: narration || '@BL SOVEREIGN GATEWAY Transfer',
+                remark: bankName || 'Transfer',
+                reference: String(reference)
+            }),
+            signal: controller.signal
+        });
+
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok || payload?.success === false) {
+            return {
+                ok: false,
+                message: payload?.message || `Squad payout HTTP ${res.status}`
+            };
+        }
+
+        return {
+            ok: true,
+            providerReference: payload?.data?.transaction_ref || payload?.data?.reference || reference,
+            raw: payload
+        };
+    } catch (err) {
+        return {
+            ok: false,
+            message: err?.name === 'AbortError'
+                ? 'Squad payout timed out after 15s.'
+                : (err?.message || 'Squad payout request failed.')
+        };
+    } finally {
+        clearTimeout(timeout);
+    }
 }
 
 if (typeof removeConflictingCreditRoutes === 'function') {
@@ -4518,54 +4592,62 @@ async function handleGatewayTransfer(req, res) {
 
         merchant.balance = nextBalance;
         merchant.transactions = Array.isArray(merchant.transactions) ? merchant.transactions : [];
-        merchant.transactions.unshift({
+        const txEntry = {
             date: new Date().toISOString(),
             reference: transferRef,
             description: body.narration || `Transfer to ${body.accountName || destBank || 'Bank'} (${cleanAcct})`,
             amount: -totalDebitAmount,
             principalAmount: numericAmount,
             gatewayCharge,
-            status: 'QUEUED'
-        });
+            status: 'DISPATCHING'
+        };
+        merchant.transactions.unshift(txEntry);
 
         if (found.map && found.key && typeof saveAccounts === 'function') {
             found.map[found.key] = merchant;
             saveAccounts(found.map);
         }
 
-        if (typeof dispatchSquadTransfer === 'function') {
-            const payout = await dispatchSquadTransfer({
-                reference: transferRef,
-                bankCode: resolvedBankCode,
-                bankName: destBank,
-                accountNumber: cleanAcct,
-                amount: numericAmount,
-                narration: body.narration || '@BL SOVEREIGN GATEWAY Transfer'
-            });
+        const payout = await dispatchSquadTransfer({
+            reference: transferRef,
+            bankCode: resolvedBankCode,
+            bankName: destBank,
+            accountNumber: cleanAcct,
+            accountName: body.accountName,
+            amount: numericAmount,
+            narration: body.narration || '@BL SOVEREIGN GATEWAY Transfer'
+        });
 
-            if (!payout?.ok) {
-                merchant.balance = currentBalance;
-                const tx = merchant.transactions.find((t) => t.reference === transferRef);
-                if (tx) tx.status = 'REVERSED';
-                if (found.map && found.key && typeof saveAccounts === 'function') {
-                    found.map[found.key] = merchant;
-                    saveAccounts(found.map);
-                }
-                return res.status(502).json({
-                    status: 'error',
-                    reference: transferRef,
-                    amount: numericAmount,
-                    gatewayCharge,
-                    totalDebited: 0,
-                    message: payout?.message || 'Squad transfer failed; ledger balance refunded.'
-                });
+        if (!payout?.ok) {
+            merchant.balance = currentBalance;
+            txEntry.status = 'REVERSED';
+            txEntry.failureReason = payout?.message || 'Squad transfer failed';
+            if (found.map && found.key && typeof saveAccounts === 'function') {
+                found.map[found.key] = merchant;
+                saveAccounts(found.map);
             }
+            return res.status(502).json({
+                status: 'error',
+                reference: transferRef,
+                amount: numericAmount,
+                gatewayCharge,
+                totalDebited: 0,
+                message: payout?.message || 'Squad transfer failed; ledger balance refunded.'
+            });
+        }
+
+        txEntry.status = 'DISPATCHED';
+        txEntry.providerReference = payout.providerReference;
+        if (found.map && found.key && typeof saveAccounts === 'function') {
+            found.map[found.key] = merchant;
+            saveAccounts(found.map);
         }
 
         return res.status(200).json({
             status: 'success',
             channel: 'SQUAD_TRANSFER',
             reference: transferRef,
+            providerReference: payout.providerReference,
             beneficiary: {
                 bankCode: resolvedBankCode,
                 bankName: destBank,
@@ -4576,7 +4658,7 @@ async function handleGatewayTransfer(req, res) {
             gatewayCharge,
             totalDebited: totalDebitAmount,
             balance: merchant.balance,
-            message: 'Transfer queued via Squad rail.'
+            message: 'Transfer dispatched via Squad rail.'
         });
     } catch (err) {
         console.error('❌ Gateway transfer error:', err.message);
@@ -4585,7 +4667,6 @@ async function handleGatewayTransfer(req, res) {
 }
 
 app.post(GATEWAY_TRANSFER_PATHS, handleGatewayTransfer);
-
 // =========================================================================
 // DISPUTES, AUDIT LEDGER & RECONCILIATION ENDPOINTS
 // =========================================================================
