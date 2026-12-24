@@ -4327,13 +4327,26 @@ var GATEWAY_RESOLVE_PATHS = [
     '/api/resolve-account'
 ];
 
-var SQUAD_API_BASE = (
-    process.env.SQUAD_BASE_URL ||
-    process.env.SQUAD_API_BASE ||
-    (String(process.env.SQUAD_SECRET_KEY || '').startsWith('sandbox_')
+function normalizeSquadBaseUrl(rawUrl, secretKey) {
+    const cleaned = String(rawUrl || '')
+        .trim()
+        .replace(/^\[+|\]+$/g, '')
+        .replace(/^["']+|["']+$/g, '')
+        .replace(/\/+$/, '');
+
+    if (/^https?:\/\//i.test(cleaned)) {
+        return cleaned;
+    }
+
+    return String(secretKey || '').startsWith('sandbox_')
         ? 'https://sandbox-api-d.squadco.com'
-        : 'https://api-d.squadco.com')
-).replace(/\/+$/, '');
+        : 'https://api-d.squadco.com';
+}
+
+var SQUAD_API_BASE = normalizeSquadBaseUrl(
+    process.env.SQUAD_BASE_URL || process.env.SQUAD_API_BASE,
+    process.env.SQUAD_SECRET_KEY
+);
 
 var NIGERIAN_BANK_CODE_MAP = {
     'opay': '100004',
