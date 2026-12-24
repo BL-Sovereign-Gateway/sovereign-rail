@@ -4302,7 +4302,7 @@ app.post(['/api/v1/credit/review', '/api/v1/credit/decision', '/api/credit/revie
 });
 
 // =========================================================================
-// FORCE-REGISTER STATEMENT & SQUAD TRANSFER / WITHDRAWAL ROUTES (PRE-404)
+// ONE-FIT-FOR-ALL STATEMENT, BENEFICIARY & SQUAD TRANSFER ROUTER (PRE-404)
 // =========================================================================
 
 var GATEWAY_TRANSFER_PATHS = [
@@ -4310,13 +4310,21 @@ var GATEWAY_TRANSFER_PATHS = [
     '/api/v1/merchant/withdraw',
     '/api/v1/withdraw',
     '/api/wallet/transfer',
-    '/api/merchant/withdraw'
+    '/api/merchant/withdraw',
+    '/api/withdraw'
 ];
 
 var GATEWAY_STATEMENT_PATHS = [
     '/api/v1/statement/:phone',
     '/api/v1/merchant/statement/:phone',
     '/api/statement/:phone'
+];
+
+var GATEWAY_RESOLVE_PATHS = [
+    '/api/v1/wallet/resolve-account',
+    '/api/v1/wallet/name-enquiry',
+    '/api/wallet/resolve-account',
+    '/api/resolve-account'
 ];
 
 var SQUAD_API_BASE = (
@@ -4388,6 +4396,54 @@ function resolveTransferBankCode(rawCode, rawBankName) {
     return '';
 }
 
+function normalizeGatewayPhoneSafe(rawPhone) {
+    if (typeof normalizeGatewayPhone === 'function') {
+        try {
+            const n = normalizeGatewayPhone(rawPhone);
+            if (n) return n;
+        } catch (_) {}
+    }
+    const digits = String(rawPhone || '').replace(/\D/g, '');
+    if (digits.startsWith('234') && digits.length === 13) return '0' + digits.slice(3);
+    if (digits.length === 10) return '0' + digits;
+    return digits || String(rawPhone || '').trim();
+}
+
+function roundMoneySafe(value) {
+    if (typeof roundMoney === 'function') {
+        try {
+            return roundMoney(value);
+        } catch (_) {}
+    }
+    return Math.round(Number(value || 0) * 100) / 100;
+}
+
+function computeTieredGatewayFeeSafe(amount) {
+    if (typeof computeTieredGatewayFee === 'function') {
+        try {
+            return roundMoneySafe(computeTieredGatewayFee(amount));
+        } catch (_) {}
+    }
+    const n = Number(amount || 0);
+    if (n >= 51000) return 30;
+    if (n >= 21000) return 25;
+    if (n >= 1000) return 20;
+    return 10;
+}
+
+function persistMerchantRecordSafe(found, phone, merchant) {
+    if (typeof saveMerchantEntry === 'function' && found) {
+        try {
+            saveMerchantEntry(found, phone, merchant);
+            return;
+        } catch (_) {}
+    }
+    if (found?.map && found?.key && typeof saveAccounts === 'function') {
+        found.map[found.key] = merchant;
+        saveAccounts(found.map);
+    }
+}
+
 async function dispatchSquadTransfer({
     reference,
     bankCode,
@@ -4434,7 +4490,8 @@ async function dispatchSquadTransfer({
         if (!res.ok || payload?.success === false) {
             return {
                 ok: false,
-                message: payload?.message || `Squad payout HTTP ${res.status}`
+                message: payload?.message || `Squad payout HTTP ${res.status}`,
+                raw: payload
             };
         }
 
@@ -4459,8 +4516,7 @@ if (typeof removeConflictingCreditRoutes === 'function') {
     removeConflictingCreditRoutes(app, [
         ...GATEWAY_TRANSFER_PATHS,
         ...GATEWAY_STATEMENT_PATHS,
-        '/api/v1/wallet/resolve-account',
-        '/api/v1/wallet/name-enquiry'
+        ...GATEWAY_RESOLVE_PATHS
     ]);
 }
 
@@ -4468,7 +4524,7 @@ app.get(GATEWAY_STATEMENT_PATHS, (req, res) => {
     try {
         res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
         const rawPhone = String(req.params.phone || '').trim();
-        const phone = (typeof normalizeGatewayPhone === 'function' ? normalizeGatewayPhone(rawPhone) : '') || rawPhone;
+        const phone = normalizeGatewayPhoneSafe(rawPhone);
         const found = typeof findMerchantAccountByIdentifier === 'function'
             ? findMerchantAccountByIdentifier({ phone })
             : { account: (typeof lookupMerchantRecord === 'function' ? lookupMerchantRecord(phone) : null) };
@@ -4492,9 +4548,7 @@ app.get(GATEWAY_STATEMENT_PATHS, (req, res) => {
                     accountNumber: merchant.virtualNuban || merchant.accountNumber || '',
                     accountName: merchant.accountName || corporateProfile.companyName
                 },
-                currentBalance: typeof roundMoney === 'function'
-                    ? roundMoney(merchant.balance ?? 0)
-                    : Math.round(Number(merchant.balance ?? 0) * 100) / 100
+                currentBalance: roundMoneySafe(merchant.balance ?? 0)
             },
             entries: Array.isArray(merchant.transactions) ? merchant.transactions : []
         });
@@ -4504,7 +4558,7 @@ app.get(GATEWAY_STATEMENT_PATHS, (req, res) => {
     }
 });
 
-app.post(['/api/v1/wallet/resolve-account', '/api/v1/wallet/name-enquiry'], async (req, res) => {
+app.post(GATEWAY_RESOLVE_PATHS, async (req, res) => {
     try {
         const { bankCode, bankName, bank, accountNumber } = req.body || {};
         const destBank = bankName || bank;
@@ -4533,12 +4587,10 @@ async function handleGatewayTransfer(req, res) {
     try {
         const body = req.body || {};
         const rawPhone = String(body.merchantPhone || body.phone || '').trim();
-        const phone = typeof normalizeGatewayPhone === 'function'
-            ? normalizeGatewayPhone(rawPhone)
-            : rawPhone;
+        const phone = normalizeGatewayPhoneSafe(rawPhone);
         const cleanAcct = String(body.accountNumber || '').replace(/\D/g, '');
         const destBank = String(body.bankName || body.bank || '').trim();
-        const numericAmount = Math.round(Number(body.amount || 0) * 100) / 100;
+        const numericAmount = roundMoneySafe(body.amount);
         const pin = String(body.transferPin || body.pin || '').trim();
 
         if (!phone || !/^\d{10}$/.test(cleanAcct) || !Number.isFinite(numericAmount) || numericAmount < 100) {
@@ -4562,10 +4614,8 @@ async function handleGatewayTransfer(req, res) {
             });
         }
 
-        const gatewayCharge = typeof computeTieredGatewayFee === 'function'
-            ? computeTieredGatewayFee(numericAmount)
-            : (numericAmount >= 51000 ? 30 : numericAmount >= 21000 ? 25 : numericAmount >= 1000 ? 20 : 10);
-        const totalDebitAmount = Math.round((numericAmount + gatewayCharge) * 100) / 100;
+        const gatewayCharge = computeTieredGatewayFeeSafe(numericAmount);
+        const totalDebitAmount = roundMoneySafe(numericAmount + gatewayCharge);
 
         const found = typeof findMerchantAccountByIdentifier === 'function'
             ? findMerchantAccountByIdentifier({ phone })
@@ -4579,7 +4629,7 @@ async function handleGatewayTransfer(req, res) {
             return res.status(401).json({ status: 'error', message: 'Invalid Transfer PIN.' });
         }
 
-        const currentBalance = Number(merchant.balance ?? 0);
+        const currentBalance = roundMoneySafe(merchant.balance ?? 0);
         if (currentBalance < totalDebitAmount) {
             return res.status(400).json({
                 status: 'error',
@@ -4588,7 +4638,7 @@ async function handleGatewayTransfer(req, res) {
         }
 
         const transferRef = String(body.idempotencyKey || req.header('Idempotency-Key') || `BLSG-TRF-${Date.now()}`).trim();
-        const nextBalance = Math.round((currentBalance - totalDebitAmount) * 100) / 100;
+        const nextBalance = roundMoneySafe(currentBalance - totalDebitAmount);
 
         merchant.balance = nextBalance;
         merchant.transactions = Array.isArray(merchant.transactions) ? merchant.transactions : [];
@@ -4602,11 +4652,7 @@ async function handleGatewayTransfer(req, res) {
             status: 'DISPATCHING'
         };
         merchant.transactions.unshift(txEntry);
-
-        if (found.map && found.key && typeof saveAccounts === 'function') {
-            found.map[found.key] = merchant;
-            saveAccounts(found.map);
-        }
+        persistMerchantRecordSafe(found, phone, merchant);
 
         const payout = await dispatchSquadTransfer({
             reference: transferRef,
@@ -4619,29 +4665,33 @@ async function handleGatewayTransfer(req, res) {
         });
 
         if (!payout?.ok) {
+            console.error('❌ Squad payout rejected:', {
+                reference: transferRef,
+                bankCode: resolvedBankCode,
+                accountNumber: cleanAcct,
+                amount: numericAmount,
+                reason: payout?.message,
+                raw: payout?.raw
+            });
             merchant.balance = currentBalance;
             txEntry.status = 'REVERSED';
             txEntry.failureReason = payout?.message || 'Squad transfer failed';
-            if (found.map && found.key && typeof saveAccounts === 'function') {
-                found.map[found.key] = merchant;
-                saveAccounts(found.map);
-            }
+            persistMerchantRecordSafe(found, phone, merchant);
+
             return res.status(502).json({
                 status: 'error',
                 reference: transferRef,
                 amount: numericAmount,
                 gatewayCharge,
                 totalDebited: 0,
+                providerError: payout?.message || 'Squad payout rejected',
                 message: payout?.message || 'Squad transfer failed; ledger balance refunded.'
             });
         }
 
         txEntry.status = 'DISPATCHED';
         txEntry.providerReference = payout.providerReference;
-        if (found.map && found.key && typeof saveAccounts === 'function') {
-            found.map[found.key] = merchant;
-            saveAccounts(found.map);
-        }
+        persistMerchantRecordSafe(found, phone, merchant);
 
         return res.status(200).json({
             status: 'success',
@@ -4667,6 +4717,7 @@ async function handleGatewayTransfer(req, res) {
 }
 
 app.post(GATEWAY_TRANSFER_PATHS, handleGatewayTransfer);
+
 // =========================================================================
 // DISPUTES, AUDIT LEDGER & RECONCILIATION ENDPOINTS
 // =========================================================================
