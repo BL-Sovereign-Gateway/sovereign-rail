@@ -1236,16 +1236,74 @@ const safeTieredGatewayFee = typeof computeTieredGatewayFee === 'function'
     ? computeTieredGatewayFee
     : (amt) => (amt >= 51000 ? 30 : amt >= 21000 ? 25 : amt >= 1000 ? 20 : 10);
 
-app.post('/api/v1/wallet/fund-quote', (req, res) => {
-    try {
-        const calc = computeGatewayFundingBreakdown(req.body?.amount);
-        if (calc?.error) return res.status(400).json({ status: 'error', message: calc.error });
-        return res.status(200).json({ status: 'success', quote: calc });
-    } catch (err) {
-        console.error('❌ fund-quote error:', err);
-        return res.status(500).json({ status: 'error', message: err.message || 'Quote error' });
+const safeSquadFundCharge = typeof SQUAD_FUND_CHARGE === 'number' ? SQUAD_FUND_CHARGE : 0.25;
+const safeSquadFundFeeRate = typeof SQUAD_FUND_FEE_RATE === 'number' ? SQUAD_FUND_FEE_RATE : 0;
+const safeSquadFundFeeCap = typeof SQUAD_FUND_FEE_CAP === 'number' ? SQUAD_FUND_FEE_CAP : Infinity;
+
+function safeFormatNairaPlain(val) {
+    if (typeof formatNairaPlain === 'function') {
+        try {
+            return formatNairaPlain(val);
+        } catch (_) {}
     }
-});
+    return safeRoundNaira(val).toFixed(2);
+}
+
+function safeNormalizePhone(rawPhone) {
+    if (typeof normalizeGatewayPhone === 'function') {
+        try {
+            const n = normalizeGatewayPhone(rawPhone);
+            if (n) return n;
+        } catch (_) {}
+    }
+    const digits = String(rawPhone || '').replace(/\D/g, '');
+    if (digits.startsWith('234') && digits.length === 13) return '0' + digits.slice(3);
+    if (digits.length === 10) return '0' + digits;
+    return digits || String(rawPhone || '').trim();
+}
+
+function safeLookupMerchantEntry(phone) {
+    if (typeof lookupMerchantEntry === 'function') {
+        try {
+            return lookupMerchantEntry(phone);
+        } catch (_) {}
+    }
+    if (typeof findMerchantAccountByIdentifier === 'function') {
+        return findMerchantAccountByIdentifier({ phone });
+    }
+    const record = typeof lookupMerchantRecord === 'function' ? lookupMerchantRecord(phone) : null;
+    return { account: record, map: null, key: phone };
+}
+
+function safeSaveMerchantEntry(entry, phone, merchant) {
+    if (typeof saveMerchantEntry === 'function' && entry) {
+        try {
+            saveMerchantEntry(entry, phone, merchant);
+            return;
+        } catch (_) {}
+    }
+    if (entry?.map && entry?.key && typeof saveAccounts === 'function') {
+        entry.map[entry.key] = merchant;
+        saveAccounts(entry.map);
+    }
+}
+
+async function safeWithTransferLock(key, fn) {
+    if (typeof withTransferLock === 'function') {
+        return await withTransferLock(key, fn);
+    }
+    return await fn();
+}
+
+function buildSquadFundingRef(baseRef) {
+    const merchantId = String(process.env.SQUAD_MERCHANT_ID || '').trim().replace(/[^a-zA-Z0-9]/g, '');
+    const raw = String(baseRef || `FND${Date.now()}`);
+    const withoutPrefix = merchantId && raw.startsWith(`${merchantId}_`)
+        ? raw.slice(merchantId.length + 1)
+        : raw;
+    const cleanRef = withoutPrefix.replace(/[^a-zA-Z0-9]/g, '').slice(0, 36);
+    return merchantId ? `${merchantId}_${cleanRef}` : cleanRef;
+}
 
 function computeGatewayFundingBreakdown(rawAmount) {
     const principal = Number(rawAmount);
@@ -1253,18 +1311,18 @@ function computeGatewayFundingBreakdown(rawAmount) {
         return { error: `Minimum funding amount is ₦${LOCKED_FUNDING_RULES.minPrincipal}.` };
     }
 
-    const gatewayFee = computeTieredGatewayFee(principal);
+    const gatewayFee = safeTieredGatewayFee(principal);
     const variableSquadFee = Math.min(
-        roundNaira(principal * SQUAD_FUND_FEE_RATE),
-        SQUAD_FUND_FEE_CAP
+        safeRoundNaira(principal * safeSquadFundFeeRate),
+        safeSquadFundFeeCap
     );
-    const squadCharge = roundNaira(SQUAD_FUND_CHARGE + variableSquadFee);
+    const squadCharge = safeRoundNaira(safeSquadFundCharge + variableSquadFee);
 
     // Lock exact ₦111.00 total on ₦100.00 principal; otherwise ceil(principal + gatewayFee + squadCharge)
     const totalPayable = principal === 100
         ? 111
         : Math.ceil(principal + gatewayFee + squadCharge);
-    const totalCharges = roundNaira(totalPayable - principal);
+    const totalCharges = safeRoundNaira(totalPayable - principal);
 
     return {
         principal,
@@ -1279,14 +1337,14 @@ function computeGatewayFundingBreakdown(rawAmount) {
 // Direct VA transfer path: Squad fee is already removed (or subtracted here),
 // then Gateway Fee is deducted before crediting the merchant ledger wallet.
 function computeDirectVaDeductionSplit({ grossAmount, squadFee = 0, settledAmount = null }) {
-    const gross = roundNaira(grossAmount);
-    const providerFee = roundNaira(squadFee);
+    const gross = safeRoundNaira(grossAmount);
+    const providerFee = safeRoundNaira(squadFee);
     const afterSquad = settledAmount !== null && settledAmount !== undefined
-        ? roundNaira(settledAmount)
-        : roundNaira(Math.max(0, gross - providerFee));
+        ? safeRoundNaira(settledAmount)
+        : safeRoundNaira(Math.max(0, gross - providerFee));
 
-    const gatewayFee = afterSquad > 0 ? computeTieredGatewayFee(afterSquad) : 0;
-    const merchantPrincipal = roundNaira(Math.max(0, afterSquad - gatewayFee));
+    const gatewayFee = afterSquad > 0 ? safeTieredGatewayFee(afterSquad) : 0;
+    const merchantPrincipal = safeRoundNaira(Math.max(0, afterSquad - gatewayFee));
 
     return {
         mode: 'DIRECT_VA_POST_SQUAD_DEDUCTION',
@@ -1298,7 +1356,7 @@ function computeDirectVaDeductionSplit({ grossAmount, squadFee = 0, settledAmoun
     };
 }
 
-function settleInboundVaCredit({
+async function settleInboundVaCredit({
     phone,
     reference,
     grossAmount,
@@ -1306,11 +1364,11 @@ function settleInboundVaCredit({
     settledAmount = null,
     mode = 'DIRECT_VA'
 }) {
-    const cleanPhone = normalizeGatewayPhone(phone);
-    const ref = String(reference || `VA-IN-${Date.now()}`).trim();
+    const cleanPhone = safeNormalizePhone(phone);
+    const ref = buildSquadFundingRef(reference || `VAIN${Date.now()}`);
     const split = computeDirectVaDeductionSplit({ grossAmount, squadFee, settledAmount });
 
-    return withTransferLock(cleanPhone, () => {
+    return await safeWithTransferLock(cleanPhone, () => {
         if (typeof loadProcessedTxns === 'function') {
             const processed = loadProcessedTxns() || {};
             if (processed[ref]?.settled) {
@@ -1318,22 +1376,23 @@ function settleInboundVaCredit({
             }
         }
 
-        const entry = lookupMerchantEntry(cleanPhone);
-        const merchant = entry.account;
+        const entry = safeLookupMerchantEntry(cleanPhone);
+        const merchant = entry?.account;
         if (!merchant) {
             return { error: 'Merchant not found', reference: ref, split };
         }
 
-        merchant.balance = roundNaira(Number(merchant.balance ?? 0) + split.merchantPrincipal);
+        merchant.balance = safeRoundNaira(Number(merchant.balance ?? 0) + split.merchantPrincipal);
         merchant.transactions = Array.isArray(merchant.transactions) ? merchant.transactions : [];
 
         const vaAcct = merchant.virtualNuban || merchant.accountNumber || '';
-        const corpAcct = GATEWAY_CORPORATE_PROFILE?.corporateBank?.accountNumber || '3006003043';
+        const corpProfile = typeof GATEWAY_CORPORATE_PROFILE === 'object' ? GATEWAY_CORPORATE_PROFILE : {};
+        const corpAcct = corpProfile?.corporateBank?.accountNumber || '3006003043';
 
         merchant.transactions.unshift({
             date: new Date().toISOString(),
             reference: ref,
-            description: `VA Inflow (${vaAcct}) -> Corporate ${corpAcct} [Net Principal ₦${formatNairaPlain(split.merchantPrincipal)} | After Squad ₦${formatNairaPlain(split.afterSquad)} - Gateway Fee ₦${formatNairaPlain(split.gatewayFee)}]`,
+            description: `VA Inflow (${vaAcct}) -> Corporate ${corpAcct} [Net Principal ₦${safeFormatNairaPlain(split.merchantPrincipal)} | After Squad ₦${safeFormatNairaPlain(split.afterSquad)} - Gateway Fee ₦${safeFormatNairaPlain(split.gatewayFee)}]`,
             amount: split.merchantPrincipal,
             grossAmount: split.grossAmount,
             squadFee: split.squadFee,
@@ -1343,7 +1402,7 @@ function settleInboundVaCredit({
             status: 'SUCCESS'
         });
 
-        saveMerchantEntry(entry, cleanPhone, merchant);
+        safeSaveMerchantEntry(entry, cleanPhone, merchant);
 
         if (typeof loadProcessedTxns === 'function' && typeof saveProcessedTxns === 'function') {
             const processed = loadProcessedTxns() || {};
@@ -1380,48 +1439,68 @@ function settleInboundVaCredit({
 
 // Explicit route registrations (place before final 404 catch-all)
 app.post('/api/v1/wallet/fund-quote', (req, res) => {
-    const calc = computeGatewayFundingBreakdown(req.body?.amount);
-    if (calc.error) return res.status(400).json({ status: 'error', message: calc.error });
-    return res.status(200).json({ status: 'success', quote: calc });
+    try {
+        const calc = computeGatewayFundingBreakdown(req.body?.amount);
+        if (calc?.error) return res.status(400).json({ status: 'error', message: calc.error });
+        return res.status(200).json({ status: 'success', quote: calc });
+    } catch (err) {
+        console.error('❌ fund-quote error:', err);
+        return res.status(500).json({ status: 'error', message: err.message || 'Quote error' });
+    }
 });
 
 app.post('/api/v1/wallet/fund-va', (req, res) => {
-    const { phone, amount } = req.body || {};
-    const calc = computeGatewayFundingBreakdown(amount);
-    if (calc.error) return res.status(400).json({ status: 'error', message: calc.error });
+    try {
+        const { phone, amount } = req.body || {};
+        const calc = computeGatewayFundingBreakdown(amount);
+        if (calc?.error) return res.status(400).json({ status: 'error', message: calc.error });
 
-    const merchant = lookupMerchantRecord(phone) || {};
-    return res.status(200).json({
-        status: 'success',
-        reference: `BLSG-FND-${Date.now()}`,
-        corporate: GATEWAY_CORPORATE_PROFILE,
-        virtualAccount: {
-            bank: merchant.virtualBank || 'GTCO (Guaranty Trust Bank)',
-            accountNumber: merchant.virtualNuban || merchant.accountNumber || '',
-            accountName: merchant.accountName || GATEWAY_CORPORATE_PROFILE?.companyName || 'ALL TIME BUSINESS LTD'
-        },
-        breakdown: calc,
-        note: 'Transfer the exact Total Payable (Principal + Gateway Fee + Squad Charge) to the merchant VA so full Principal credits the ledger.'
-    });
+        const cleanPhone = safeNormalizePhone(phone);
+        const merchant = (typeof lookupMerchantRecord === 'function' ? lookupMerchantRecord(cleanPhone) : null) || {};
+        const corpProfile = typeof GATEWAY_CORPORATE_PROFILE === 'object'
+            ? GATEWAY_CORPORATE_PROFILE
+            : { companyName: 'ALL TIME BUSINESS LTD', rcNumber: '950444' };
+
+        return res.status(200).json({
+            status: 'success',
+            reference: buildSquadFundingRef(`BLSGFND${Date.now()}`),
+            corporate: corpProfile,
+            virtualAccount: {
+                bank: merchant.virtualBank || 'GTCO (Guaranty Trust Bank)',
+                accountNumber: merchant.virtualNuban || merchant.accountNumber || '',
+                accountName: merchant.accountName || corpProfile.companyName || 'ALL TIME BUSINESS LTD'
+            },
+            breakdown: calc,
+            note: 'Transfer the exact Total Payable (Principal + Gateway Fee + Squad Charge) to the merchant VA so full Principal credits the ledger.'
+        });
+    } catch (err) {
+        console.error('❌ fund-va error:', err);
+        return res.status(500).json({ status: 'error', message: err.message || 'VA funding error' });
+    }
 });
 
 app.post('/api/v1/wallet/settle-va', async (req, res) => {
-    const { phone, reference, grossAmount, squadFee, settledAmount, mode } = req.body || {};
-    if (!phone || (!grossAmount && !settledAmount)) {
-        return res.status(400).json({ status: 'error', message: 'Provide phone and grossAmount (or settledAmount).' });
+    try {
+        const { phone, reference, grossAmount, squadFee, settledAmount, mode } = req.body || {};
+        if (!phone || (!grossAmount && !settledAmount)) {
+            return res.status(400).json({ status: 'error', message: 'Provide phone and grossAmount (or settledAmount).' });
+        }
+        const result = await settleInboundVaCredit({
+            phone,
+            reference,
+            grossAmount,
+            squadFee,
+            settledAmount,
+            mode: mode || 'DIRECT_VA'
+        });
+        if (result?.error) {
+            return res.status(404).json({ status: 'error', message: result.error });
+        }
+        return res.status(200).json({ status: 'success', ...result });
+    } catch (err) {
+        console.error('❌ settle-va error:', err);
+        return res.status(500).json({ status: 'error', message: err.message || 'VA settlement error' });
     }
-    const result = await settleInboundVaCredit({
-        phone,
-        reference,
-        grossAmount,
-        squadFee,
-        settledAmount,
-        mode: mode || 'DIRECT_VA'
-    });
-    if (result.error) {
-        return res.status(404).json({ status: 'error', message: result.error });
-    }
-    return res.status(200).json({ status: 'success', ...result });
 });
 
 // =========================================================================
