@@ -1503,6 +1503,81 @@ app.post('/api/v1/wallet/settle-va', async (req, res) => {
     }
 });
 
+const fs = require('fs');
+const path = require('path');
+
+const NEWSLETTER_DB_FILE = process.env.DB_FILE || '/app/data/database.json';
+const NEWSLETTER_ADMIN_PASS = process.env.ADMIN_PUBLISH_PASSWORD || process.env.ADMIN_PASSWORD || '';
+
+function readNewsletterStore() {
+    try {
+        if (!fs.existsSync(NEWSLETTER_DB_FILE)) return { newsletters: [] };
+        const parsed = JSON.parse(fs.readFileSync(NEWSLETTER_DB_FILE, 'utf8'));
+        return parsed && typeof parsed === 'object' ? parsed : { newsletters: [] };
+    } catch (_) {
+        return { newsletters: [] };
+    }
+}
+
+function writeNewsletterStore(store) {
+    fs.mkdirSync(path.dirname(NEWSLETTER_DB_FILE), { recursive: true });
+    fs.writeFileSync(NEWSLETTER_DB_FILE, JSON.stringify(store, null, 2));
+}
+
+app.get('/api/v1/newsletter/feed', (req, res) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const store = readNewsletterStore();
+    const articles = Array.isArray(store.newsletters) ? store.newsletters : [];
+    return res.status(200).json({ status: 'success', articles });
+});
+
+app.post('/api/v1/newsletter/publish', (req, res) => {
+    try {
+        const {
+            adminPassword,
+            title,
+            headline,
+            summary,
+            content,
+            imageUrl,
+            videoUrl,
+            notifySubscribers
+        } = req.body || {};
+
+        if (!NEWSLETTER_ADMIN_PASS || adminPassword !== NEWSLETTER_ADMIN_PASS) {
+            return res.status(401).json({ status: 'error', message: 'Invalid admin password.' });
+        }
+
+        const cleanTitle = String(title || headline || '').trim();
+        const cleanContent = String(content || '').trim();
+        if (!cleanTitle || !cleanContent) {
+            return res.status(400).json({ status: 'error', message: 'Title and content are required.' });
+        }
+
+        const store = readNewsletterStore();
+        store.newsletters = Array.isArray(store.newsletters) ? store.newsletters : [];
+
+        const article = {
+            id: `PUB-${Date.now()}`,
+            title: cleanTitle,
+            summary: String(summary || '').trim() || cleanContent.slice(0, 160),
+            content: cleanContent,
+            imageUrl: imageUrl || null,
+            videoUrl: videoUrl || null,
+            notifySubscribers: Boolean(notifySubscribers),
+            createdAt: new Date().toISOString()
+        };
+
+        store.newsletters.unshift(article);
+        writeNewsletterStore(store);
+
+        return res.status(200).json({ status: 'success', article });
+    } catch (err) {
+        console.error('❌ Newsletter publish error:', err);
+        return res.status(500).json({ status: 'error', message: 'Failed to save publication.' });
+    }
+});
+
 // =========================================================================
 // WALLET FUNDING & HARDENED WEBHOOK RECONCILIATION (DIRECT CORPORATE VA)
 // =========================================================================
