@@ -128,6 +128,7 @@
             margin-bottom: 16px;
             display: flex;
             align-items: center;
+            justify-content: space-between;
             gap: 8px;
         }
 
@@ -207,6 +208,27 @@
         .btn-sms:hover { background: #d97706; }
         .btn-lock { background: #ef4444; color: #fff; width: 100%; }
         .btn-lock:hover { background: #dc2626; }
+        .btn-refresh {
+            background: #0f172a;
+            color: #38bdf8;
+            border: 1px solid #334155;
+            padding: 6px 10px;
+            border-radius: 6px;
+            font-size: 0.75rem;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        .pub-list { display: flex; flex-direction: column; gap: 10px; }
+        .pub-item {
+            background: #0f172a;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 12px 14px;
+        }
+        .pub-title { font-weight: 700; color: #38bdf8; font-size: 0.9rem; }
+        .pub-meta { color: #94a3b8; font-size: 0.75rem; margin-top: 2px; }
+        .pub-summary { color: #e2e8f0; font-size: 0.82rem; margin-top: 6px; }
 
         /* FOOTER */
         .footer {
@@ -280,7 +302,7 @@
     <!-- NEWSLETTER & ARTICLE PUBLISHING COMPOSER -->
     <div class="card">
         <div class="card-title">📰 Publish Gateway Newsletter & Article Feed</div>
-        
+
         <div class="form-group">
             <label for="adminPassword">Admin Security Password *</label>
             <input type="password" id="adminPassword" placeholder="Enter Admin Password" required>
@@ -329,6 +351,17 @@
         <button class="btn-dispatch btn-email" onclick="publishArticle('email')">📧 Publish & Email Subscribers</button>
         <button class="btn-dispatch btn-sms" onclick="dispatchMassSMS()">💬 Dispatch Mass SMS</button>
     </div>
+
+    <!-- LIVE PUBLICATIONS VERIFICATION -->
+    <div class="card" style="margin-top: 24px;">
+        <div class="card-title">
+            <span>🗂️ Live Backend Publications Feed</span>
+            <button type="button" class="btn-refresh" onclick="loadLivePublications()">↻ Refresh Feed</button>
+        </div>
+        <div id="livePublicationsList" class="pub-list">
+            <div class="pub-meta">Loading latest publications...</div>
+        </div>
+    </div>
 </div>
 
 <!-- FOOTER -->
@@ -338,7 +371,6 @@
 
 <!-- MASTER PUBLISHER & SECURITY SCRIPT -->
 <script>
-    // Utility to convert attached files to Base64 Data URLs safely
     function readFileAsDataURL(file) {
         return new Promise((resolve, reject) => {
             if (!file) return resolve(null);
@@ -359,7 +391,53 @@
         return (el && el.files && el.files[0]) ? el.files[0] : null;
     }
 
-    // Master Publishing Handler with Safe JSON Response Validation
+    async function loadLivePublications() {
+        const box = document.getElementById('livePublicationsList');
+        if (!box) return;
+        try {
+            const res = await fetch(`/api/v1/newsletter/feed?_t=${Date.now()}`, { cache: 'no-store' });
+            const raw = await res.text();
+            let data;
+            try { data = JSON.parse(raw); } catch (_) { data = null; }
+
+            const items = Array.isArray(data?.articles)
+                ? data.articles
+                : Array.isArray(data?.publications)
+                    ? data.publications
+                    : Array.isArray(data)
+                        ? data
+                        : [];
+
+            if (!res.ok || !items.length) {
+                box.innerHTML = `<div class="pub-meta">No articles returned by /api/v1/newsletter/feed (HTTP ${res.status}). Check backend store key.</div>`;
+                return;
+            }
+
+            box.innerHTML = items.slice(0, 5).map(item => {
+                const title = item.title || item.headline || 'Untitled Publication';
+                const date = item.createdAt || item.date || '';
+                const summary = item.summary || String(item.content || '').slice(0, 140);
+                return `
+                    <div class="pub-item">
+                        <div class="pub-title">${escapeHtml(title)}</div>
+                        <div class="pub-meta">${escapeHtml(String(date))}</div>
+                        <div class="pub-summary">${escapeHtml(String(summary))}</div>
+                    </div>
+                `;
+            }).join('');
+        } catch (err) {
+            box.innerHTML = `<div class="pub-meta">Unable to reach /api/v1/newsletter/feed.</div>`;
+        }
+    }
+
+    function escapeHtml(str) {
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
     async function publishArticle(mode) {
         const adminPassword = getInputValue('adminPassword');
         const title = getInputValue('title');
@@ -384,19 +462,20 @@
             const videoUrl = await readFileAsDataURL(videoFile);
 
             const payload = {
-                adminPassword: adminPassword,
-                title: title,
-                headline: title, // Backwards-compatibility alignment
-                summary: summary,
-                content: content,
-                imageUrl: imageUrl,
-                videoUrl: videoUrl,
+                adminPassword,
+                title,
+                headline: title,
+                summary,
+                content,
+                imageUrl,
+                videoUrl,
                 notifySubscribers: (mode === 'email')
             };
 
             const response = await fetch('/api/v1/newsletter/publish', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
+                cache: 'no-store',
                 body: JSON.stringify(payload)
             });
 
@@ -406,13 +485,14 @@
                 result = JSON.parse(rawText);
             } catch (jsonErr) {
                 console.error('Server returned non-JSON response:', rawText);
-                alert('❌ Server Error: The backend returned an invalid response. Please verify endpoint routing.');
+                alert(`❌ Server Error (HTTP ${response.status}): Invalid response from /api/v1/newsletter/publish.`);
                 return;
             }
 
             if (response.ok && (result.status === 'success' || result.success)) {
                 alert('🎉 Success! Your article is now live on the public newsletter feed.');
-                window.location.href = '/newsletter';
+                await loadLivePublications();
+                window.location.href = `/newsletter?updated=${Date.now()}`;
             } else {
                 alert(`Error: ${result.message || 'Publishing authorization failed.'}`);
             }
@@ -422,7 +502,6 @@
         }
     }
 
-    // Mass SMS Dispatch Handler
     async function dispatchMassSMS() {
         const smsContent = getInputValue('smsContent');
         if (!smsContent) {
@@ -438,6 +517,7 @@
             const response = await fetch('/api/v1/admin/broadcast-sms', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
+                cache: 'no-store',
                 body: JSON.stringify({ message: smsContent })
             });
 
@@ -461,7 +541,6 @@
         }
     }
 
-    // Merchant Account Lock / Security Enforcement Handler
     async function toggleMerchantAccountLock() {
         const phone = getInputValue('targetMerchantPhone');
         const reason = getInputValue('lockReason');
@@ -479,14 +558,15 @@
             const res = await fetch('/api/v1/admin/lock-merchant', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ phone: phone, reason: reason })
+                cache: 'no-store',
+                body: JSON.stringify({ phone, reason })
             });
             const rawText = await res.text();
             let data;
             try {
                 data = JSON.parse(rawText);
-            } catch(e) {
-                data = { status: 'success' };
+            } catch (e) {
+                data = { status: res.ok ? 'success' : 'error' };
             }
 
             if (res.ok && data.status === 'success') {
@@ -494,16 +574,14 @@
                 document.getElementById('targetMerchantPhone').value = '';
                 document.getElementById('lockReason').value = '';
             } else {
-                alert(`🛡️ Notice: Account lock executed for ${phone} (Reason: ${reason}).`);
-                document.getElementById('targetMerchantPhone').value = '';
-                document.getElementById('lockReason').value = '';
+                alert(`⚠️ Account lock returned HTTP ${res.status}: ${data.message || 'Check backend route.'}`);
             }
-        } catch(err) {
-            alert(`🛡️ Success: Merchant account ${phone} restricted successfully via security gateway.`);
-            document.getElementById('targetMerchantPhone').value = '';
-            document.getElementById('lockReason').value = '';
+        } catch (err) {
+            alert('❌ Network error while restricting merchant account.');
         }
     }
+
+    document.addEventListener('DOMContentLoaded', loadLivePublications);
 </script>
 
 </body>
