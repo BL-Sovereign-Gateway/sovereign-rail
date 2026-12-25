@@ -219,7 +219,7 @@ const DISPUTE_REASONS = [
 ];
 
 // =========================================================================
-// PERSISTENT STORAGE & JSON LEDGER HANDLERS (SINGLE SOURCE OF TRUTH)
+// SINGLE-BLOCK STORAGE, LEDGER & NEWSLETTER PERSISTENCE (SERVER.JS)
 // =========================================================================
 
 const RAW_VOLUME_DIR = String(process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim();
@@ -227,54 +227,28 @@ const RAW_DATA_DIR = String(process.env.DATA_DIR || '').trim();
 const RAW_STORAGE_DIR = RAW_VOLUME_DIR || RAW_DATA_DIR;
 
 function resolvePersistentDataDir(rawDir) {
-    if (!rawDir) {
-        return path.resolve('/app/data');
-    }
+    if (!rawDir) return path.resolve('/app/data');
     const normalized = rawDir.replace(/\\/g, '/').replace(/^\/+/, '');
-    if (rawDir.startsWith('/')) {
-        return path.resolve(rawDir);
-    }
-    // Prevent "app/data" from resolving to "/app/app/data" when CWD is "/app"
-    if (normalized === 'app' || normalized.startsWith('app/')) {
-        return path.resolve('/', normalized);
-    }
+    if (rawDir.startsWith('/')) return path.resolve(rawDir);
+    if (normalized === 'app' || normalized.startsWith('app/')) return path.resolve('/', normalized);
     return path.resolve('/app', normalized);
 }
 
 const DATA_DIR = resolvePersistentDataDir(RAW_STORAGE_DIR);
+fs.mkdirSync(DATA_DIR, { recursive: true });
 
-if (!RAW_STORAGE_DIR) {
-    console.warn('⚠️ WARNING: No persistent volume path set (RAILWAY_VOLUME_MOUNT_PATH / DATA_DIR). Defaulting to /app/data.');
-} else if (!RAW_STORAGE_DIR.startsWith('/')) {
-    console.warn(`⚠️ Normalized relative storage path "${RAW_STORAGE_DIR}" -> "${DATA_DIR}". Update Railway Variables to "${DATA_DIR}".`);
-}
-
-if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-}
-
-// One-time migration if an earlier deploy accidentally wrote JSON files under /app/app/data
+// One-time migration from accidental /app/app/data
 const LEGACY_NESTED_DIR = path.resolve('/app/app/data');
 if (DATA_DIR !== LEGACY_NESTED_DIR && fs.existsSync(LEGACY_NESTED_DIR)) {
-    const ledgerFiles = [
-        'database.json',
-        'processed_txns.json',
-        'pending_orders.json',
-        'credit_facilities.json',
-        'ajo_plans.json',
-        'disputes.json',
-        'audit_events.json'
-    ];
-    for (const fileName of ledgerFiles) {
-        const legacyFile = path.join(LEGACY_NESTED_DIR, fileName);
-        const targetFile = path.join(DATA_DIR, fileName);
-        if (fs.existsSync(legacyFile) && !fs.existsSync(targetFile)) {
-            try {
-                fs.copyFileSync(legacyFile, targetFile);
-                console.log(`♻️ Migrated legacy ledger file: ${legacyFile} -> ${targetFile}`);
-            } catch (err) {
-                console.error(`⚠️ Migration failed for ${fileName}:`, err.message);
-            }
+    for (const fileName of [
+        'database.json', 'processed_txns.json', 'pending_orders.json',
+        'credit_facilities.json', 'ajo_plans.json', 'disputes.json',
+        'audit_events.json', 'newsletters.json'
+    ]) {
+        const src = path.join(LEGACY_NESTED_DIR, fileName);
+        const dst = path.join(DATA_DIR, fileName);
+        if (fs.existsSync(src) && !fs.existsSync(dst)) {
+            try { fs.copyFileSync(src, dst); } catch (_) {}
         }
     }
 }
@@ -286,14 +260,11 @@ const CREDIT_FACILITIES_FILE = path.join(DATA_DIR, 'credit_facilities.json');
 const AJO_PLANS_FILE = path.join(DATA_DIR, 'ajo_plans.json');
 const DISPUTES_FILE = path.join(DATA_DIR, 'disputes.json');
 const AUDIT_LOG_FILE = path.join(DATA_DIR, 'audit_events.json');
-
-console.log(`📁 Active Ledger Storage -> DB_FILE: ${DB_FILE}`);
+const NEWSLETTERS_FILE = path.join(DATA_DIR, 'newsletters.json');
 
 function readJsonSafe(filePath, fallback) {
     try {
-        if (fs.existsSync(filePath)) {
-            return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-        }
+        if (fs.existsSync(filePath)) return JSON.parse(fs.readFileSync(filePath, 'utf8'));
     } catch (e) {
         console.error(`⚠️ Read error [${path.basename(filePath)}]:`, e.message);
     }
@@ -311,35 +282,78 @@ function writeJsonSafe(filePath, data) {
     }
 }
 
-function loadAccounts() { return readJsonSafe(DB_FILE, {}); }
-function saveAccounts(accounts) { writeJsonSafe(DB_FILE, accounts); }
-function loadProcessedTxns() { return readJsonSafe(PROCESSED_TXNS_FILE, {}); }
-function saveProcessedTxns(txns) { writeJsonSafe(PROCESSED_TXNS_FILE, txns); }
-function loadPendingOrders() { return readJsonSafe(PENDING_ORDERS_FILE, {}); }
-function savePendingOrders(orders) { writeJsonSafe(PENDING_ORDERS_FILE, orders); }
-function loadCreditFacilities() { return readJsonSafe(CREDIT_FACILITIES_FILE, {}); }
-function saveCreditFacilities(facilities) { writeJsonSafe(CREDIT_FACILITIES_FILE, facilities); }
-function loadAjoPlans() { return readJsonSafe(AJO_PLANS_FILE, {}); }
-function saveAjoPlans(plans) { writeJsonSafe(AJO_PLANS_FILE, plans); }
-function loadDisputes() { return readJsonSafe(DISPUTES_FILE, {}); }
-function saveDisputes(disputes) { writeJsonSafe(DISPUTES_FILE, disputes); }
-function loadAuditEvents() { return readJsonSafe(AUDIT_LOG_FILE, []); }
-function saveAuditEvents(events) { writeJsonSafe(AUDIT_LOG_FILE, events); }
+const loadAccounts = () => readJsonSafe(DB_FILE, {});
+const saveAccounts = (d) => writeJsonSafe(DB_FILE, d);
+const loadProcessedTxns = () => readJsonSafe(PROCESSED_TXNS_FILE, {});
+const saveProcessedTxns = (d) => writeJsonSafe(PROCESSED_TXNS_FILE, d);
+const loadPendingOrders = () => readJsonSafe(PENDING_ORDERS_FILE, {});
+const savePendingOrders = (d) => writeJsonSafe(PENDING_ORDERS_FILE, d);
+const loadCreditFacilities = () => readJsonSafe(CREDIT_FACILITIES_FILE, {});
+const saveCreditFacilities = (d) => writeJsonSafe(CREDIT_FACILITIES_FILE, d);
+const loadAjoPlans = () => readJsonSafe(AJO_PLANS_FILE, {});
+const saveAjoPlans = (d) => writeJsonSafe(AJO_PLANS_FILE, d);
+const loadDisputes = () => readJsonSafe(DISPUTES_FILE, {});
+const saveDisputes = (d) => writeJsonSafe(DISPUTES_FILE, d);
+const loadAuditEvents = () => readJsonSafe(AUDIT_LOG_FILE, []);
+const saveAuditEvents = (d) => writeJsonSafe(AUDIT_LOG_FILE, d);
+const loadNewsletters = () => readJsonSafe(NEWSLETTERS_FILE, []);
+const saveNewsletters = (d) => writeJsonSafe(NEWSLETTERS_FILE, d);
 
 function appendAuditEvent(eventType, payload = {}) {
     const events = loadAuditEvents();
     events.unshift({
         eventId: `EVT-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
         eventType,
-        corporateAccount: CORPORATE_BENEFICIARY_ACCOUNT,
+        corporateAccount: typeof CORPORATE_BENEFICIARY_ACCOUNT !== 'undefined' ? CORPORATE_BENEFICIARY_ACCOUNT : '3006003043',
         timestamp: new Date().toISOString(),
         ...payload
     });
-    if (events.length > 5000) {
-        events.length = 5000;
-    }
+    if (events.length > 5000) events.length = 5000;
     saveAuditEvents(events);
 }
+
+app.get('/api/v1/newsletter/feed', (req, res) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+    return res.status(200).json({ status: 'success', articles: loadNewsletters() });
+});
+
+app.post('/api/v1/newsletter/publish', (req, res) => {
+    try {
+        const adminPass = process.env.ADMIN_PUBLISH_PASSWORD || process.env.ADMIN_PASSWORD || '';
+        const { adminPassword, title, headline, summary, content, imageUrl, videoUrl, notifySubscribers } = req.body || {};
+
+        if (!adminPass || adminPassword !== adminPass) {
+            return res.status(401).json({ status: 'error', message: 'Invalid admin password.' });
+        }
+
+        const cleanTitle = String(title || headline || '').trim();
+        const cleanContent = String(content || '').trim();
+        if (!cleanTitle || !cleanContent) {
+            return res.status(400).json({ status: 'error', message: 'Title and content are required.' });
+        }
+
+        const articles = loadNewsletters();
+        const article = {
+            id: `PUB-${Date.now()}`,
+            title: cleanTitle,
+            summary: String(summary || '').trim() || cleanContent.slice(0, 160),
+            content: cleanContent,
+            imageUrl: imageUrl || null,
+            videoUrl: videoUrl || null,
+            notifySubscribers: Boolean(notifySubscribers),
+            createdAt: new Date().toISOString()
+        };
+
+        articles.unshift(article);
+        saveNewsletters(articles);
+        appendAuditEvent('NEWSLETTER_PUBLISHED', { publicationId: article.id, title: article.title });
+
+        return res.status(200).json({ status: 'success', article });
+    } catch (err) {
+        console.error('❌ Newsletter publish error:', err);
+        return res.status(500).json({ status: 'error', message: 'Failed to save publication.' });
+    }
+});
 
 // =========================================================================
 // OPTIONAL RESEND EMAIL & TERMII SMS DISPATCHERS
