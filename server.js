@@ -1503,9 +1503,6 @@ app.post('/api/v1/wallet/settle-va', async (req, res) => {
     }
 });
 
-const fs = require('fs');
-const path = require('path');
-
 const NEWSLETTER_DB_FILE = process.env.DB_FILE || '/app/data/database.json';
 const NEWSLETTER_ADMIN_PASS = process.env.ADMIN_PUBLISH_PASSWORD || process.env.ADMIN_PASSWORD || '';
 
