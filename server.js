@@ -6237,6 +6237,22 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         education: Number(process.env.PAIRGATE_FEE_EDUCATION ?? 50),
     };
 
+    const PG_NETWORK_MAP = {
+        "01": "mtn",
+        "mtn": "mtn",
+        "mtn nigeria": "mtn",
+        "02": "glo",
+        "glo": "glo",
+        "glo nigeria": "glo",
+        "03": "9mobile",
+        "9mobile": "9mobile",
+        "9mobile (t2)": "9mobile",
+        "t2": "9mobile",
+        "04": "airtel",
+        "airtel": "airtel",
+        "airtel nigeria": "airtel",
+    };
+
     const CABLE_FALLBACK_PACKAGES = {
         dstv: [
             { code: "padi", name: "DStv Padi", price: 3600 },
@@ -6318,6 +6334,11 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 
     function pgGenRef(prefix = "BLSG_PG") {
         return `${prefix}_${Date.now()}_${pgCrypto.randomBytes(3).toString("hex").toUpperCase()}`;
+    }
+
+    function pgNormalizeNetworkProvider(providerId) {
+        const key = String(providerId || "").trim().toLowerCase();
+        return PG_NETWORK_MAP[key] || key;
     }
 
     function pgBuildUrl(routePath, { allowTestPrefix = PG_USE_TEST } = {}) {
@@ -6682,7 +6703,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                 refunded = Boolean(rev?.ok);
                 if (rev?.ok) newBalance = rev.balance;
             }
-            pgReverseFeeBridge(reference, "DISPATCH_ERROR");
+            pgReverseFeeBridge(reference, `HTTP_${err?.response?.status || "DISPATCH_ERROR"}`);
             pgSaveTx(reference, {
                 service,
                 phone: payerPhone,
@@ -6805,12 +6826,13 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     app.post("/api/gateway/airtime", async (req, res) => {
         const body = req.body || {};
         const payerPhone = body.payerPhone || body.phone || null;
-        const providerId = body.provider_id || body.providerId || body.mobileNetwork;
+        const rawProviderId = body.provider_id || body.providerId || body.mobileNetwork;
+        const mappedProviderId = pgNormalizeNetworkProvider(rawProviderId);
         const amount = Number(body.amount);
         const recipient = body.recipient || body.mobileNumber || body.phoneNo;
         const reference = body.reference || body.requestId || pgGenRef("AIR");
 
-        if (!providerId || !Number.isFinite(amount) || amount <= 0 || !recipient) {
+        if (!mappedProviderId || !Number.isFinite(amount) || amount <= 0 || !recipient) {
             return res.status(400).json({
                 ok: false,
                 error: "provider_id, positive amount, and recipient are required",
@@ -6822,29 +6844,30 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
             serviceKey: "airtime",
             service: "AIRTIME",
             endpoint: PG_ENDPOINTS.airtimePurchase,
-            body: { provider_id: providerId, amount, recipient },
+            body: { provider_id: mappedProviderId, amount, recipient },
             payerPhone,
             providerAmount: amount,
             explicitTierFee: body.feeTier,
             reference,
             recipient,
-            extraTxFields: { providerId },
+            extraTxFields: { providerId: mappedProviderId, rawProviderId },
             fallbackMessage: "Airtime purchase failed",
         });
     });
 
     app.get("/api/gateway/data/plans", async (req, res) => {
         try {
-            const providerId =
+            const rawProviderId =
                 req.query.provider_id || req.query.providerId || req.query.mobileNetwork;
+            const mappedProviderId = pgNormalizeNetworkProvider(rawProviderId);
             const planType = req.query.plan_type || req.query.planType;
-            if (!providerId) {
+            if (!mappedProviderId) {
                 return res.status(400).json({ ok: false, error: "provider_id query parameter is required" });
             }
-            const params = { provider_id: providerId };
+            const params = { provider_id: mappedProviderId };
             if (planType) params.plan_type = planType;
             const data = await pgGet(PG_ENDPOINTS.dataPlans, params);
-            return res.json({ ok: true, provider: "pairgate", plans: data });
+            return res.json({ ok: true, provider: "pairgate", providerId: mappedProviderId, plans: data });
         } catch (err) {
             return pgSendError(res, err, "Failed to fetch data plans");
         }
@@ -6853,13 +6876,14 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     app.post("/api/gateway/data", async (req, res) => {
         const body = req.body || {};
         const payerPhone = body.payerPhone || body.phone || null;
-        const providerId = body.provider_id || body.providerId || body.mobileNetwork;
+        const rawProviderId = body.provider_id || body.providerId || body.mobileNetwork;
+        const mappedProviderId = pgNormalizeNetworkProvider(rawProviderId);
         const planId = body.plan_id || body.planId || body.dataPlan;
         const recipient = body.recipient || body.mobileNumber || body.phoneNo;
         const amount = Number(body.amount);
         const reference = body.reference || body.requestId || pgGenRef("DAT");
 
-        if (!providerId || !planId || !recipient || !Number.isFinite(amount) || amount <= 0) {
+        if (!mappedProviderId || !planId || !recipient || !Number.isFinite(amount) || amount <= 0) {
             return res.status(400).json({
                 ok: false,
                 error: "provider_id, plan_id, recipient, and positive amount are required",
@@ -6871,13 +6895,13 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
             serviceKey: "data",
             service: "DATA",
             endpoint: PG_ENDPOINTS.dataPurchase,
-            body: { provider_id: providerId, plan_id: planId, recipient, amount },
+            body: { provider_id: mappedProviderId, plan_id: planId, recipient, amount },
             payerPhone,
             providerAmount: amount,
             explicitTierFee: body.feeTier,
             reference,
             recipient,
-            extraTxFields: { providerId, planId },
+            extraTxFields: { providerId: mappedProviderId, rawProviderId, planId },
             fallbackMessage: "Data purchase failed",
         });
     });
@@ -7032,8 +7056,12 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     // --- e-PIN & Education ---
     app.get("/api/gateway/epin/denominations", async (req, res) => {
         try {
-            const providerId = req.query.provider_id || req.query.providerId || req.query.mobileNetwork;
-            const data = await pgGet(PG_ENDPOINTS.epinDenominations, providerId ? { provider_id: providerId } : {});
+            const rawProviderId = req.query.provider_id || req.query.providerId || req.query.mobileNetwork;
+            const mappedProviderId = rawProviderId ? pgNormalizeNetworkProvider(rawProviderId) : null;
+            const data = await pgGet(
+                PG_ENDPOINTS.epinDenominations,
+                mappedProviderId ? { provider_id: mappedProviderId } : {}
+            );
             return res.json({ ok: true, provider: "pairgate", denominations: data });
         } catch (err) {
             return pgSendError(res, err, "Failed to fetch e-PIN denominations");
@@ -7043,13 +7071,14 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     app.post("/api/gateway/epin", async (req, res) => {
         const body = req.body || {};
         const payerPhone = body.payerPhone || body.phone || null;
-        const providerId = body.provider_id || body.providerId || body.mobileNetwork;
+        const rawProviderId = body.provider_id || body.providerId || body.mobileNetwork;
+        const mappedProviderId = pgNormalizeNetworkProvider(rawProviderId);
         const denomination = Number(body.denomination || body.value || body.amount);
         const quantity = Number(body.quantity || 1);
         const providerAmount = Number(body.totalAmount || denomination * quantity);
         const reference = body.reference || body.requestId || pgGenRef("EPIN");
 
-        if (!providerId || !Number.isFinite(denomination) || denomination <= 0) {
+        if (!mappedProviderId || !Number.isFinite(denomination) || denomination <= 0) {
             return res.status(400).json({ ok: false, error: "provider_id and positive denomination/value are required" });
         }
 
@@ -7058,12 +7087,12 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
             serviceKey: "epin",
             service: "EPIN",
             endpoint: PG_ENDPOINTS.epinPurchase,
-            body: { provider_id: providerId, denomination, quantity },
+            body: { provider_id: mappedProviderId, denomination, quantity },
             payerPhone,
             providerAmount,
             reference,
-            recipient: payerPhone || providerId,
-            extraTxFields: { providerId, denomination, quantity },
+            recipient: payerPhone || mappedProviderId,
+            extraTxFields: { providerId: mappedProviderId, rawProviderId, denomination, quantity },
             fallbackMessage: "e-PIN purchase failed",
         });
     });
