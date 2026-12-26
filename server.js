@@ -6241,7 +6241,8 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 // =========================================================================
 // PAIRGATE RAIL INTEGRATION (ONE-FIT-FOR-ALL: FEES, LEDGER, REVERSALS & WEBHOOKS)
 // =========================================================================
-const crypto = require('crypto');
+// Uses existing `crypto` declaration in server.js (falls back only if absent).
+const pairgateCrypto = typeof crypto !== 'undefined' ? crypto : require('crypto');
 
 const PAIRGATE_CONFIG = Object.freeze({
   baseUrl: (process.env.PAIRGATE_BASE_URL || 'https://api.pairgate.com').replace(/\/+$/, ''),
@@ -6407,12 +6408,12 @@ function isValidPairgateSignature(req) {
   if (!PAIRGATE_CONFIG.webhookSecret) return true;
   const sig = String(req.headers['x-pairgate-signature'] || req.headers['x-signature'] || '');
   const rawBody = req.rawBody || JSON.stringify(req.body || {});
-  const expected = crypto
+  const expected = pairgateCrypto
     .createHmac('sha256', PAIRGATE_CONFIG.webhookSecret)
     .update(rawBody)
     .digest('hex');
   try {
-    return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+    return pairgateCrypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
   } catch (_) {
     return false;
   }
