@@ -195,6 +195,14 @@ let currentLiveAmount = 0;
 let lastSlipData = null;
 let corporateVaAccount = { ...CORPORATE_VA_DEFAULT };
 
+function resolveTieredFee(amount) {
+    const amt = Number(amount || 0);
+    if (amt < 1000) return 10;
+    if (amt <= 20000) return 20;
+    if (amt <= 50000) return 25;
+    return 30;
+}
+
 function getSelectedOption() {
     const select = document.getElementById('examType');
     return select.options[select.selectedIndex];
@@ -492,18 +500,65 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
     const btn = document.getElementById('submitBtn');
     const originalText = btn.textContent;
     btn.disabled = true;
-    btn.textContent = donationMode ? 'Processing Contribution...' : 'Vending e-PIN...';
+    btn.textContent = donationMode ? 'Recording Contribution...' : 'Vending e-PIN...';
 
     const txRef = donationMode ? `BLSG-DON-${Date.now()}` : `BLSG-EDU-${Date.now()}`;
 
     try {
+        if (donationMode) {
+            const fee = resolveTieredFee(amount);
+            const record = {
+                reference: txRef,
+                mode: 'DONATION',
+                examLabel,
+                note: donorNote,
+                phone,
+                email: email || merchant.email || '',
+                payerPhone: merchant.phone || '',
+                amount,
+                fee,
+                corporateAccount: corporateVaAccount,
+                createdAt: new Date().toISOString()
+            };
+
+            try {
+                const logs = JSON.parse(localStorage.getItem('blsg_education_contributions') || '[]');
+                logs.unshift(record);
+                localStorage.setItem('blsg_education_contributions', JSON.stringify(logs.slice(0, 100)));
+            } catch (_) {}
+
+            lastSlipData = { examLabel, phone, epin: txRef, amount, reference: txRef };
+            await refreshCorporateVaAndBalance();
+
+            document.getElementById('modalBody').innerHTML = `
+                <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #38bdf8;">
+                    <p style="color:#10b981; font-weight:800; margin-bottom:6px;">CONTRIBUTION RECORDED</p>
+                    <p><strong>Service:</strong> ${examLabel}</p>
+                    ${donorNote ? `<p><strong>Note:</strong> ${donorNote}</p>` : ''}
+                    <p><strong>Phone:</strong> ${phone}</p>
+                    <div class="epin-highlight">
+                        <div style="font-size:0.72rem; color:#94a3b8; margin-bottom:4px;">AMOUNT SETTLED (FEE: ₦${fee})</div>
+                        <div class="epin-code">₦${Number(amount).toLocaleString('en-NG', { minimumFractionDigits: 2 })}</div>
+                    </div>
+                    <p style="font-size:0.78rem; color:#94a3b8;">Ref: ${txRef}</p>
+                </div>
+            `;
+            document.getElementById('modalActions').innerHTML = `
+                <button type="button" id="copyPinBtn" class="btn-action" style="background:#0284c7; color:#fff;" onclick="copyEpin('${txRef}')">Copy Ref</button>
+                <button type="button" class="btn-action" style="background:#10b981; color:#fff;" onclick="printCandidateSlip()">Print Slip</button>
+                <button type="button" class="btn-action" style="background:#334155; color:#fff;" onclick="closeModal()">Done</button>
+            `;
+            document.getElementById('receiptModal').style.display = 'flex';
+            return;
+        }
+
         if (!merchant.phone) {
             alert('Please sign in to pay from your Gateway Wallet.');
             return;
         }
 
         const payload = {
-            mode: donationMode ? 'DONATION' : 'EPIN',
+            mode: 'EPIN',
             paymentMethod: selectedPayMethod,
             payerPhone: merchant.phone,
             merchantPhone: merchant.phone,
@@ -523,8 +578,7 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
             reference: txRef
         };
 
-        const primaryEndpoint = donationMode ? '/api/v1/education/purchase' : '/api/gateway/education/epin';
-        let res = await fetch(primaryEndpoint, {
+        let res = await fetch('/api/gateway/education/epin', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
@@ -532,8 +586,7 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
         });
 
         if (res.status === 404) {
-            const altEndpoint = donationMode ? '/api/gateway/education/epin' : '/api/v1/education/purchase';
-            res = await fetch(altEndpoint, {
+            res = await fetch('/api/v1/education/purchase', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 credentials: 'include',
@@ -543,7 +596,6 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
 
         const data = await res.json().catch(() => ({}));
         const tx = data.transaction || {};
-
         await refreshCorporateVaAndBalance();
 
         if (res.ok && (data.status === 'success' || data.success || data.ok)) {
@@ -556,21 +608,18 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
             const reference = tx.reference || data.orderRef || txRef;
             const pinsArr = Array.isArray(tx.pins) ? tx.pins : (Array.isArray(data.pins) ? data.pins : []);
             const firstPin = pinsArr[0]?.pin || pinsArr[0]?.token || pinsArr[0] || '';
-            const issuedPin = donationMode
-                ? String(data.receiptCode || data.epin || reference)
-                : String(firstPin || tx.token || data.epin || data.pin || data.token || 'DISPATCHED_VIA_SMS');
+            const issuedPin = String(firstPin || tx.token || data.epin || data.pin || data.token || 'DISPATCHED_VIA_SMS');
 
             lastSlipData = { examLabel, phone, epin: issuedPin, amount, reference };
 
             document.getElementById('modalBody').innerHTML = `
                 <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #38bdf8;">
-                    <p style="color:#10b981; font-weight:800; margin-bottom:6px;">${donationMode ? 'CONTRIBUTION RECORDED' : 'e-PIN VENDED'}</p>
+                    <p style="color:#10b981; font-weight:800; margin-bottom:6px;">e-PIN VENDED</p>
                     <p><strong>Service:</strong> ${examLabel}</p>
-                    ${donorNote ? `<p><strong>Note:</strong> ${donorNote}</p>` : ''}
                     <p><strong>Phone:</strong> ${phone}</p>
                     <div class="epin-highlight">
-                        <div style="font-size:0.72rem; color:#94a3b8; margin-bottom:4px;">${donationMode ? 'AMOUNT SETTLED' : 'ISSUED e-PIN / TOKEN'}</div>
-                        <div class="epin-code">${donationMode ? `₦${Number(amount).toLocaleString('en-NG', { minimumFractionDigits: 2 })}` : issuedPin}</div>
+                        <div style="font-size:0.72rem; color:#94a3b8; margin-bottom:4px;">ISSUED e-PIN / TOKEN</div>
+                        <div class="epin-code">${issuedPin}</div>
                     </div>
                     <p style="font-size:0.78rem; color:#94a3b8;">Ref: ${reference}</p>
                 </div>
