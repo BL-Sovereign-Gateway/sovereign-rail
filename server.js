@@ -6264,6 +6264,9 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     const PG_SWEEP_FULL_CHARGE =
         String(process.env.PAIRGATE_SWEEP_FULL_CHARGE || "true").toLowerCase() === "true";
 
+    const PG_ALLOW_CATALOG_FALLBACK =
+        String(process.env.PAIRGATE_ALLOW_CATALOG_FALLBACK || "false").toLowerCase() === "true";
+
     const PG_WEBHOOK_SECRET = String(process.env.PAIRGATE_WEBHOOK_SECRET || "").trim();
     const PG_CALLBACK_URL = String(process.env.PAIRGATE_CALLBACK_URL || "").trim();
 
@@ -6303,6 +6306,13 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         "airtel": "airtel",
         "airtel nigeria": "airtel",
     };
+
+    const PG_EDUCATION_FALLBACK_PROVIDERS = [
+        { id: "waec", name: "WAEC Result Checker PIN", available: true },
+        { id: "neco", name: "NECO Token", available: true },
+        { id: "nabteb", name: "NABTEB e-PIN", available: true },
+        { id: "jamb", name: "JAMB e-PIN", available: false, reason: "Not supported on PairGate" },
+    ];
 
     const CABLE_FALLBACK_PACKAGES = {
         dstv: [
@@ -6433,6 +6443,96 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         const url = pgBuildUrl(routePath, { allowTestPrefix: PG_USE_TEST, ...opts });
         const res = await client.post(url, body);
         return res.data;
+    }
+
+    function pgExtractList(payload, keys = []) {
+        if (Array.isArray(payload)) return payload;
+        for (const k of keys) {
+            const val = payload?.[k];
+            if (Array.isArray(val)) return val;
+        }
+        const nested = payload?.data;
+        if (Array.isArray(nested)) return nested;
+        for (const k of keys) {
+            const val = nested?.[k];
+            if (Array.isArray(val)) return val;
+        }
+        return [];
+    }
+
+    function pgParseMoney(val) {
+        if (val === undefined || val === null || val === "") return NaN;
+        const n = Number(String(val).replace(/[,₦\s]/g, ""));
+        return Number.isFinite(n) && n > 0 ? n : NaN;
+    }
+
+    async function pgResolveLiveCablePrice(providerId, packageCode, requestedAmount) {
+        const prov = String(providerId || "").trim().toLowerCase();
+        const code = String(packageCode || "").trim().toLowerCase();
+        const data = await pgGet(PG_ENDPOINTS.cablePackages, { provider_id: prov });
+        const list = pgExtractList(data, ["packages", "plans", "bouquets", "items"]);
+
+        const match = list.find((item) => {
+            const candidates = [
+                item?.code,
+                item?.package_code,
+                item?.packageCode,
+                item?.plan_id,
+                item?.id,
+                item?.slug,
+                item?.name,
+            ]
+                .filter(Boolean)
+                .map((v) => String(v).trim().toLowerCase());
+            return candidates.includes(code);
+        });
+
+        const livePrice = pgParseMoney(
+            match?.price ?? match?.amount ?? match?.tariff ?? match?.fee ?? match?.cost
+        );
+        if (!Number.isFinite(livePrice)) {
+            throw new Error(`Live PairGate price not found for cable package "${packageCode}"`);
+        }
+
+        const reqAmt = pgParseMoney(requestedAmount);
+        return {
+            providerAmount: Number.isFinite(reqAmt) ? Math.max(livePrice, reqAmt) : livePrice,
+            livePrice,
+            source: "pairgate-live",
+            matchedPackage: match,
+        };
+    }
+
+    async function pgResolveLiveEpinPrice(providerId, denomination, quantity, requestedAmount) {
+        const prov = String(providerId || "").trim().toLowerCase();
+        const denom = Number(denomination);
+        const qty = Math.max(1, Number(quantity || 1));
+
+        const data = await pgGet(PG_ENDPOINTS.epinDenominations, {
+            provider_id: prov,
+            denomination: denom,
+        });
+        const list = pgExtractList(data, ["denominations", "plans", "packages", "items"]);
+
+        const match = list.find((item) => {
+            const itemDenom = Number(
+                item?.denomination ?? item?.value ?? item?.face_value ?? item?.amount
+            );
+            return Number.isFinite(itemDenom) && itemDenom === denom;
+        });
+
+        const unitPrice = pgParseMoney(
+            match?.price ?? match?.unit_price ?? match?.amount ?? match?.cost ?? denom
+        );
+        const liveTotal = Number((unitPrice * qty).toFixed(2));
+        const reqAmt = pgParseMoney(requestedAmount);
+
+        return {
+            providerAmount: Number.isFinite(reqAmt) ? Math.max(liveTotal, reqAmt) : liveTotal,
+            unitPrice,
+            liveTotal,
+            source: match ? "pairgate-live" : "pairgate-denomination-live",
+        };
     }
 
     function pgResolveTierFee(amount) {
@@ -6787,6 +6887,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
             PAIRGATE_WEBHOOK_SECRET: Boolean(PG_WEBHOOK_SECRET),
             PAIRGATE_TEST_MODE: PG_USE_TEST,
             PAIRGATE_SWEEP_FULL_CHARGE: PG_SWEEP_FULL_CHARGE,
+            PAIRGATE_ALLOW_CATALOG_FALLBACK: PG_ALLOW_CATALOG_FALLBACK,
         };
         if (!PG_API_KEY) {
             return res.status(503).json({
@@ -7039,7 +7140,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         });
     });
 
-    // --- Cable TV ---
+    // --- Cable TV (Live Pricing) ---
     app.get("/api/gateway/bills/cabletv/packages", async (req, res) => {
         const providerId = String(
             req.query.provider_id || req.query.providerId || req.query.cableTV || ""
@@ -7051,14 +7152,14 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         }
         try {
             const data = await pgGet(PG_ENDPOINTS.cablePackages, { provider_id: providerId });
-            const rawList = data?.packages || data?.data?.packages || data?.data || [];
-            const packages = Array.isArray(rawList) && rawList.length
+            const rawList = pgExtractList(data, ["packages", "plans", "bouquets", "items"]);
+            const packages = rawList.length
                 ? rawList
                 : (CABLE_FALLBACK_PACKAGES[providerId] || []);
             return res.json({ ok: true, provider: "pairgate", packages, raw: data });
         } catch (err) {
             const fallback = CABLE_FALLBACK_PACKAGES[providerId];
-            if (fallback) {
+            if (PG_ALLOW_CATALOG_FALLBACK && fallback) {
                 return res.json({ ok: true, provider: "pairgate-fallback", packages: fallback, warning: err.message });
             }
             return pgSendError(res, err, "Failed to fetch cable packages");
@@ -7089,14 +7190,33 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         const providerId = body.provider_id || body.providerId || body.cableTV;
         const smartCardNumber = body.smart_card_number || body.smartCardNo || body.customer_id;
         const packageCode = body.package_code || body.packageCode || body.plan_id;
-        const amount = Number(body.amount);
         const reference = body.reference || body.requestId || pgGenRef("CABLE");
 
-        if (!providerId || !smartCardNumber || !packageCode || !Number.isFinite(amount) || amount <= 0) {
+        if (!providerId || !smartCardNumber || !packageCode) {
             return res.status(400).json({
                 ok: false,
-                error: "provider_id, smart_card_number, package_code, and positive amount are required",
+                error: "provider_id, smart_card_number, and package_code are required",
             });
+        }
+
+        let pricing;
+        try {
+            pricing = await pgResolveLiveCablePrice(providerId, packageCode, body.amount);
+        } catch (err) {
+            const fallbackList = CABLE_FALLBACK_PACKAGES[String(providerId).trim().toLowerCase()] || [];
+            const fbMatch = fallbackList.find(
+                (p) => String(p.code).toLowerCase() === String(packageCode).trim().toLowerCase()
+            );
+            const reqAmt = pgParseMoney(body.amount);
+            if (PG_ALLOW_CATALOG_FALLBACK && (fbMatch?.price || Number.isFinite(reqAmt))) {
+                pricing = {
+                    providerAmount: Math.max(Number(fbMatch?.price || 0), Number(reqAmt || 0)),
+                    livePrice: Number(fbMatch?.price || reqAmt),
+                    source: "local-fallback",
+                };
+            } else {
+                return pgSendError(res, err, "Unable to verify live Cable TV pricing from PairGate");
+            }
         }
 
         return pgExecutePurchase({
@@ -7108,18 +7228,24 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                 provider_id: providerId,
                 smart_card_number: smartCardNumber,
                 package_code: packageCode,
-                amount,
+                amount: pricing.providerAmount,
             },
             payerPhone,
-            providerAmount: amount,
+            providerAmount: pricing.providerAmount,
             reference,
             recipient: smartCardNumber,
-            extraTxFields: { providerId, smartCardNumber, packageCode },
+            extraTxFields: {
+                providerId,
+                smartCardNumber,
+                packageCode,
+                pricingSource: pricing.source,
+                livePrice: pricing.livePrice,
+            },
             fallbackMessage: "Cable TV payment failed",
         });
     });
 
-    // --- e-PIN, Education & Direct Corporate Donations ---
+    // --- e-PIN (Live Pricing), Education (WAEC/NECO/NABTEB; JAMB Guarded) & Direct Corporate Donations ---
     app.get("/api/gateway/epin/denominations", async (req, res) => {
         try {
             const rawProviderId = req.query.provider_id || req.query.providerId || req.query.mobileNetwork;
@@ -7140,12 +7266,33 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         const rawProviderId = body.provider_id || body.providerId || body.mobileNetwork;
         const mappedProviderId = pgNormalizeNetworkProvider(rawProviderId);
         const denomination = Number(body.denomination || body.value || body.amount);
-        const quantity = Number(body.quantity || 1);
-        const providerAmount = Number(body.totalAmount || denomination * quantity);
+        const quantity = Math.max(1, Number(body.quantity || 1));
         const reference = body.reference || body.requestId || pgGenRef("EPIN");
 
         if (!mappedProviderId || !Number.isFinite(denomination) || denomination <= 0) {
             return res.status(400).json({ ok: false, error: "provider_id and positive denomination/value are required" });
+        }
+
+        let pricing;
+        try {
+            pricing = await pgResolveLiveEpinPrice(
+                mappedProviderId,
+                denomination,
+                quantity,
+                body.totalAmount ?? body.amount
+            );
+        } catch (err) {
+            const reqAmt = pgParseMoney(body.totalAmount ?? body.amount);
+            if (PG_ALLOW_CATALOG_FALLBACK && Number.isFinite(reqAmt)) {
+                pricing = {
+                    providerAmount: Math.max(denomination * quantity, reqAmt),
+                    unitPrice: denomination,
+                    liveTotal: denomination * quantity,
+                    source: "local-fallback",
+                };
+            } else {
+                return pgSendError(res, err, "Unable to verify live e-PIN pricing from PairGate");
+            }
         }
 
         return pgExecutePurchase({
@@ -7155,10 +7302,17 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
             endpoint: PG_ENDPOINTS.epinPurchase,
             body: { provider_id: mappedProviderId, denomination, quantity },
             payerPhone,
-            providerAmount,
+            providerAmount: pricing.providerAmount,
             reference,
             recipient: payerPhone || mappedProviderId,
-            extraTxFields: { providerId: mappedProviderId, rawProviderId, denomination, quantity },
+            extraTxFields: {
+                providerId: mappedProviderId,
+                rawProviderId,
+                denomination,
+                quantity,
+                pricingSource: pricing.source,
+                liveTotal: pricing.liveTotal,
+            },
             fallbackMessage: "e-PIN purchase failed",
         });
     });
@@ -7166,8 +7320,26 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     app.get("/api/gateway/education/providers", async (req, res) => {
         try {
             const data = await pgGet(PG_ENDPOINTS.educationProviders, req.query || {});
-            return res.json({ ok: true, provider: "pairgate", providers: data });
+            const list = pgExtractList(data, ["providers", "items"]);
+            if (list.length) {
+                return res.json({ ok: true, provider: "pairgate", providers: list, raw: data });
+            }
+            return res.json({
+                ok: true,
+                provider: "pairgate-fallback",
+                providers: PG_EDUCATION_FALLBACK_PROVIDERS,
+                jambSupported: false,
+            });
         } catch (err) {
+            if (err?.response?.status === 404) {
+                return res.json({
+                    ok: true,
+                    provider: "pairgate-fallback",
+                    providers: PG_EDUCATION_FALLBACK_PROVIDERS,
+                    jambSupported: false,
+                    warning: "PairGate education providers endpoint returned 404",
+                });
+            }
             return pgSendError(res, err, "Failed to fetch education providers");
         }
     });
@@ -7182,6 +7354,18 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         const profileId = body.profile_id || body.profileId || body.profileCode;
         const amount = Number(body.amount);
         const reference = body.reference || body.requestId || pgGenRef("EDU");
+
+        const normalizedProvider = String(providerId || "").trim().toLowerCase();
+        if (normalizedProvider === "jamb" || String(planOrExamType || "").toLowerCase().includes("jamb")) {
+            return res.status(501).json({
+                ok: false,
+                success: false,
+                status: "unsupported",
+                provider: "pairgate",
+                error: "JAMB e-PIN is not supported on PairGate",
+                message: "JAMB e-PIN is unavailable on the PairGate rail. Use WAEC, NECO, or NABTEB, or route JAMB to a secondary/manual fulfillment queue.",
+            });
+        }
 
         if (!providerId || !Number.isFinite(amount) || amount <= 0) {
             return res.status(400).json({ ok: false, error: "provider_id and positive amount are required" });
