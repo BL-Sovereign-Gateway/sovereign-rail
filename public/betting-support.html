@@ -229,17 +229,21 @@ function renderBookmakers(list) {
 }
 
 async function loadBookmakers() {
-    try {
-        const res = await fetch('/api/v1/betting/providers', { cache: 'no-store' });
-        if (res.ok) {
-            const data = await res.json().catch(() => ({}));
-            const list = data.bookmakers || data.providers || data.data || [];
-            if (Array.isArray(list) && list.length) {
-                renderBookmakers(list);
-                return;
+    const endpoints = ['/api/gateway/betting/providers', '/api/v1/betting/providers'];
+    for (const url of endpoints) {
+        try {
+            const res = await fetch(url, { cache: 'no-store', credentials: 'include' });
+            if (res.ok) {
+                const data = await res.json().catch(() => ({}));
+                const rawList = data.bookmakers || data.providers || data.data?.providers || data.data || [];
+                const list = Array.isArray(rawList) ? rawList : [];
+                if (list.length) {
+                    renderBookmakers(list);
+                    return;
+                }
             }
-        }
-    } catch (_) {}
+        } catch (_) {}
+    }
     renderBookmakers(FALLBACK_BOOKMAKERS);
 }
 
@@ -265,23 +269,41 @@ async function verifyBettingAccount() {
     btn.textContent = 'Verifying...';
     banner.className = 'verify-banner';
 
+    const payload = {
+        provider_id: provider,
+        provider,
+        bookmaker: provider,
+        customer_id: customerId,
+        customerId,
+        accountId: customerId
+    };
+
     try {
-        const res = await fetch('/api/v1/betting/verify', {
+        let res = await fetch('/api/gateway/betting/verify', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
-            body: JSON.stringify({ provider, bookmaker: provider, customerId, accountId: customerId })
+            body: JSON.stringify(payload)
         });
+        if (res.status === 404) {
+            res = await fetch('/api/v1/betting/verify', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify(payload)
+            });
+        }
         const data = await res.json().catch(() => ({}));
+        const v = data.verification || data.data || data;
 
         if (res.ok && (data.status === 'success' || data.success || data.ok)) {
-            verifiedCustomerName = data.customerName || data.accountName || data.name || 'Verified Account';
+            verifiedCustomerName = v.customerName || v.accountName || v.customer_name || v.name || 'Verified Account';
             banner.className = 'verify-banner ok';
             banner.innerHTML = `✅ <strong>Verified:</strong> ${verifiedCustomerName} (${customerId})`;
         } else {
             verifiedCustomerName = '';
             banner.className = 'verify-banner err';
-            banner.textContent = `❌ ${data.message || 'Could not verify Customer ID.'}`;
+            banner.textContent = `❌ ${data.message || data.error || 'Could not verify Customer ID.'}`;
         }
     } catch (_) {
         verifiedCustomerName = '';
@@ -330,10 +352,13 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
     const reference = `BLSG-BET-${Date.now()}`;
     const payload = {
         paymentMethod: 'WALLET',
+        payerPhone: merchantPhone,
         merchantPhone,
         phone: merchantPhone,
+        provider_id: provider,
         provider,
         bookmaker: provider,
+        customer_id: customerId,
         customerId,
         accountId: customerId,
         amount,
@@ -341,12 +366,21 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
     };
 
     try {
-        let res = await fetch('/api/v1/betting/purchase', {
+        let res = await fetch('/api/gateway/betting/fund', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
             body: JSON.stringify(payload)
         });
+
+        if (res.status === 404) {
+            res = await fetch('/api/v1/betting/purchase', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify(payload)
+            });
+        }
 
         if (res.status === 404) {
             res = await fetch('/api/v1/betting/topup', {
@@ -358,24 +392,34 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
         }
 
         const data = await res.json().catch(() => ({}));
+        const tx = data.transaction || {};
 
         if (res.ok && (data.status === 'success' || data.success || data.ok)) {
             if (typeof data.newBalance !== 'undefined') {
                 merchant.balance = Number(data.newBalance);
                 saveMerchantSession(merchant);
                 refreshWalletIndicator();
+            } else if (tx.balanceAfter !== undefined && tx.balanceAfter !== null) {
+                merchant.balance = Number(tx.balanceAfter);
+                saveMerchantSession(merchant);
+                refreshWalletIndicator();
             } else {
                 await hydrateSessionAndWallet();
             }
 
+            const statusLabel = tx.status === 'FAILED' && tx.refunded
+                ? '⚠️ TOP-UP FAILED (AUTO-REFUNDED)'
+                : '✅ BETTING TOP-UP SUCCESSFUL';
+            const borderColor = tx.status === 'FAILED' && tx.refunded ? '#f59e0b' : '#10b981';
+
             openModal(`
-                <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #10b981;">
-                    <p style="color:#10b981; font-weight:800; margin-bottom:6px;">✅ BETTING TOP-UP SUCCESSFUL</p>
+                <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid ${borderColor};">
+                    <p style="color:${borderColor}; font-weight:800; margin-bottom:6px;">${statusLabel}</p>
                     <p><strong>Bookmaker:</strong> ${bookmakerLabel}</p>
                     <p><strong>Customer ID:</strong> ${customerId}</p>
                     ${verifiedCustomerName ? `<p><strong>Account Name:</strong> ${verifiedCustomerName}</p>` : ''}
-                    <p><strong>Amount Debited:</strong> ₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
-                    <p style="font-size:0.78rem; color:#94a3b8; margin-top:6px;">Ref: ${data.orderRef || data.reference || reference}</p>
+                    <p><strong>Amount:</strong> ₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
+                    <p style="font-size:0.78rem; color:#94a3b8; margin-top:6px;">Ref: ${tx.reference || data.orderRef || data.reference || reference}</p>
                 </div>
             `);
         } else {
@@ -383,7 +427,7 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
             openModal(`
                 <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #ef4444; text-align:center;">
                     <p style="color:#ef4444; font-weight:800; margin-bottom:6px;">❌ TOP-UP DECLINED</p>
-                    <p>${data.message || 'Unable to complete wallet betting top-up.'}</p>
+                    <p>${data.message || data.error || 'Unable to complete wallet betting top-up.'}</p>
                 </div>
             `);
         }
