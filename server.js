@@ -6787,6 +6787,22 @@ app.get(['/sail', '/sail.html'], serveModuleFile('sail.html', 'index.html'));
 app.get(['/betting', '/betting.html'], serveModuleFile('betting.html', 'index.html'));
 
 app.get(['/health', '/api/health', '/api/v1/health'], (req, res) => {
+    let treasury = null;
+    try {
+        if (typeof getTreasurySnapshot === 'function') {
+            const snap = getTreasurySnapshot();
+            treasury = {
+                corporatePoolVa: snap.corporateVa,
+                settlementAccount: snap.settlementAccount,
+                pooledFloatBalance: snap.pooledFloatBalance,
+                totalMerchantLiability: snap.totalMerchantLiability,
+                availableExcessForSweep: snap.availableExcessForSweep
+            };
+        }
+    } catch (err) {
+        treasury = { error: err.message };
+    }
+
     return res.status(200).json({
         status: 'ok',
         service: '@BL SOVEREIGN GATEWAY',
@@ -6795,7 +6811,26 @@ app.get(['/health', '/api/health', '/api/v1/health'], (req, res) => {
         corporateBank: CORPORATE_BENEFICIARY_BANK,
         squadBaseUrl: SQUAD_BASE_URL,
         dataDir: DATA_DIR,
+        treasury,
+        fulfillmentProvider: process.env.VTU_PROVIDER || 'paygate',
+        payoutProvider: process.env.PAYOUT_PROVIDER || 'manual',
         timestamp: new Date().toISOString()
+    });
+});
+
+app.use((req, res) => {
+    return res.status(404).json({
+        status: 'error',
+        message: `Route ${req.method} ${req.originalUrl} not found.`
+    });
+});
+
+app.use((err, req, res, next) => {
+    console.error('❌ Unhandled Server Error:', err.message || err);
+    if (res.headersSent) return next(err);
+    return res.status(500).json({
+        status: 'error',
+        message: 'Internal server error.'
     });
 });
 
