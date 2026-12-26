@@ -80,14 +80,14 @@
         <div class="form-group" id="bouquetGroup">
             <label>Select Package Bouquet *</label>
             <select id="bouquetSelect" onchange="fetchLiveBouquetPrice()" required></select>
-            <span class="price-tag" id="priceNotice">Select a bouquet to handshake ClubKonnect for live pricing.</span>
+            <span class="price-tag" id="priceNotice">Select a bouquet to handshake PairGate for live pricing.</span>
         </div>
 
         <div class="form-group" id="meterTypeGroup" style="display:none;">
             <label>Select Meter Type *</label>
             <select id="meterTypeSelect">
-                <option value="01">Prepaid Meter (Token Generated)</option>
-                <option value="02">Postpaid Meter</option>
+                <option value="prepaid">Prepaid Meter (Token Generated)</option>
+                <option value="postpaid">Postpaid Meter</option>
             </select>
         </div>
 
@@ -110,7 +110,7 @@
             <div class="pay-option active" data-method="WALLET" onclick="setPayMethod('WALLET', this)">💼 Gateway Wallet</div>
         </div>
 
-        <button type="submit" class="btn-submit" id="submitBtn">Pay Bill & Auto-Dispatch</button>
+        <button type="submit" class="btn-submit" id="submitBtn">Pay Bill via PairGate</button>
         <a href="/dashboard" class="back-link">← Back to Dashboard Desk</a>
     </form>
 </div>
@@ -157,7 +157,7 @@ function stripPriceTagLabel(label) {
     return raw.replace(/\s*[-—]\s*[₦N]?\s*[\d,]+(?:\.\d{1,2})?/gi, '').trim() || raw;
 }
 
-function resetBouquetPriceState(message = 'Select a bouquet to handshake ClubKonnect for live pricing.') {
+function resetBouquetPriceState(message = 'Select a bouquet to handshake PairGate for live pricing.') {
     document.getElementById('amount').value = '0';
     document.getElementById('priceNotice').textContent = message;
 }
@@ -188,7 +188,7 @@ async function hydrateSessionMerchant() {
         const res = await fetch('/api/v1/auth/session', { cache: 'no-store', credentials: 'include' });
         const data = await res.json().catch(() => null);
         const srv = data?.merchant || data?.user || null;
-        if (res.ok && data?.status === 'success' && srv?.phone) {
+        if (res.ok && (data?.status === 'success' || data?.authenticated) && srv?.phone) {
             merchant = { ...merchant, ...srv };
             persistMerchantSession(merchant);
         }
@@ -221,83 +221,54 @@ async function refreshWalletIndicator() {
     } catch (_) {}
 }
 
-function createCatalogLoader(config) {
-    const {
-        providerSelectId,
-        targetSelectId,
-        defaultProvider = 'dstv',
-        endpointBuilder,
-        extractItems,
-        onBeforeLoad,
-        onLoaded,
-        onError
-    } = config;
-
-    return async function loadCatalog() {
-        const providerEl = providerSelectId ? document.getElementById(providerSelectId) : null;
-        const targetSelect = document.getElementById(targetSelectId);
-        const provider = String((providerEl && providerEl.value) || defaultProvider).trim().toLowerCase();
-
-        if (typeof onBeforeLoad === 'function') {
-            onBeforeLoad({ provider, targetSelect });
-        }
-
-        if (targetSelect) {
-            targetSelect.innerHTML = '<option value="">Loading packages...</option>';
-        }
-
-        try {
-            const res = await fetch(endpointBuilder(provider));
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const data = await res.json();
-            const items = Array.isArray(extractItems ? extractItems(data, provider) : data.packages)
-                ? (extractItems ? extractItems(data, provider) : data.packages)
-                : [];
-
-            if (targetSelect) {
-                targetSelect.innerHTML = '<option value="">-- Click to select a bouquet --</option>';
-                items.forEach((pkg) => {
-                    const code = String(pkg.code ?? pkg.id ?? '').trim();
-                    const cleanName = stripPriceTagLabel(pkg.name ?? pkg.label ?? code);
-                    const opt = document.createElement('option');
-                    opt.value = code;
-                    opt.setAttribute('data-name', cleanName);
-                    opt.textContent = cleanName;
-                    targetSelect.appendChild(opt);
-                });
-            }
-
-            if (typeof onLoaded === 'function') {
-                onLoaded({ provider, items, data });
-            }
-        } catch (_) {
-            if (targetSelect) {
-                targetSelect.innerHTML = '<option value="">Unable to load packages</option>';
-            }
-            if (typeof onError === 'function') {
-                onError({ provider });
-            }
-        }
-    };
+function extractPkgPrice(pkg) {
+    const raw = pkg?.price ?? pkg?.amount ?? pkg?.tariff ?? pkg?.rate ?? 0;
+    const num = Number(String(raw).replace(/,/g, ''));
+    return Number.isFinite(num) && num > 0 ? num : 0;
 }
 
-const loadCableBouquets = createCatalogLoader({
-    providerSelectId: 'providerSelect',
-    targetSelectId: 'bouquetSelect',
-    defaultProvider: 'dstv',
-    endpointBuilder: (provider) => `/api/v1/bills/cable-packages?provider=${encodeURIComponent(provider)}`,
-    extractItems: (data) => data.packages,
-    onBeforeLoad: ({ provider }) => {
-        priceHandshakeToken += 1;
-        resetBouquetPriceState(`Loading ${provider.toUpperCase()} bouquets...`);
-    },
-    onLoaded: () => {
-        resetBouquetPriceState('Select a bouquet to handshake ClubKonnect for live pricing.');
-    },
-    onError: () => {
-        resetBouquetPriceState('Unable to load cable bouquets right now.');
+async function loadCableBouquets() {
+    const provider = String(document.getElementById('providerSelect').value || 'dstv').trim().toLowerCase();
+    const targetSelect = document.getElementById('bouquetSelect');
+    priceHandshakeToken += 1;
+    resetBouquetPriceState(`Loading ${provider.toUpperCase()} bouquets...`);
+    targetSelect.innerHTML = '<option value="">Loading packages...</option>';
+
+    const endpoints = [
+        `/api/gateway/bills/cabletv/packages?provider_id=${encodeURIComponent(provider)}`,
+        `/api/v1/bills/cable-packages?provider=${encodeURIComponent(provider)}`
+    ];
+
+    for (const url of endpoints) {
+        try {
+            const res = await fetch(url, { cache: 'no-store', credentials: 'include' });
+            if (!res.ok) continue;
+            const data = await res.json().catch(() => ({}));
+            const rawList = data.packages || data.data?.packages || data.data || [];
+            const items = Array.isArray(rawList) ? rawList : [];
+            if (!items.length) continue;
+
+            targetSelect.innerHTML = '<option value="">-- Click to select a bouquet --</option>';
+            items.forEach((pkg) => {
+                const code = String(pkg.code ?? pkg.package_code ?? pkg.id ?? '').trim();
+                const cleanName = stripPriceTagLabel(pkg.name ?? pkg.label ?? code);
+                const price = extractPkgPrice(pkg);
+                const opt = document.createElement('option');
+                opt.value = code;
+                opt.setAttribute('data-name', cleanName);
+                if (price > 0) opt.setAttribute('data-price', String(price));
+                opt.textContent = price > 0 ? `${cleanName} — ₦${price.toLocaleString('en-NG')}` : cleanName;
+                targetSelect.appendChild(opt);
+            });
+
+            resetBouquetPriceState('Select a bouquet to handshake PairGate for live pricing.');
+            return;
+        } catch (_) {}
     }
-});
+
+    targetSelect.innerHTML = '<option value="">Unable to load packages</option>';
+    resetBouquetPriceState('Unable to load cable bouquets right now.');
+}
 
 async function fetchLiveBouquetPrice() {
     const provider = document.getElementById('providerSelect').value || 'dstv';
@@ -307,40 +278,48 @@ async function fetchLiveBouquetPrice() {
     const currentToken = ++priceHandshakeToken;
 
     if (!packageCode) {
-        resetBouquetPriceState('Select a bouquet to handshake ClubKonnect for live pricing.');
+        resetBouquetPriceState('Select a bouquet to handshake PairGate for live pricing.');
+        return;
+    }
+
+    const cachedPrice = Number(selected.getAttribute('data-price') || 0);
+    if (cachedPrice > 0) {
+        const total = Math.ceil(cachedPrice + GATEWAY_BILL_FEE);
+        document.getElementById('amount').value = total;
+        document.getElementById('priceNotice').textContent =
+            `Bouquet Rate: ₦${cachedPrice.toLocaleString('en-NG')} + ₦${GATEWAY_BILL_FEE} Fee = ₦${total.toLocaleString('en-NG')}`;
         return;
     }
 
     document.getElementById('amount').value = '0';
-    document.getElementById('priceNotice').textContent = 'Handshaking ClubKonnect for live bouquet price...';
+    document.getElementById('priceNotice').textContent = 'Handshaking PairGate for live bouquet price...';
 
     try {
         const res = await fetch(
-            `/api/v1/bills/cable-package-price?provider=${encodeURIComponent(provider)}&packageCode=${encodeURIComponent(packageCode)}`
+            `/api/v1/bills/cable-package-price?provider=${encodeURIComponent(provider)}&packageCode=${encodeURIComponent(packageCode)}`,
+            { cache: 'no-store', credentials: 'include' }
         );
         const data = await res.json().catch(() => ({}));
-
         if (currentToken !== priceHandshakeToken) return;
 
-        if (!res.ok || data.status !== 'success') {
+        const basePrice = parseFloat(data.amount || data.price || '0');
+        if (!res.ok || !(basePrice > 0)) {
             document.getElementById('amount').value = '0';
-            document.getElementById('priceNotice').textContent = data.message || 'Could not fetch live bouquet price.';
+            document.getElementById('priceNotice').textContent = data.message || 'Live price unavailable for this bouquet.';
             return;
         }
 
-        const basePrice = parseFloat(data.amount || '0');
-        const total = basePrice > 0 ? Math.ceil(basePrice + GATEWAY_BILL_FEE) : 0;
+        const total = Math.ceil(basePrice + GATEWAY_BILL_FEE);
         const cleanPkgName = stripPriceTagLabel(data.packageName || selected.getAttribute('data-name') || packageCode);
-
         selected.setAttribute('data-name', cleanPkgName);
+        selected.setAttribute('data-price', String(basePrice));
         document.getElementById('amount').value = total;
-        document.getElementById('priceNotice').textContent = total > 0
-            ? `Live Bouquet Rate: ₦${basePrice.toLocaleString('en-NG')} + ₦${GATEWAY_BILL_FEE} Fee = ₦${total.toLocaleString('en-NG')}`
-            : 'Live price unavailable for this bouquet.';
+        document.getElementById('priceNotice').textContent =
+            `Live Bouquet Rate: ₦${basePrice.toLocaleString('en-NG')} + ₦${GATEWAY_BILL_FEE} Fee = ₦${total.toLocaleString('en-NG')}`;
     } catch (_) {
         if (currentToken !== priceHandshakeToken) return;
         document.getElementById('amount').value = '0';
-        document.getElementById('priceNotice').textContent = 'Network error while checking live ClubKonnect price.';
+        document.getElementById('priceNotice').textContent = 'Network error while checking live PairGate price.';
     }
 }
 
@@ -397,7 +376,8 @@ async function verifyCustomer() {
     const category = document.getElementById('billCategory').value;
     const providerCode = document.getElementById('providerSelect').value;
     const targetInput = document.getElementById('targetInput').value.trim();
-    const meterType = document.getElementById('meterTypeSelect').value;
+    const rawMeterType = document.getElementById('meterTypeSelect').value;
+    const meterType = rawMeterType === '02' || rawMeterType === 'postpaid' ? 'postpaid' : 'prepaid';
     const statusEl = document.getElementById('verifyStatus');
     const verifyBtn = document.getElementById('verifyBtn');
 
@@ -410,25 +390,43 @@ async function verifyCustomer() {
     verifyBtn.disabled = true;
     verifyBtn.textContent = 'Verifying...';
     statusEl.style.color = '#38bdf8';
-    statusEl.textContent = 'Checking customer record with ClubKonnect...';
+    statusEl.textContent = 'Checking customer record with PairGate...';
+
+    const primaryUrl = category === 'CABLE'
+        ? '/api/gateway/bills/cabletv/verify'
+        : '/api/gateway/bills/electricity/verify';
+
+    const payload = category === 'CABLE'
+        ? { provider_id: providerCode, smart_card_number: targetInput, providerCode, targetInput }
+        : { provider_id: providerCode, meter_number: targetInput, meter_type: meterType, providerCode, targetInput, meterType };
 
     try {
-        const res = await fetch('/api/v1/bills/verify', {
+        let res = await fetch(primaryUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
-            body: JSON.stringify({ category, providerCode, targetInput, meterType })
+            body: JSON.stringify(payload)
         });
+        if (res.status === 404) {
+            res = await fetch('/api/v1/bills/verify', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({ category, providerCode, targetInput, meterType })
+            });
+        }
         const data = await res.json().catch(() => ({}));
+        const v = data.verification || data.data || data;
+        const name = v.customerName || v.customer_name || v.accountName || v.name || data.customerName || '';
 
-        if (res.ok && data.verified) {
-            verifiedCustomerName = data.customerName;
+        if (res.ok && (data.verified || data.ok || data.status === 'success') && name) {
+            verifiedCustomerName = name;
             statusEl.style.color = '#10b981';
-            statusEl.textContent = `✅ Verified: ${data.customerName}`;
+            statusEl.textContent = `✅ Verified: ${name}`;
         } else {
             verifiedCustomerName = '';
             statusEl.style.color = '#ef4444';
-            statusEl.textContent = `❌ ${data.message || 'Verification failed.'}`;
+            statusEl.textContent = `❌ ${data.message || data.error || 'Verification failed.'}`;
         }
     } catch (_) {
         statusEl.style.color = '#ef4444';
@@ -468,16 +466,19 @@ document.getElementById('billForm').addEventListener('submit', async (e) => {
     const bouquetSelect = document.getElementById('bouquetSelect');
     const selectedBouquet = bouquetSelect.options[bouquetSelect.selectedIndex];
     const packageCode = category === 'CABLE' ? (selectedBouquet?.value || '') : '';
-    const meterType = category === 'ELECTRICITY' ? document.getElementById('meterTypeSelect').value : '';
+    const rawMeterType = document.getElementById('meterTypeSelect').value;
+    const meterType = category === 'ELECTRICITY'
+        ? (rawMeterType === '02' || rawMeterType === 'postpaid' ? 'postpaid' : 'prepaid')
+        : '';
     const serviceTitle = category === 'CABLE'
         ? (selectedBouquet?.getAttribute('data-name') || providerName)
-        : `${providerName} (${meterType === '02' ? 'Postpaid' : 'Prepaid'})`;
+        : `${providerName} (${meterType === 'postpaid' ? 'Postpaid' : 'Prepaid'})`;
 
     const targetInput = document.getElementById('targetInput').value.trim();
     const amount = parseFloat(document.getElementById('amount').value);
 
     if (category === 'CABLE' && !packageCode) {
-        showErrorModal('Please click and select a bouquet first so its live ClubKonnect price is loaded.');
+        showErrorModal('Please click and select a bouquet first so its live PairGate price is loaded.');
         return;
     }
 
@@ -487,7 +488,7 @@ document.getElementById('billForm').addEventListener('submit', async (e) => {
     }
 
     btn.disabled = true;
-    btn.textContent = 'Processing via ClubKonnect...';
+    btn.textContent = 'Processing via PairGate...';
 
     const txRef = `BLSG-BILL-${Date.now()}`;
     const merchant = await hydrateSessionMerchant();
@@ -498,40 +499,74 @@ document.getElementById('billForm').addEventListener('submit', async (e) => {
             return;
         }
 
-        const res = await fetch('/api/v1/bills/purchase', {
+        const primaryUrl = category === 'CABLE'
+            ? '/api/gateway/bills/cabletv/pay'
+            : '/api/gateway/bills/electricity/pay';
+
+        const payload = category === 'CABLE'
+            ? {
+                paymentMethod: selectedPayMethod,
+                payerPhone: merchant.phone,
+                merchantPhone: merchant.phone,
+                provider_id: providerCode,
+                smart_card_number: targetInput,
+                package_code: packageCode,
+                amount,
+                reference: txRef
+            }
+            : {
+                paymentMethod: selectedPayMethod,
+                payerPhone: merchant.phone,
+                merchantPhone: merchant.phone,
+                provider_id: providerCode,
+                meter_number: targetInput,
+                meter_type: meterType,
+                phone: merchant.phone,
+                amount,
+                reference: txRef
+            };
+
+        let res = await fetch(primaryUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
-            body: JSON.stringify({
-                paymentMethod: selectedPayMethod,
-                merchantPhone: merchant.phone,
-                serviceType: serviceTitle,
-                billCategory: category,
-                providerCode,
-                packageCode,
-                meterType,
-                targetInput,
-                amount,
-                reference: txRef
-            })
+            body: JSON.stringify(payload)
         });
 
-        const data = await res.json().catch(() => ({}));
+        if (res.status === 404) {
+            res = await fetch('/api/v1/bills/purchase', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({ ...payload, serviceType: serviceTitle, billCategory: category, providerCode, packageCode, targetInput })
+            });
+        }
 
-        if (res.ok && (data.status === 'success' || data.success)) {
+        const data = await res.json().catch(() => ({}));
+        const tx = data.transaction || {};
+
+        if (res.ok && (data.status === 'success' || data.success || data.ok)) {
             if (data.newBalance !== undefined) {
                 merchant.balance = data.newBalance;
                 persistMerchantSession(merchant);
                 renderWalletBalance(data.newBalance);
+            } else if (tx.balanceAfter !== undefined && tx.balanceAfter !== null) {
+                merchant.balance = tx.balanceAfter;
+                persistMerchantSession(merchant);
+                renderWalletBalance(tx.balanceAfter);
             } else {
                 await refreshWalletIndicator();
             }
 
-            const returnedToken = data.dispatch?.data?.metertoken || data.token || '';
+            const returnedToken = tx.token || tx.providerResponse?.token || tx.providerResponse?.data?.token || data.dispatch?.data?.metertoken || data.token || '';
+            const isRefunded = tx.status === 'FAILED' && tx.refunded;
+            const heading = isRefunded ? '⚠️ BILL PAYMENT FAILED (AUTO-REFUNDED)' : '✅ BILL PAYMENT SUCCESSFUL';
+            const borderColor = isRefunded ? '#f59e0b' : '#10b981';
+
             document.getElementById('modalBody').innerHTML = `
-                <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid #10b981;">
-                    <p style="color:#10b981; font-weight:800; font-size:1rem; margin-bottom:8px;">✅ BILL PAYMENT SUCCESSFUL</p>
-                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Reference:</strong> <span style="color:#38bdf8;">${data.orderRef || txRef}</span></p>
+                <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid ${borderColor};">
+                    <p style="color:${borderColor}; font-weight:800; font-size:1rem; margin-bottom:8px;">${heading}</p>
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Reference:</strong> <span style="color:#38bdf8;">${tx.reference || data.orderRef || txRef}</span></p>
                     <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Service:</strong> ${serviceTitle}</p>
                     ${verifiedCustomerName ? `<p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Customer:</strong> ${verifiedCustomerName}</p>` : ''}
                     <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Smartcard/Meter:</strong> ${targetInput}</p>
@@ -542,13 +577,13 @@ document.getElementById('billForm').addEventListener('submit', async (e) => {
             document.getElementById('customModal').style.display = 'flex';
         } else {
             await refreshWalletIndicator();
-            showErrorModal(data.message || 'Insufficient wallet balance.');
+            showErrorModal(data.message || data.error || 'Insufficient wallet balance.');
         }
     } catch (_) {
         showErrorModal('Server communication error. Please try again.');
     } finally {
         btn.disabled = false;
-        btn.textContent = 'Pay Bill & Auto-Dispatch';
+        btn.textContent = 'Pay Bill via PairGate';
     }
 });
 
