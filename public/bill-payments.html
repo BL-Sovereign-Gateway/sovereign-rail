@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Utility & Cable TV Bill Payments | @BL SOVEREIGN GATEWAY</title>
     <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
         body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
         .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 30px; width: 100%; max-width: 500px; box-shadow: 0 20px 25px rgba(0,0,0,0.5); }
         .brand-header { text-align: center; margin-bottom: 20px; }
@@ -42,7 +42,7 @@
 
         .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; margin-top: 10px; }
         .btn-submit:hover { background: #059669; }
-        .btn-submit:disabled { opacity: 0.65; cursor: not-allowed; }
+        .btn-submit:disabled { opacity: 0.55; cursor: not-allowed; }
 
         .back-link { display: block; text-align: center; margin-top: 14px; font-size: 0.82rem; color: #38bdf8; text-decoration: none; font-weight: 600; }
 
@@ -103,6 +103,7 @@
         <div class="form-group">
             <label>Checkout Amount (₦) [Bouquet/Meter Rate + ₦50 Gateway Fee] *</label>
             <input type="number" id="amount" value="0" min="100" readonly required>
+            <span class="price-tag" id="meterFeeNotice" style="display:none;">Flat ₦50 Gateway Fee applies on Electricity bills.</span>
         </div>
 
         <label>Payment Method (Wallet Only)</label>
@@ -110,7 +111,7 @@
             <div class="pay-option active" data-method="WALLET" onclick="setPayMethod('WALLET', this)">💼 Gateway Wallet</div>
         </div>
 
-        <button type="submit" class="btn-submit" id="submitBtn">Pay Bill via PairGate</button>
+        <button type="submit" class="btn-submit" id="submitBtn" disabled>Pay Bill via PairGate</button>
         <a href="/dashboard" class="back-link">← Back to Dashboard Desk</a>
     </form>
 </div>
@@ -160,6 +161,9 @@ function stripPriceTagLabel(label) {
 function resetBouquetPriceState(message = 'Select a bouquet to handshake PairGate for live pricing.') {
     document.getElementById('amount').value = '0';
     document.getElementById('priceNotice').textContent = message;
+    if (document.getElementById('billCategory').value === 'CABLE') {
+        document.getElementById('submitBtn').disabled = true;
+    }
 }
 
 function getActiveMerchant() {
@@ -288,13 +292,18 @@ async function fetchLiveBouquetPrice() {
         document.getElementById('amount').value = total;
         document.getElementById('priceNotice').textContent =
             `Bouquet Rate: ₦${cachedPrice.toLocaleString('en-NG')} + ₦${GATEWAY_BILL_FEE} Fee = ₦${total.toLocaleString('en-NG')}`;
+        document.getElementById('submitBtn').disabled = false;
         return;
     }
 
     document.getElementById('amount').value = '0';
+    document.getElementById('submitBtn').disabled = true;
     document.getElementById('priceNotice').textContent = 'Handshaking PairGate for live bouquet price...';
 
     try {
+        let basePrice = 0;
+        let cleanPkgName = stripPriceTagLabel(selected.getAttribute('data-name') || packageCode);
+
         const res = await fetch(
             `/api/v1/bills/cable-package-price?provider=${encodeURIComponent(provider)}&packageCode=${encodeURIComponent(packageCode)}`,
             { cache: 'no-store', credentials: 'include' }
@@ -302,23 +311,47 @@ async function fetchLiveBouquetPrice() {
         const data = await res.json().catch(() => ({}));
         if (currentToken !== priceHandshakeToken) return;
 
-        const basePrice = parseFloat(data.amount || data.price || '0');
+        basePrice = parseFloat(data.amount || data.price || '0');
+        if (data.packageName) cleanPkgName = stripPriceTagLabel(data.packageName);
+
         if (!res.ok || !(basePrice > 0)) {
+            const pkgRes = await fetch(
+                `/api/gateway/bills/cabletv/packages?provider_id=${encodeURIComponent(provider)}`,
+                { cache: 'no-store', credentials: 'include' }
+            );
+            if (pkgRes.ok) {
+                const pkgData = await pkgRes.json().catch(() => ({}));
+                const list = pkgData.packages || pkgData.data?.packages || pkgData.data || [];
+                const match = Array.isArray(list)
+                    ? list.find((p) => String(p.code ?? p.package_code ?? p.id ?? '').toLowerCase() === packageCode.toLowerCase())
+                    : null;
+                if (match) {
+                    basePrice = extractPkgPrice(match);
+                    cleanPkgName = stripPriceTagLabel(match.name ?? match.label ?? cleanPkgName);
+                }
+            }
+        }
+
+        if (currentToken !== priceHandshakeToken) return;
+
+        if (!(basePrice > 0)) {
             document.getElementById('amount').value = '0';
+            document.getElementById('submitBtn').disabled = true;
             document.getElementById('priceNotice').textContent = data.message || 'Live price unavailable for this bouquet.';
             return;
         }
 
         const total = Math.ceil(basePrice + GATEWAY_BILL_FEE);
-        const cleanPkgName = stripPriceTagLabel(data.packageName || selected.getAttribute('data-name') || packageCode);
         selected.setAttribute('data-name', cleanPkgName);
         selected.setAttribute('data-price', String(basePrice));
         document.getElementById('amount').value = total;
+        document.getElementById('submitBtn').disabled = false;
         document.getElementById('priceNotice').textContent =
             `Live Bouquet Rate: ₦${basePrice.toLocaleString('en-NG')} + ₦${GATEWAY_BILL_FEE} Fee = ₦${total.toLocaleString('en-NG')}`;
     } catch (_) {
         if (currentToken !== priceHandshakeToken) return;
         document.getElementById('amount').value = '0';
+        document.getElementById('submitBtn').disabled = true;
         document.getElementById('priceNotice').textContent = 'Network error while checking live PairGate price.';
     }
 }
@@ -329,9 +362,11 @@ function handleCategoryChange() {
     const providerSelect = document.getElementById('providerSelect');
     const bouquetGroup = document.getElementById('bouquetGroup');
     const meterTypeGroup = document.getElementById('meterTypeGroup');
+    const meterFeeNotice = document.getElementById('meterFeeNotice');
     const targetLabel = document.getElementById('targetLabel');
     const targetInput = document.getElementById('targetInput');
     const amountInput = document.getElementById('amount');
+    const submitBtn = document.getElementById('submitBtn');
 
     verifiedCustomerName = '';
     document.getElementById('verifyStatus').textContent = '';
@@ -349,18 +384,22 @@ function handleCategoryChange() {
         providerLabel.textContent = 'Select Cable TV Provider *';
         bouquetGroup.style.display = 'block';
         meterTypeGroup.style.display = 'none';
+        meterFeeNotice.style.display = 'none';
         targetLabel.textContent = 'Smartcard / IUC Number *';
         targetInput.placeholder = 'Enter Smartcard / IUC Number';
         amountInput.readOnly = true;
+        submitBtn.disabled = true;
         loadCableBouquets();
     } else {
         providerLabel.textContent = 'Select Electricity Distribution Company (DisCo) *';
         bouquetGroup.style.display = 'none';
         meterTypeGroup.style.display = 'block';
+        meterFeeNotice.style.display = 'block';
         targetLabel.textContent = 'Prepaid / Postpaid Meter Number *';
         targetInput.placeholder = 'Enter 11 or 13-digit Meter Number';
         amountInput.readOnly = false;
         amountInput.value = '2000';
+        submitBtn.disabled = false;
     }
 }
 
@@ -475,14 +514,15 @@ document.getElementById('billForm').addEventListener('submit', async (e) => {
         : `${providerName} (${meterType === 'postpaid' ? 'Postpaid' : 'Prepaid'})`;
 
     const targetInput = document.getElementById('targetInput').value.trim();
-    const amount = parseFloat(document.getElementById('amount').value);
+    const totalAmount = parseFloat(document.getElementById('amount').value);
+    const providerAmount = Math.max(0, totalAmount - GATEWAY_BILL_FEE);
 
     if (category === 'CABLE' && !packageCode) {
         showErrorModal('Please click and select a bouquet first so its live PairGate price is loaded.');
         return;
     }
 
-    if (isNaN(amount) || amount <= 0) {
+    if (isNaN(totalAmount) || totalAmount <= GATEWAY_BILL_FEE) {
         showErrorModal('Please ensure a valid checkout amount is set before submitting.');
         return;
     }
@@ -511,7 +551,8 @@ document.getElementById('billForm').addEventListener('submit', async (e) => {
                 provider_id: providerCode,
                 smart_card_number: targetInput,
                 package_code: packageCode,
-                amount,
+                amount: providerAmount,
+                totalCharged: totalAmount,
                 reference: txRef
             }
             : {
@@ -522,7 +563,8 @@ document.getElementById('billForm').addEventListener('submit', async (e) => {
                 meter_number: targetInput,
                 meter_type: meterType,
                 phone: merchant.phone,
-                amount,
+                amount: providerAmount,
+                totalCharged: totalAmount,
                 reference: txRef
             };
 
@@ -570,7 +612,7 @@ document.getElementById('billForm').addEventListener('submit', async (e) => {
                     <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Service:</strong> ${serviceTitle}</p>
                     ${verifiedCustomerName ? `<p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Customer:</strong> ${verifiedCustomerName}</p>` : ''}
                     <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Smartcard/Meter:</strong> ${targetInput}</p>
-                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Total Charged:</strong> ₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Total Charged:</strong> ₦${totalAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
                     ${category === 'ELECTRICITY' && returnedToken ? `<p style="font-size:0.95rem; color:#38bdf8; font-weight:800; margin-top:10px; padding:8px; background:#1e293b; border-radius:6px; border:1px dashed #38bdf8;">⚡ Meter Token: ${returnedToken}</p>` : ''}
                 </div>
             `;
@@ -584,6 +626,9 @@ document.getElementById('billForm').addEventListener('submit', async (e) => {
     } finally {
         btn.disabled = false;
         btn.textContent = 'Pay Bill via PairGate';
+        if (document.getElementById('billCategory').value === 'CABLE' && !packageCode) {
+            btn.disabled = true;
+        }
     }
 });
 
