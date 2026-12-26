@@ -3,21 +3,21 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>JAMB, WAEC & NECO e-PIN Vending | @BL SOVEREIGN GATEWAY</title>
+    <title>PairGate e-PIN & Education Portal | @BL SOVEREIGN GATEWAY</title>
     <style>
         *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
         body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
         .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 28px; width: 100%; max-width: 520px; box-shadow: 0 20px 25px rgba(0,0,0,0.5); }
         .brand-header { text-align: center; margin-bottom: 18px; }
-        .brand-header h2 { font-size: 1.3rem; font-weight: 800; color: #38bdf8; }
-        .brand-header p { font-size: 0.75rem; color: #94a3b8; letter-spacing: 1px; margin-top: 3px; text-transform: uppercase; }
+        .brand-header h2 { font-size: 1.25rem; font-weight: 800; color: #38bdf8; }
+        .brand-header p { font-size: 0.74rem; color: #94a3b8; letter-spacing: 1px; margin-top: 4px; text-transform: uppercase; }
 
         .wallet-badge {
             background: #0f172a;
             border: 1px solid #334155;
             border-radius: 8px;
-            padding: 9px 12px;
-            font-size: 0.82rem;
+            padding: 10px 12px;
+            font-size: 0.84rem;
             color: #cbd5e1;
             margin-bottom: 16px;
             display: flex;
@@ -33,7 +33,6 @@
         .verify-row { display: flex; gap: 8px; }
         .verify-row input { flex: 1; }
         .btn-verify { padding: 0 14px; background: #0284c7; color: #fff; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 0.82rem; white-space: nowrap; }
-        .btn-verify:hover { background: #0369a1; }
 
         .verify-banner { display: none; margin-top: 8px; padding: 10px 12px; border-radius: 8px; font-size: 0.82rem; line-height: 1.4; }
         .verify-banner.ok { display: block; background: rgba(16, 185, 129, 0.12); border: 1px solid #10b981; color: #6ee7b7; }
@@ -42,18 +41,18 @@
 
         .donation-note {
             display: none;
-            background: rgba(245, 158, 11, 0.1);
-            border: 1px solid #f59e0b;
+            background: rgba(15, 23, 42, 0.85);
+            border: 1px solid #38bdf8;
             border-radius: 8px;
-            padding: 10px 12px;
+            padding: 11px 13px;
             margin-bottom: 14px;
-            font-size: 0.8rem;
-            color: #fde68a;
-            line-height: 1.45;
+            font-size: 0.82rem;
+            color: #cbd5e1;
+            line-height: 1.5;
         }
         .quick-amounts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; }
         .chip { padding: 8px 6px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; color: #cbd5e1; font-size: 0.8rem; font-weight: 700; cursor: pointer; }
-        .chip:hover, .chip.active { border-color: #f59e0b; color: #fbbf24; background: rgba(245, 158, 11, 0.12); }
+        .chip:hover, .chip.active { border-color: #38bdf8; color: #38bdf8; background: rgba(56, 189, 248, 0.12); }
 
         .price-box {
             background: #0f172a;
@@ -65,10 +64,11 @@
             justify-content: space-between;
             align-items: center;
             font-size: 0.85rem;
+            gap: 10px;
         }
 
         .payment-options { display: flex; gap: 10px; margin: 12px 0 16px; }
-        .pay-option { flex: 1; padding: 10px; background: #0f172a; border: 1px solid #38bdf8; border-radius: 8px; text-align: center; cursor: default; font-size: 0.82rem; font-weight: 700; color: #38bdf8; }
+        .pay-option { flex: 1; padding: 10px; background: #0f172a; border: 1px solid #38bdf8; border-radius: 8px; text-align: center; font-size: 0.82rem; font-weight: 700; color: #38bdf8; }
 
         .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; }
         .btn-submit:hover { background: #059669; }
@@ -77,16 +77,27 @@
         .back-link { display: block; text-align: center; margin-top: 14px; font-size: 0.82rem; color: #38bdf8; text-decoration: none; font-weight: 600; }
 
         .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.85); align-items: center; justify-content: center; z-index: 1000; padding: 16px; }
-        .modal-box { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 24px; width: 100%; max-width: 460px; }
+        .modal-box { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 24px; width: 100%; max-width: 480px; }
         .epin-highlight {
             background: #020617;
-            border: 1px dashed #f59e0b;
+            border: 1px dashed #38bdf8;
             border-radius: 10px;
             padding: 12px;
             margin: 12px 0;
             text-align: center;
         }
-        .epin-code { font-size: 1.35rem; font-weight: 800; color: #f59e0b; letter-spacing: 1.5px; word-break: break-all; }
+        .epin-code { font-size: 1.3rem; font-weight: 800; color: #38bdf8; letter-spacing: 1.2px; word-break: break-all; }
+        .va-box {
+            margin-top: 12px;
+            background: #0f172a;
+            border: 1px solid #334155;
+            border-radius: 10px;
+            padding: 12px;
+            font-size: 0.82rem;
+            color: #e2e8f0;
+        }
+        .va-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 6px; }
+        .btn-mini { padding: 5px 10px; border: none; border-radius: 6px; background: #0284c7; color: #fff; font-weight: 700; font-size: 0.75rem; cursor: pointer; }
         .modal-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
         .btn-action { flex: 1; padding: 10px 12px; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 0.82rem; }
     </style>
@@ -95,12 +106,12 @@
 
 <div class="card">
     <div class="brand-header">
-        <h2>🎓 JAMB, WAEC & NECO e-PIN PORTAL</h2>
+        <h2>PAIRGATE e-PIN & EDUCATION PORTAL</h2>
         <p>ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY</p>
     </div>
 
     <div class="wallet-badge">
-        <span>💼 Gateway Wallet:</span>
+        <span>Gateway Wallet:</span>
         <strong id="walletBalanceDisplay" style="color:#10b981;">₦0.00</strong>
     </div>
 
@@ -113,16 +124,16 @@
                 <option value="jamb_utme_no_mock" data-board="JAMB" data-pkg="utme-no-mock" disabled>JAMB UTME (Without Mock) — Unavailable on PairGate</option>
                 <option value="jamb_utme_mock" data-board="JAMB" data-pkg="utme-mock" disabled>JAMB UTME (With Mock) — Unavailable on PairGate</option>
                 <option value="jamb_de" data-board="JAMB" data-pkg="de" disabled>JAMB Direct Entry (DE) — Unavailable on PairGate</option>
-                <option value="free_will_donation" data-board="DONATION" data-pkg="free-will-education">💛 Free-Will Education Donation</option>
+                <option value="free_will_donation" data-board="DONATION" data-pkg="free-will-education">Education Support Contribution</option>
             </select>
         </div>
 
         <div class="donation-note" id="donationNote">
-            💛 <strong>Free-Will Education Donation:</strong> Settles directly into the corporate ledger (no external API call). Tiered fee schedule: &lt;₦1,000 → ₦10, ₦1,000–₦20,000 → ₦20, ₦21,000–₦50,000 → ₦25, ≥₦51,000 → ₦30.
+            <strong>Education Support Contribution:</strong> Direct institutional funding for student examination access and learning materials through @BL SOVEREIGN GATEWAY. Minimum contribution is ₦100.
         </div>
 
         <div class="form-group" id="jambProfileGroup" style="display:none;">
-            <label>10-Digit JAMB Profile Code * (SMS "NIN &lt;11-digit NIN&gt;" to 55019 / 66019)</label>
+            <label>10-Digit JAMB Profile Code *</label>
             <div class="verify-row">
                 <input type="text" id="profileCode" maxlength="10" placeholder="Enter 10-digit Profile Code">
                 <button type="button" class="btn-verify" id="verifyBtn" onclick="verifyJambProfile()">Verify Code</button>
@@ -131,7 +142,7 @@
         </div>
 
         <div class="form-group" id="donationAmountGroup" style="display:none;">
-            <label>Donation Amount (₦) *</label>
+            <label>Contribution Amount (₦) *</label>
             <input type="number" id="donationAmount" min="100" step="50" placeholder="1000">
             <div class="quick-amounts">
                 <button type="button" class="chip" onclick="setDonationAmount(500, this)">₦500</button>
@@ -142,8 +153,8 @@
         </div>
 
         <div class="form-group" id="donorNoteGroup" style="display:none;">
-            <label>Donor / School Note (Optional)</label>
-            <input type="text" id="donorNote" placeholder="e.g. Support for EYITA / Ikorodu students">
+            <label>Contributor / Institution Note (Optional)</label>
+            <input type="text" id="donorNote" placeholder="e.g. Student scholarship support, Ikorodu">
         </div>
 
         <div class="form-group">
@@ -157,13 +168,13 @@
         </div>
 
         <div class="price-box">
-            <span id="priceLabel" style="color:#94a3b8;">Live Vending Rate:</span>
-            <strong id="livePriceDisplay" style="color:#10b981; font-size:1rem;">Checking live rate...</strong>
+            <span id="priceLabel" style="color:#94a3b8;">PairGate Live Rate:</span>
+            <strong id="livePriceDisplay" style="color:#38bdf8; font-size:0.95rem; text-align:right;">Checking live rate...</strong>
         </div>
 
         <label>Payment Method (Wallet Only)</label>
         <div class="payment-options">
-            <div class="pay-option active" data-method="WALLET" onclick="setPayMethod('WALLET', this)">💼 Gateway Wallet</div>
+            <div class="pay-option active" data-method="WALLET">Gateway Wallet</div>
         </div>
 
         <button type="submit" class="btn-submit" id="submitBtn" disabled>Vend e-PIN via PairGate</button>
@@ -175,6 +186,16 @@
     <div class="modal-box">
         <h3 style="color:#38bdf8; text-align:center; margin-bottom:10px;">@BL SOVEREIGN GATEWAY RECEIPT</h3>
         <div id="modalBody" style="font-size:0.86rem; color:#cbd5e1; line-height:1.5;"></div>
+        <div class="va-box" id="corporateVaPanel">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+                <strong style="color:#38bdf8;">Corporate Virtual Account (Live Funding)</strong>
+                <button type="button" class="btn-mini" onclick="refreshCorporateVaAndBalance()">Refresh</button>
+            </div>
+            <div class="va-row">
+                <span id="vaDetailsText">Loading corporate account details...</span>
+                <button type="button" class="btn-mini" id="copyVaBtn" onclick="copyCorporateVa()">Copy Acct</button>
+            </div>
+        </div>
         <div class="modal-actions" id="modalActions"></div>
     </div>
 </div>
@@ -184,14 +205,7 @@ const selectedPayMethod = 'WALLET';
 let currentLiveAmount = 0;
 let verifiedCandidateName = '';
 let lastSlipData = null;
-
-function resolveTierFee(amount) {
-    const amt = Number(amount || 0);
-    if (amt < 1000) return 10;
-    if (amt <= 20000) return 20;
-    if (amt <= 50000) return 25;
-    return 30;
-}
+let corporateVaAccount = { bankName: '', accountNumber: '', accountName: '' };
 
 function getSelectedOption() {
     const select = document.getElementById('examType');
@@ -249,7 +263,7 @@ async function syncWalletFromServer() {
     const merchant = await hydrateSessionMerchant();
     if (merchant.phone) {
         try {
-            const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(merchant.phone)}`, {
+            const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(merchant.phone)}?_t=${Date.now()}`, {
                 cache: 'no-store',
                 credentials: 'include'
             });
@@ -263,6 +277,59 @@ async function syncWalletFromServer() {
         } catch (_) {}
     }
     refreshWalletIndicator();
+}
+
+async function refreshCorporateVaAndBalance() {
+    await syncWalletFromServer();
+    const merchant = getActiveMerchant();
+    const textEl = document.getElementById('vaDetailsText');
+    const endpoints = [
+        '/api/v1/merchant/corporate-va',
+        merchant.phone ? `/api/v1/merchant/virtual-account/${encodeURIComponent(merchant.phone)}` : null
+    ].filter(Boolean);
+
+    for (const url of endpoints) {
+        try {
+            const res = await fetch(`${url}${url.includes('?') ? '&' : '?'}_t=${Date.now()}`, {
+                cache: 'no-store',
+                credentials: 'include'
+            });
+            if (!res.ok) continue;
+            const data = await res.json().catch(() => ({}));
+            const va = data.virtualAccount || data.account || data.data || data;
+            const accountNumber = va.accountNumber || va.account_number || va.nuban || '';
+            const bankName = va.bankName || va.bank_name || 'GTBank';
+            const accountName = va.accountName || va.account_name || 'ALL TIME BUSINESS LTD';
+            if (accountNumber) {
+                corporateVaAccount = { bankName, accountNumber, accountName };
+                textEl.innerHTML = `<strong>${bankName}</strong> — <code>${accountNumber}</code> (${accountName})`;
+                return;
+            }
+        } catch (_) {}
+    }
+
+    const fallbackVa = merchant.virtualAccount || merchant.corporateAccount || {};
+    if (fallbackVa.accountNumber) {
+        corporateVaAccount = {
+            bankName: fallbackVa.bankName || 'GTBank',
+            accountNumber: fallbackVa.accountNumber,
+            accountName: fallbackVa.accountName || 'ALL TIME BUSINESS LTD'
+        };
+        textEl.innerHTML = `<strong>${corporateVaAccount.bankName}</strong> — <code>${corporateVaAccount.accountNumber}</code>`;
+    } else {
+        textEl.textContent = 'Corporate VA pending session sync. Open Dashboard to view.';
+    }
+}
+
+function copyCorporateVa() {
+    if (!corporateVaAccount.accountNumber) return;
+    navigator.clipboard.writeText(corporateVaAccount.accountNumber).then(() => {
+        const btn = document.getElementById('copyVaBtn');
+        if (btn) {
+            btn.textContent = 'Copied';
+            setTimeout(() => { btn.textContent = 'Copy Acct'; }, 1800);
+        }
+    });
 }
 
 function setDonationAmount(amount, el) {
@@ -280,9 +347,8 @@ function syncDonationPriceDisplay() {
     currentLiveAmount = amt;
 
     if (amt >= 100) {
-        const tierFee = resolveTierFee(amt);
-        priceEl.style.color = '#fbbf24';
-        priceEl.textContent = `₦${amt.toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Tier Fee: ₦${tierFee})`;
+        priceEl.style.color = '#10b981';
+        priceEl.textContent = `₦${amt.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
         submitBtn.disabled = false;
     } else {
         priceEl.style.color = '#94a3b8';
@@ -314,44 +380,27 @@ async function fetchLiveEpinPrice() {
 
     currentLiveAmount = 0;
     submitBtn.disabled = true;
-    priceEl.textContent = 'Checking PairGate rate...';
+    priceEl.textContent = 'Syncing PairGate tariff...';
     priceEl.style.color = '#38bdf8';
 
     try {
-        const query = `board=${encodeURIComponent(board)}&examType=${encodeURIComponent(board)}&package=${encodeURIComponent(pkg)}&packageCode=${encodeURIComponent(pkg)}`;
+        const query = `board=${encodeURIComponent(board)}&examType=${encodeURIComponent(board)}&package=${encodeURIComponent(pkg)}&packageCode=${encodeURIComponent(pkg)}&_t=${Date.now()}`;
         const res = await fetch(`/api/v1/epin/price?${query}`, { cache: 'no-store', credentials: 'include' });
         const data = await res.json().catch(() => ({}));
         const price = parseFloat(data.price || data.livePrice || data.amount || 0);
 
         if (res.ok && price > 0) {
+            if (board === 'WAEC' && price < 4500) {
+                priceEl.textContent = `Stale tariff ₦${price.toLocaleString('en-NG')} — update backend`;
+                priceEl.style.color = '#f59e0b';
+                submitBtn.disabled = true;
+                return;
+            }
             currentLiveAmount = price;
             priceEl.textContent = `₦${price.toLocaleString('en-NG', { minimumFractionDigits: 2 })} (+₦50 fee)`;
             priceEl.style.color = '#10b981';
             submitBtn.disabled = false;
             return;
-        }
-
-        const provRes = await fetch(`/api/gateway/education/providers?board=${encodeURIComponent(board)}`, {
-            cache: 'no-store',
-            credentials: 'include'
-        });
-        if (provRes.ok) {
-            const provData = await provRes.json().catch(() => ({}));
-            const list = provData.providers || provData.data?.providers || provData.data || [];
-            if (Array.isArray(list) && list.length) {
-                const match = list.find((item) => {
-                    const code = String(item.code || item.plan_id || item.id || '').toLowerCase();
-                    return code === String(pkg).toLowerCase() || code.includes(String(board).toLowerCase());
-                });
-                const matchPrice = Number(match?.price ?? match?.amount ?? match?.rate ?? 0);
-                if (matchPrice > 0) {
-                    currentLiveAmount = matchPrice;
-                    priceEl.textContent = `₦${matchPrice.toLocaleString('en-NG', { minimumFractionDigits: 2 })} (+₦50 fee)`;
-                    priceEl.style.color = '#10b981';
-                    submitBtn.disabled = false;
-                    return;
-                }
-            }
         }
 
         priceEl.textContent = data.message || 'Live rate unavailable';
@@ -377,10 +426,9 @@ function handleExamTypeChange() {
     const emailLabel = document.getElementById('emailLabel');
     const priceLabel = document.getElementById('priceLabel');
     const submitBtn = document.getElementById('submitBtn');
-    const banner = document.getElementById('verifyBanner');
 
     verifiedCandidateName = '';
-    banner.className = 'verify-banner';
+    document.getElementById('verifyBanner').className = 'verify-banner';
 
     if (board === 'DONATION') {
         jambGroup.style.display = 'none';
@@ -390,10 +438,10 @@ function handleExamTypeChange() {
         donationAmountInput.required = true;
         if (!donationAmountInput.value) donationAmountInput.value = '1000';
         donorNoteGroup.style.display = 'block';
-        phoneLabel.textContent = 'Donor Phone Number * (Receipt SMS)';
-        emailLabel.textContent = 'Donor Email (Receipt Copy)';
-        priceLabel.textContent = 'Donation Amount:';
-        submitBtn.textContent = '💛 Donate via Gateway Wallet';
+        phoneLabel.textContent = 'Contributor Phone Number * (Receipt SMS)';
+        emailLabel.textContent = 'Contributor Email (Receipt Copy)';
+        priceLabel.textContent = 'Contribution Amount:';
+        submitBtn.textContent = 'Complete Contribution via Wallet';
         syncDonationPriceDisplay();
         return;
     }
@@ -404,42 +452,22 @@ function handleExamTypeChange() {
     donorNoteGroup.style.display = 'none';
     phoneLabel.textContent = 'Candidate / Recipient Phone Number * (SMS e-PIN Delivery)';
     emailLabel.textContent = 'Candidate / Agent Email (Backup Slip Delivery)';
-    priceLabel.textContent = 'Live Vending Rate:';
+    priceLabel.textContent = 'PairGate Live Rate:';
     submitBtn.textContent = 'Vend e-PIN via PairGate';
-
-    if (board === 'JAMB') {
-        jambGroup.style.display = 'block';
-        profileInput.required = true;
-        banner.className = 'verify-banner warn';
-        banner.textContent = '⚠️ JAMB e-PIN is not supported on PairGate. Select WAEC, NECO, or Free-Will Donation.';
-    } else {
-        jambGroup.style.display = 'none';
-        profileInput.required = false;
-    }
+    jambGroup.style.display = 'none';
+    profileInput.required = false;
 
     fetchLiveEpinPrice();
 }
 
 document.getElementById('donationAmount').addEventListener('input', syncDonationPriceDisplay);
 
-async function verifyJambProfile() {
-    const banner = document.getElementById('verifyBanner');
-    banner.className = 'verify-banner warn';
-    banner.textContent = '⚠️ JAMB e-PIN verification and vending are disabled on PairGate.';
-}
-
-function setPayMethod(_method, el) {
-    document.querySelectorAll('.pay-option').forEach((node) => {
-        node.classList.toggle('active', node === el || node.dataset.method === 'WALLET');
-    });
-}
-
 function copyEpin(pin) {
     navigator.clipboard.writeText(pin).then(() => {
         const btn = document.getElementById('copyPinBtn');
         if (btn) {
-            btn.textContent = '✅ Copied!';
-            setTimeout(() => { btn.textContent = '📋 Copy e-PIN'; }, 2000);
+            btn.textContent = 'Copied';
+            setTimeout(() => { btn.textContent = 'Copy Ref'; }, 1800);
         }
     });
 }
@@ -464,7 +492,6 @@ function printCandidateSlip() {
                 <h2>ALL TIME BUSINESS LTD</h2>
                 <div class="sub">@BL SOVEREIGN GATEWAY — OFFICIAL RECEIPT</div>
                 <p><strong>Service:</strong> ${s.examLabel}</p>
-                ${s.profileCode ? `<p><strong>JAMB Profile Code:</strong> ${s.profileCode}</p>` : ''}
                 ${s.candidateName ? `<p><strong>Name / Note:</strong> ${s.candidateName}</p>` : ''}
                 <p><strong>Phone Number:</strong> ${s.phone}</p>
                 <div class="pin">${s.epin}</div>
@@ -492,7 +519,7 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
     const donationMode = board === 'DONATION';
 
     if (board === 'JAMB') {
-        alert('JAMB e-PIN is not supported on PairGate. Please select WAEC, NECO, or Free-Will Donation.');
+        alert('JAMB e-PIN is not supported on PairGate.');
         return;
     }
 
@@ -506,18 +533,18 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
         : currentLiveAmount;
 
     if (donationMode && (!amount || amount < 100)) {
-        alert('Please enter a donation amount of at least ₦100.');
+        alert('Please enter a contribution amount of at least ₦100.');
         return;
     }
     if (!donationMode && amount <= 0) {
-        alert('Live e-PIN rate is not available. Please retry before vending.');
+        alert('Live e-PIN rate is not available.');
         return;
     }
 
     const btn = document.getElementById('submitBtn');
     const originalText = btn.textContent;
     btn.disabled = true;
-    btn.textContent = donationMode ? 'Processing Donation...' : 'Vending e-PIN via PairGate...';
+    btn.textContent = donationMode ? 'Processing Contribution...' : 'Vending e-PIN via PairGate...';
 
     const txRef = donationMode ? `BLSG-DON-${Date.now()}` : `BLSG-EDU-${Date.now()}`;
 
@@ -572,10 +599,6 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
                 merchant.balance = data.newBalance;
                 saveMerchantSession(merchant);
                 refreshWalletIndicator();
-            } else if (tx.balanceAfter !== undefined && tx.balanceAfter !== null) {
-                merchant.balance = tx.balanceAfter;
-                saveMerchantSession(merchant);
-                refreshWalletIndicator();
             } else {
                 await syncWalletFromServer();
             }
@@ -587,73 +610,58 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
                 ? String(data.receiptCode || data.epin || reference)
                 : String(firstPin || tx.token || data.epin || data.pin || data.token || 'DISPATCHED_VIA_SMS');
 
-            const isRefunded = tx.status === 'FAILED' && tx.refunded;
-
             lastSlipData = {
                 examLabel,
-                profileCode: '',
-                candidateName: donationMode ? (donorNote || 'Free-Will Supporter') : (verifiedCandidateName || data.candidateName || ''),
+                candidateName: donationMode ? (donorNote || 'Institutional Supporter') : (data.candidateName || ''),
                 phone,
                 epin: issuedPin,
                 amount,
                 reference
             };
 
-            document.getElementById('modalBody').innerHTML = donationMode
-                ? `
-                    <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #f59e0b;">
-                        <p style="color:#fbbf24; font-weight:800; margin-bottom:6px;">💛 THANK YOU FOR YOUR EDUCATION DONATION</p>
-                        <p><strong>Fund:</strong> ${examLabel}</p>
-                        ${donorNote ? `<p><strong>Note:</strong> ${donorNote}</p>` : ''}
-                        <p><strong>Donor Phone:</strong> ${phone}</p>
-                        <div class="epin-highlight">
-                            <div style="font-size:0.72rem; color:#94a3b8; margin-bottom:4px;">DONATION AMOUNT</div>
-                            <div class="epin-code">₦${Number(amount).toLocaleString('en-NG', { minimumFractionDigits: 2 })}</div>
-                        </div>
-                        <p style="font-size:0.78rem; color:#94a3b8;">Ref: ${reference}</p>
+            document.getElementById('modalBody').innerHTML = `
+                <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #38bdf8;">
+                    <p style="color:#10b981; font-weight:800; margin-bottom:6px;">${donationMode ? 'CONTRIBUTION RECORDED' : 'e-PIN VENDED VIA PAIRGATE'}</p>
+                    <p><strong>Service:</strong> ${examLabel}</p>
+                    ${donorNote ? `<p><strong>Note:</strong> ${donorNote}</p>` : ''}
+                    <p><strong>Phone:</strong> ${phone}</p>
+                    <div class="epin-highlight">
+                        <div style="font-size:0.72rem; color:#94a3b8; margin-bottom:4px;">${donationMode ? 'AMOUNT SETTLED' : 'ISSUED e-PIN / TOKEN'}</div>
+                        <div class="epin-code">${donationMode ? `₦${Number(amount).toLocaleString('en-NG', { minimumFractionDigits: 2 })}` : issuedPin}</div>
                     </div>
-                `
-                : `
-                    <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid ${isRefunded ? '#f59e0b' : '#10b981'};">
-                        <p style="color:${isRefunded ? '#f59e0b' : '#10b981'}; font-weight:800; margin-bottom:6px;">${isRefunded ? '⚠️ e-PIN VENDING FAILED (AUTO-REFUNDED)' : '✅ e-PIN VENDED SUCCESSFULLY'}</p>
-                        <p><strong>Exam:</strong> ${examLabel}</p>
-                        ${lastSlipData.candidateName ? `<p><strong>Candidate:</strong> ${lastSlipData.candidateName}</p>` : ''}
-                        <p><strong>Recipient Phone:</strong> ${phone}</p>
-                        <div class="epin-highlight">
-                            <div style="font-size:0.72rem; color:#94a3b8; margin-bottom:4px;">ISSUED e-PIN / TOKEN</div>
-                            <div class="epin-code">${issuedPin}</div>
-                        </div>
-                        <p style="font-size:0.78rem; color:#94a3b8;">Ref: ${reference}</p>
-                    </div>
-                `;
-            document.getElementById('modalActions').innerHTML = `
-                <button type="button" id="copyPinBtn" class="btn-action" style="background:#f59e0b; color:#0f172a;" onclick="copyEpin('${issuedPin.replace(/'/g, "\\'")}')">📋 Copy ${donationMode ? 'Ref' : 'e-PIN'}</button>
-                <button type="button" class="btn-action" style="background:#10b981; color:#fff;" onclick="printCandidateSlip()">🖨️ Print Slip</button>
-                <button type="button" class="btn-action" style="background:#0ea5e9; color:#fff;" onclick="closeModal()">Done</button>
+                    <p style="font-size:0.78rem; color:#94a3b8;">Ref: ${reference}</p>
+                </div>
             `;
+            document.getElementById('modalActions').innerHTML = `
+                <button type="button" id="copyPinBtn" class="btn-action" style="background:#0284c7; color:#fff;" onclick="copyEpin('${issuedPin.replace(/'/g, "\\'")}')">Copy Ref</button>
+                <button type="button" class="btn-action" style="background:#10b981; color:#fff;" onclick="printCandidateSlip()">Print Slip</button>
+                <button type="button" class="btn-action" style="background:#334155; color:#fff;" onclick="closeModal()">Done</button>
+            `;
+            await refreshCorporateVaAndBalance();
             document.getElementById('receiptModal').style.display = 'flex';
         } else {
-            await syncWalletFromServer();
+            await refreshCorporateVaAndBalance();
             document.getElementById('modalBody').innerHTML = `
                 <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #ef4444; text-align:center;">
-                    <p style="color:#ef4444; font-weight:800; margin-bottom:6px;">❌ ${donationMode ? 'DONATION DECLINED' : 'e-PIN VENDING DECLINED'}</p>
+                    <p style="color:#ef4444; font-weight:800; margin-bottom:6px;">REQUEST DECLINED</p>
                     <p>${data.message || data.error || 'Unable to complete request.'}</p>
                 </div>
             `;
             document.getElementById('modalActions').innerHTML = `
-                <button type="button" class="btn-action" style="background:#0ea5e9; color:#fff;" onclick="closeModal()">Close</button>
+                <button type="button" class="btn-action" style="background:#0284c7; color:#fff;" onclick="closeModal()">Close</button>
             `;
             document.getElementById('receiptModal').style.display = 'flex';
         }
     } catch (_) {
         alert('Server communication error. Please try again.');
     } finally {
+        const isDonationSubmit = getSelectedOption()?.getAttribute('data-board') === 'DONATION';
         btn.disabled = false;
         btn.textContent = originalText;
-        if (!donationMode && !isJambMode()) {
-            fetchLiveEpinPrice();
-        } else if (donationMode) {
+        if (isDonationSubmit) {
             syncDonationPriceDisplay();
+        } else if (!isJambMode()) {
+            fetchLiveEpinPrice();
         }
     }
 });
