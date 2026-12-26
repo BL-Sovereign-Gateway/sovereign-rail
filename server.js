@@ -5313,6 +5313,81 @@ function appendTreasuryAuditEvent(type, payload = {}) {
     return entry;
 }
 
+function recordTreasuryCorporateFee({ reference, service, providerAmount = 0, feeAmount = 0, phone = null, recipient = null }) {
+    const fee = Number(feeAmount || 0);
+    if (!Number.isFinite(fee) || fee <= 0) {
+        return { recorded: false, feeAmount: 0 };
+    }
+
+    const state = getCorporateFeeState();
+    state.entries = Array.isArray(state.entries) ? state.entries : [];
+
+    if (state.entries.some((e) => e.reference === reference && e.type === 'FEE_ACCRUED')) {
+        return { recorded: true, duplicate: true, feeAmount: fee, accruedFees: state.accruedFees };
+    }
+
+    state.corporateAccount = TREASURY_CONFIG.gtbSettlementAccount;
+    state.corporatePoolVa = TREASURY_CONFIG.corporatePoolVa;
+    state.accruedFees = Number((Number(state.accruedFees || 0) + fee).toFixed(2));
+    state.entries.unshift({
+        reference,
+        type: 'FEE_ACCRUED',
+        service,
+        providerAmount: Number(providerAmount || 0),
+        feeAmount: fee,
+        phone,
+        recipient,
+        destinationAccount: TREASURY_CONFIG.gtbSettlementAccount,
+        corporatePoolVa: TREASURY_CONFIG.corporatePoolVa,
+        timestamp: new Date().toISOString()
+    });
+    treasuryWriteJsonAtomic(TREASURY_FILES.fees(), state);
+
+    appendTreasuryAuditEvent('CORPORATE_FEE_ACCRUED', {
+        reference,
+        service,
+        feeAmount: fee,
+        destinationAccount: TREASURY_CONFIG.gtbSettlementAccount
+    });
+
+    return { recorded: true, feeAmount: fee, accruedFees: state.accruedFees };
+}
+
+function reverseTreasuryCorporateFee(reference, reason = 'ORDER_FAILED') {
+    if (!reference) return { reversed: false };
+    const state = getCorporateFeeState();
+    state.entries = Array.isArray(state.entries) ? state.entries : [];
+
+    const accruedEntry = state.entries.find(
+        (e) => e.reference === reference && e.type === 'FEE_ACCRUED'
+    );
+    if (!accruedEntry) return { reversed: false };
+    if (state.entries.some((e) => e.reference === `${reference}-FEE-REV`)) {
+        return { reversed: true, duplicate: true };
+    }
+
+    const fee = Number(accruedEntry.feeAmount || 0);
+    state.accruedFees = Number(Math.max(0, Number(state.accruedFees || 0) - fee).toFixed(2));
+    state.entries.unshift({
+        reference: `${reference}-FEE-REV`,
+        type: 'FEE_REVERSED',
+        originalReference: reference,
+        feeAmount: -fee,
+        reason,
+        timestamp: new Date().toISOString()
+    });
+    treasuryWriteJsonAtomic(TREASURY_FILES.fees(), state);
+
+    appendTreasuryAuditEvent('CORPORATE_FEE_REVERSED', {
+        reference,
+        reason,
+        feeAmount: fee,
+        remainingAccruedFees: state.accruedFees
+    });
+
+    return { reversed: true, feeAmount: fee, accruedFees: state.accruedFees };
+}
+
 function getTreasurySnapshot() {
     const floatState = treasuryReadJsonSafe(TREASURY_FILES.float(), {
         corporateVa: TREASURY_CONFIG.corporatePoolVa,
@@ -5383,6 +5458,17 @@ function creditPooledCorporateVA({ reference, merchantPhone, grossAmount, fee = 
         timestamp: new Date().toISOString()
     });
     treasuryWriteJsonAtomic(TREASURY_FILES.float(), floatState);
+
+    if (feeAmt > 0) {
+        recordTreasuryCorporateFee({
+            reference: `${reference}-VA-FEE`,
+            service: 'SQUAD_VA_FEE',
+            providerAmount: netAmount,
+            feeAmount: feeAmt,
+            phone: merchantPhone || null,
+            recipient: vaNumber || TREASURY_CONFIG.corporatePoolVa
+        });
+    }
 
     let merchantBalance = null;
     if (merchantPhone) {
@@ -6151,6 +6237,34 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         education: Number(process.env.PAIRGATE_FEE_EDUCATION ?? 50),
     };
 
+    const CABLE_FALLBACK_PACKAGES = {
+        dstv: [
+            { code: "padi", name: "DStv Padi", price: 3600 },
+            { code: "yanga", name: "DStv Yanga", price: 5100 },
+            { code: "confam", name: "DStv Confam", price: 9300 },
+            { code: "compact", name: "DStv Compact", price: 15700 },
+            { code: "compact-plus", name: "DStv Compact Plus", price: 25000 },
+            { code: "premium", name: "DStv Premium", price: 37000 },
+        ],
+        gotv: [
+            { code: "smallie", name: "GOtv Smallie", price: 1575 },
+            { code: "jinja", name: "GOtv Jinja", price: 3300 },
+            { code: "jolli", name: "GOtv Jolli", price: 4850 },
+            { code: "max", name: "GOtv Max", price: 7200 },
+            { code: "supa", name: "GOtv Supa", price: 9600 },
+        ],
+        startimes: [
+            { code: "nova", name: "StarTimes Nova", price: 1500 },
+            { code: "basic", name: "StarTimes Basic", price: 3000 },
+            { code: "smart", name: "StarTimes Smart", price: 4200 },
+            { code: "classic", name: "StarTimes Classic", price: 5500 },
+        ],
+        showmax: [
+            { code: "mobile", name: "Showmax Mobile", price: 1600 },
+            { code: "full", name: "Showmax Full", price: 3200 },
+        ],
+    };
+
     const PG_ENDPOINTS = {
         walletBalance: process.env.PAIRGATE_PATH_WALLET || "/wallet/balance",
         providers: process.env.PAIRGATE_PATH_PROVIDERS || "/providers",
@@ -6192,10 +6306,6 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 
     const pgTxFile = hasTreasuryStorage
         ? pgPath.join(pgDataDir, "pairgate_txns.json")
-        : null;
-
-    const pgFeeFile = hasTreasuryStorage
-        ? pgPath.join(pgDataDir, "corporate_fees.json")
         : null;
 
     const pgTxStore = new Map();
@@ -6278,24 +6388,18 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         return pgResolveTierFee(providerAmount);
     }
 
-    function pgGetFeeSchedule() {
-        return {
-            bands: [
-                { range: "< 1,000", fee: 10 },
-                { range: "1,000 - 20,000", fee: 20 },
-                { range: "21,000 - 50,000", fee: 25 },
-                { range: ">= 51,000", fee: 30 },
-            ],
-            essentialServices: {
-                electricity: Number(PG_FEES.electricity ?? 50),
-                cable: Number(PG_FEES.cable ?? 50),
-                epin: Number(PG_FEES.epin ?? 50),
-                education: Number(PG_FEES.education ?? 50),
-            },
-            betting: Number(PG_FEES.betting ?? 0),
-            destinationAccount: PG_CORP_ACCOUNT,
-            corporatePoolVa: PG_POOL_VA,
-        };
+    function pgRecordFeeBridge(args) {
+        if (typeof recordTreasuryCorporateFee === "function") {
+            return recordTreasuryCorporateFee(args);
+        }
+        return { recorded: false, feeAmount: 0 };
+    }
+
+    function pgReverseFeeBridge(reference, reason) {
+        if (typeof reverseTreasuryCorporateFee === "function") {
+            return reverseTreasuryCorporateFee(reference, reason);
+        }
+        return { reversed: false };
     }
 
     function pgExtractBalance(payload) {
@@ -6431,100 +6535,33 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         return { ok: true, balance: acct.balance };
     }
 
-    function pgRecordCorporateFee({ reference, service, providerAmount, feeAmount, phone, recipient }) {
-        const fee = Number(feeAmount || 0);
-        if (!Number.isFinite(fee) || fee <= 0 || !hasTreasuryStorage || !pgFeeFile) {
-            return { recorded: false, feeAmount: 0 };
-        }
-
-        const state = treasuryReadJsonSafe(pgFeeFile, {
-            corporateAccount: PG_CORP_ACCOUNT,
-            corporatePoolVa: PG_POOL_VA,
-            accruedFees: 0,
-            sweptFees: 0,
-            entries: [],
-        });
-
-        if ((state.entries || []).some((e) => e.reference === reference && e.type === "FEE_ACCRUED")) {
-            return { recorded: true, duplicate: true, accruedFees: state.accruedFees };
-        }
-
-        state.corporateAccount = PG_CORP_ACCOUNT;
-        state.corporatePoolVa = PG_POOL_VA;
-        state.accruedFees = Number((Number(state.accruedFees || 0) + fee).toFixed(2));
-        state.entries.unshift({
-            reference,
-            type: "FEE_ACCRUED",
-            service,
-            providerAmount: Number(providerAmount || 0),
-            feeAmount: fee,
-            phone: phone || null,
-            recipient: recipient || null,
-            destinationAccount: PG_CORP_ACCOUNT,
-            corporatePoolVa: PG_POOL_VA,
-            timestamp: new Date().toISOString(),
-        });
-        treasuryWriteJsonAtomic(pgFeeFile, state);
-
-        if (typeof appendTreasuryAuditEvent === "function") {
-            appendTreasuryAuditEvent("PAIRGATE_FEE_ROUTED", {
-                reference,
-                service,
-                feeAmount: fee,
-                destinationAccount: PG_CORP_ACCOUNT,
-            });
-        }
-
-        return { recorded: true, feeAmount: fee, accruedFees: state.accruedFees };
-    }
-
-    function pgReverseCorporateFee(reference, reason = "ORDER_FAILED") {
-        if (!hasTreasuryStorage || !pgFeeFile) return;
-        const state = treasuryReadJsonSafe(pgFeeFile, {
-            corporateAccount: PG_CORP_ACCOUNT,
-            corporatePoolVa: PG_POOL_VA,
-            accruedFees: 0,
-            sweptFees: 0,
-            entries: [],
-        });
-        const accruedEntry = (state.entries || []).find(
-            (e) => e.reference === reference && e.type === "FEE_ACCRUED"
-        );
-        if (!accruedEntry) return;
-        if ((state.entries || []).some((e) => e.reference === `${reference}-FEE-REV`)) return;
-
-        const fee = Number(accruedEntry.feeAmount || 0);
-        state.accruedFees = Number(Math.max(0, Number(state.accruedFees || 0) - fee).toFixed(2));
-        state.entries.unshift({
-            reference: `${reference}-FEE-REV`,
-            type: "FEE_REVERSED",
-            originalReference: reference,
-            feeAmount: -fee,
-            reason,
-            timestamp: new Date().toISOString(),
-        });
-        treasuryWriteJsonAtomic(pgFeeFile, state);
-    }
-
     function pgSendError(res, err, fallbackMessage = "PairGate request failed") {
         if (err && err.statusCode === 503) {
             return res.status(503).json({
                 ok: false,
                 success: false,
+                status: "error",
                 provider: "pairgate",
                 error: err.message,
+                message: err.message,
             });
         }
         const status =
             err?.response?.status && err.response.status >= 400 && err.response.status < 600
                 ? err.response.status
                 : 502;
+        const details = err?.response?.data || err?.message || "Unknown error";
+        const message =
+            (typeof details === "object" && (details?.message || details?.error)) ||
+            fallbackMessage;
         return res.status(status).json({
             ok: false,
             success: false,
+            status: "error",
             provider: "pairgate",
             error: fallbackMessage,
-            details: err?.response?.data || err?.message || "Unknown error",
+            message,
+            details,
         });
     }
 
@@ -6551,6 +6588,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         const totalCharge = Number((providerAmt + feeAmt).toFixed(2));
 
         let debited = false;
+        let newBalance = null;
         if (payerPhone) {
             const debit = pgAdjustLedger(
                 payerPhone,
@@ -6560,9 +6598,10 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                 `${service} ₦${providerAmt} + ₦${feeAmt} fee -> ${recipient || ""}`
             );
             if (debit && !debit.ok) {
-                return res.status(402).json({ ok: false, error: debit.error });
+                return res.status(402).json({ ok: false, status: "error", error: debit.error, message: debit.error });
             }
             debited = Boolean(debit?.ok);
+            if (debited) newBalance = debit.balance;
         }
 
         try {
@@ -6589,9 +6628,10 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                         `Auto-reversal: ${service} failed (${reference})`
                     );
                     refunded = Boolean(rev?.ok);
+                    if (rev?.ok) newBalance = rev.balance;
                 }
             } else {
-                feeRouting = pgRecordCorporateFee({
+                feeRouting = pgRecordFeeBridge({
                     reference,
                     service,
                     providerAmount: providerAmt,
@@ -6619,7 +6659,10 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 
             return res.json({
                 ok: true,
+                success: status !== "FAILED",
                 status: status === "FAILED" ? "failed" : "success",
+                orderRef: reference,
+                newBalance,
                 providerAmount: providerAmt,
                 feeAmount: feeAmt,
                 totalCharged: totalCharge,
@@ -6637,8 +6680,9 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                     `Auto-reversal: ${service} error (${reference})`
                 );
                 refunded = Boolean(rev?.ok);
+                if (rev?.ok) newBalance = rev.balance;
             }
-            pgReverseCorporateFee(reference, "DISPATCH_ERROR");
+            pgReverseFeeBridge(reference, "DISPATCH_ERROR");
             pgSaveTx(reference, {
                 service,
                 phone: payerPhone,
@@ -6681,7 +6725,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                 provider: "pairgate",
                 walletBalance,
                 balance: walletBalance,
-                feeSchedule: pgGetFeeSchedule(),
+                feeSchedule: typeof getTreasuryFeeSchedule === "function" ? getTreasuryFeeSchedule() : null,
                 envCheck,
                 providerResponse: data,
             });
@@ -6717,15 +6761,9 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     });
 
     app.get("/api/gateway/fees/schedule", (req, res) => {
-        const fees = pgFeeFile
-            ? treasuryReadJsonSafe(pgFeeFile, {
-                corporateAccount: PG_CORP_ACCOUNT,
-                corporatePoolVa: PG_POOL_VA,
-                accruedFees: 0,
-                sweptFees: 0,
-            })
-            : null;
-        return res.json({ ok: true, schedule: pgGetFeeSchedule(), fees });
+        const fees = typeof getCorporateFeeState === "function" ? getCorporateFeeState() : null;
+        const schedule = typeof getTreasuryFeeSchedule === "function" ? getTreasuryFeeSchedule() : null;
+        return res.json({ ok: true, schedule, fees });
     });
 
     app.get("/api/gateway/transactions/:reference", async (req, res) => {
@@ -6747,7 +6785,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                     `${reference}-REV`,
                     `PairGate status reversal (${reference})`
                 );
-                pgReverseCorporateFee(reference, "STATUS_FAILED");
+                pgReverseFeeBridge(reference, "STATUS_FAILED");
                 if (rev?.ok) pgSaveTx(reference, { refunded: true });
             }
             return res.json({ ok: true, transaction: tx });
@@ -6913,14 +6951,26 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 
     // --- Cable TV ---
     app.get("/api/gateway/bills/cabletv/packages", async (req, res) => {
+        const providerId = String(
+            req.query.provider_id || req.query.providerId || req.query.cableTV || ""
+        )
+            .trim()
+            .toLowerCase();
+        if (!providerId) {
+            return res.status(400).json({ ok: false, error: "provider_id query parameter is required" });
+        }
         try {
-            const providerId = req.query.provider_id || req.query.providerId || req.query.cableTV;
-            if (!providerId) {
-                return res.status(400).json({ ok: false, error: "provider_id query parameter is required" });
-            }
             const data = await pgGet(PG_ENDPOINTS.cablePackages, { provider_id: providerId });
-            return res.json({ ok: true, provider: "pairgate", packages: data });
+            const rawList = data?.packages || data?.data?.packages || data?.data || [];
+            const packages = Array.isArray(rawList) && rawList.length
+                ? rawList
+                : (CABLE_FALLBACK_PACKAGES[providerId] || []);
+            return res.json({ ok: true, provider: "pairgate", packages, raw: data });
         } catch (err) {
+            const fallback = CABLE_FALLBACK_PACKAGES[providerId];
+            if (fallback) {
+                return res.json({ ok: true, provider: "pairgate-fallback", packages: fallback, warning: err.message });
+            }
             return pgSendError(res, err, "Failed to fetch cable packages");
         }
     });
@@ -7029,12 +7079,12 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 
     app.post("/api/gateway/education/epin", async (req, res) => {
         const body = req.body || {};
-        const payerPhone = body.payerPhone || body.phone || null;
-        const providerId = body.provider_id || body.providerId || body.examBody;
+        const payerPhone = body.payerPhone || body.merchantPhone || body.phone || null;
+        const providerId = body.provider_id || body.providerId || body.examBody || body.board;
         const planOrExamType = body.plan_id || body.planId || body.examType || body.package_code;
         const quantity = Number(body.quantity || 1);
         const recipient = body.recipient || body.phone || body.phoneNo;
-        const profileId = body.profile_id || body.profileId;
+        const profileId = body.profile_id || body.profileId || body.profileCode;
         const amount = Number(body.amount);
         const reference = body.reference || body.requestId || pgGenRef("EDU");
 
@@ -7060,6 +7110,62 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
             recipient: recipient || profileId || providerId,
             extraTxFields: { providerId, planOrExamType, quantity },
             fallbackMessage: "Education PIN purchase failed",
+        });
+    });
+
+    // Compatibility route for education-support.html (donations + e-PIN fallback)
+    app.post("/api/v1/education/purchase", async (req, res) => {
+        const body = req.body || {};
+        const mode = String(body.mode || "EPIN").toUpperCase();
+        const payerPhone = String(body.payerPhone || body.merchantPhone || body.phone || "").trim();
+        const amount = Number(body.amount || 0);
+        const reference = body.reference || pgGenRef(mode === "DONATION" ? "DON" : "EDU");
+
+        if (!payerPhone || !Number.isFinite(amount) || amount < 100) {
+            return res.status(400).json({
+                ok: false,
+                status: "error",
+                message: "Signed-in merchantPhone and amount (min ₦100) are required.",
+            });
+        }
+
+        if (mode === "DONATION") {
+            const debit = pgAdjustLedger(
+                payerPhone,
+                amount,
+                "DEBIT",
+                reference,
+                body.note || "Free-Will Education Donation"
+            );
+            if (!debit || !debit.ok) {
+                return res.status(402).json({
+                    ok: false,
+                    status: "error",
+                    message: debit?.error || "Insufficient Gateway Wallet balance for donation.",
+                });
+            }
+            const feeRouting = pgRecordFeeBridge({
+                reference,
+                service: "EDUCATION_DONATION",
+                providerAmount: 0,
+                feeAmount: amount,
+                phone: payerPhone,
+                recipient: body.note || "Education Fund",
+            });
+            return res.json({
+                ok: true,
+                success: true,
+                status: "success",
+                orderRef: reference,
+                receiptCode: reference,
+                newBalance: debit.balance,
+                feeRouting,
+            });
+        }
+
+        req.url = "/api/gateway/education/epin";
+        return app._router.handle(req, res, () => {
+            res.status(502).json({ ok: false, status: "error", message: "Education e-PIN rail unavailable" });
         });
     });
 
@@ -7146,7 +7252,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                     `${reference}-REV`,
                     `PairGate webhook reversal (${reference})`
                 );
-                pgReverseCorporateFee(reference, "WEBHOOK_FAILED");
+                pgReverseFeeBridge(reference, "WEBHOOK_FAILED");
                 if (rev?.ok) pgSaveTx(reference, { refunded: true });
             }
         }
