@@ -6241,6 +6241,8 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 // =========================================================================
 // PAIRGATE RAIL INTEGRATION (ONE-FIT-FOR-ALL: FEES, LEDGER, REVERSALS & WEBHOOKS)
 // =========================================================================
+const crypto = require('crypto');
+
 const PAIRGATE_CONFIG = Object.freeze({
   baseUrl: (process.env.PAIRGATE_BASE_URL || 'https://api.pairgate.com').replace(/\/+$/, ''),
   apiKey: process.env.PAIRGATE_API_KEY || '',
@@ -6250,11 +6252,11 @@ const PAIRGATE_CONFIG = Object.freeze({
   billFeeNgn: Number(process.env.PAIRGATE_BILL_FEE_NGN || 50),
   epinFeeNgn: Number(process.env.PAIRGATE_EPIN_FEE_NGN || 50),
   waecMinPriceNgn: Number(process.env.WAEC_MIN_PRICE_NGN || 4500),
-  corporateVa: {
+  corporateVa: Object.freeze({
     bankName: process.env.CORPORATE_VA_BANK_NAME || 'GTBank',
-    accountNumber: process.env.CORPORATE_VA_ACCOUNT_NUMBER || '',
-    accountName: process.env.CORPORATE_VA_ACCOUNT_NAME || 'ALL TIME BUSINESS LTD'
-  }
+    accountNumber: process.env.CORPORATE_VA_ACCOUNT_NUMBER || '3006003043',
+    accountName: process.env.CORPORATE_VA_ACCOUNT_NAME || 'All Time Business Ltd'
+  })
 });
 
 function resolveTieredFee(amount) {
@@ -6308,7 +6310,7 @@ async function pairgateRequest(path, { method = 'GET', body } = {}) {
 async function fetchPairgateEpinCatalog() {
   const upstream = await pairgateRequest('/epin/denominations');
   if (!upstream.ok) {
-    return { ok: false, items: [], error: upstream.data?.message || 'PairGate e-PIN catalog unavailable' };
+    return { ok: false, items: [], error: upstream.data?.message || 'e-PIN catalog unavailable' };
   }
   const raw = upstream.data?.denominations || upstream.data?.packages || upstream.data?.data || upstream.data || [];
   return { ok: true, items: Array.isArray(raw) ? raw : [] };
@@ -6341,8 +6343,6 @@ async function settleWithLedgerAndReversal({
     return { ok: false, status: 400, error: 'Invalid merchant or debit amount' };
   }
 
-  // Expects your existing atomic wallet helpers on ledgerStore:
-  // getWallet(phone), debitWallet(phone, amount, ref, meta), creditWallet(phone, amount, ref, meta)
   const wallet = await ledgerStore.getWallet(merchantPhone);
   if (!wallet || Number(wallet.balance || 0) < totalDebit) {
     return { ok: false, status: 402, error: 'Insufficient Gateway Wallet balance' };
@@ -6403,38 +6403,54 @@ async function settleWithLedgerAndReversal({
   }
 }
 
+function isValidPairgateSignature(req) {
+  if (!PAIRGATE_CONFIG.webhookSecret) return true;
+  const sig = String(req.headers['x-pairgate-signature'] || req.headers['x-signature'] || '');
+  const rawBody = req.rawBody || JSON.stringify(req.body || {});
+  const expected = crypto
+    .createHmac('sha256', PAIRGATE_CONFIG.webhookSecret)
+    .update(rawBody)
+    .digest('hex');
+  try {
+    return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+  } catch (_) {
+    return false;
+  }
+}
+
 function registerPairgateRoutes(app, ledgerStore) {
-  // Corporate VA for live receipt/funding panel
+  // Corporate VA for live receipt/deposit panel (All Time Business Ltd, GTBank, 3006003043)
   app.get('/api/v1/merchant/corporate-va', async (req, res) => {
     const phone = req.query.phone || req.session?.merchant?.phone || '';
     const merchantVa = phone ? await ledgerStore.getVirtualAccount?.(phone) : null;
-    const va = merchantVa || PAIRGATE_CONFIG.corporateVa;
-    if (!va?.accountNumber) {
-      return res.status(404).json({ status: 'error', message: 'Corporate VA not configured' });
-    }
+    const va = {
+      bankName: merchantVa?.bankName || PAIRGATE_CONFIG.corporateVa.bankName,
+      accountNumber: merchantVa?.accountNumber || PAIRGATE_CONFIG.corporateVa.accountNumber,
+      accountName: merchantVa?.accountName || PAIRGATE_CONFIG.corporateVa.accountName
+    };
     return res.json({ status: 'success', virtualAccount: va });
   });
 
-  // Education: reject JAMB, return live PairGate e-PIN tariff with WAEC floor guard
+  // Education tariff lookup (JAMB blocked; DONATION handled locally with no external API)
   app.get('/api/v1/epin/price', async (req, res) => {
     const board = String(req.query.board || req.query.examType || '').trim().toUpperCase();
     const pkg = String(req.query.package || req.query.packageCode || '').trim().toLowerCase();
 
     if (board === 'JAMB') {
-      return res.status(422).json({ status: 'error', message: 'JAMB e-PIN is not supported on PairGate' });
+      return res.status(422).json({ status: 'error', message: 'This e-PIN option is currently unavailable' });
     }
     if (board === 'DONATION') {
-      return res.json({ status: 'success', price: 0, mode: 'DONATION' });
+      return res.json({ status: 'success', price: 0, mode: 'LOCAL_LEDGER' });
     }
 
     const catalog = await fetchPairgateEpinCatalog();
     if (!catalog.ok && !PAIRGATE_CONFIG.allowCatalogFallback) {
-      return res.status(503).json({ status: 'error', message: 'Live PairGate tariff unavailable' });
+      return res.status(503).json({ status: 'error', message: 'Live tariff unavailable' });
     }
 
     const price = resolveEpinPriceFromCatalog(catalog.items, board, pkg);
     if (!(price > 0)) {
-      return res.status(404).json({ status: 'error', message: 'No active tariff returned by PairGate' });
+      return res.status(404).json({ status: 'error', message: 'No active tariff returned' });
     }
     if (board === 'WAEC' && price < PAIRGATE_CONFIG.waecMinPriceNgn) {
       return res.status(409).json({
@@ -6450,12 +6466,12 @@ function registerPairgateRoutes(app, ledgerStore) {
   app.post('/api/v1/epin/verify-jamb', (_req, res) => {
     return res.status(422).json({
       status: 'error',
-      message: 'JAMB e-PIN verification is disabled on PairGate'
+      message: 'JAMB verification is currently unavailable'
     });
   });
 
-  // Education purchase (supports DONATION ledger settlement + WAEC/NECO PairGate vending)
-  const handleEducationPurchase = async (req, res) => {
+  // e-PIN vending only (DONATION is recorded locally on the frontend without calling this API)
+  const handleEpinVend = async (req, res) => {
     const body = req.body || {};
     const board = String(body.board || body.examType || body.provider_id || '').trim().toUpperCase();
     const pkg = String(body.package || body.packageCode || body.plan_id || '').trim().toLowerCase();
@@ -6463,41 +6479,18 @@ function registerPairgateRoutes(app, ledgerStore) {
     const reference = String(body.reference || `BLSG-EDU-${Date.now()}`).trim();
 
     if (board === 'JAMB') {
-      return res.status(422).json({ status: 'error', message: 'JAMB e-PIN is not supported on PairGate' });
+      return res.status(422).json({ status: 'error', message: 'This e-PIN option is currently unavailable' });
     }
 
     if (board === 'DONATION' || body.mode === 'DONATION') {
       const amount = Number(body.amount || 0);
-      if (!(amount >= 100)) {
-        return res.status(400).json({ status: 'error', message: 'Minimum contribution is ₦100' });
-      }
-      const fee = resolveTieredFee(amount);
-      const result = await settleWithLedgerAndReversal({
-        merchantPhone,
-        reference,
-        category: 'EDUCATION_CONTRIBUTION',
-        debitAmount: amount,
-        feeAmount: fee,
-        ledgerStore,
-        dispatchFn: async () => {
-          await ledgerStore.recordContribution?.({
-            reference,
-            merchantPhone,
-            donorPhone: body.phone,
-            note: body.note || '',
-            amount,
-            fee
-          });
-          return { ok: true, data: { settled: true, fee } };
-        }
-      });
-      return res.status(result.status).json({
-        status: result.ok ? 'success' : 'error',
+      return res.json({
+        status: 'success',
+        mode: 'LOCAL_LEDGER',
         orderRef: reference,
         receiptCode: reference,
-        newBalance: result.newBalance,
-        transaction: result.transaction,
-        message: result.error
+        fee: resolveTieredFee(amount),
+        message: 'Education contribution uses local ledger settlement; no external API call made.'
       });
     }
 
@@ -6506,7 +6499,7 @@ function registerPairgateRoutes(app, ledgerStore) {
     if (!(livePrice > 0) || (board === 'WAEC' && livePrice < PAIRGATE_CONFIG.waecMinPriceNgn)) {
       return res.status(409).json({
         status: 'error',
-        message: 'Live PairGate e-PIN price missing or below floor; vending blocked'
+        message: 'Live e-PIN price missing or below floor; vending blocked'
       });
     }
 
@@ -6544,11 +6537,11 @@ function registerPairgateRoutes(app, ledgerStore) {
     });
   };
 
-  app.post('/api/gateway/education/epin', handleEducationPurchase);
-  app.post('/api/v1/education/purchase', handleEducationPurchase);
+  app.post('/api/gateway/education/epin', handleEpinVend);
+  app.post('/api/v1/education/purchase', handleEpinVend);
 
-  // Cable TV packages & single-bouquet live price
-  app.get('/api/gateway/bills/cabletv/packages', async (req, res) => {
+  // Cable TV packages (both /api/gateway and /api/v1 aliases) & live price
+  const handleCablePackages = async (req, res) => {
     const providerId = normalizeCableProvider(req.query.provider_id || req.query.provider || 'dstv');
     const upstream = await pairgateRequest(`/bills/cabletv/packages?provider_id=${encodeURIComponent(providerId)}`);
     if (!upstream.ok) {
@@ -6560,7 +6553,10 @@ function registerPairgateRoutes(app, ledgerStore) {
     }
     const packages = upstream.data?.packages || upstream.data?.data?.packages || upstream.data?.data || [];
     return res.json({ status: 'success', provider_id: providerId, packages });
-  });
+  };
+
+  app.get('/api/gateway/bills/cabletv/packages', handleCablePackages);
+  app.get('/api/v1/bills/cable-packages', handleCablePackages);
 
   app.get('/api/v1/bills/cable-package-price', async (req, res) => {
     const providerId = normalizeCableProvider(req.query.provider || req.query.provider_id || 'dstv');
@@ -6679,6 +6675,9 @@ function registerPairgateRoutes(app, ledgerStore) {
 
   // Idempotent PairGate webhook reconciliation
   app.post('/api/webhooks/pairgate', async (req, res) => {
+    if (!isValidPairgateSignature(req)) {
+      return res.status(401).json({ ok: false, error: 'Invalid webhook signature' });
+    }
     const event = req.body || {};
     const reference = String(event.reference || event.orderRef || '').trim();
     const status = String(event.status || '').toUpperCase();
