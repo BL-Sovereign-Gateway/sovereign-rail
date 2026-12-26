@@ -5265,9 +5265,40 @@ function treasuryWriteJsonAtomic(filePath, data) {
 
 const TREASURY_FILES = {
     float: () => __treasuryPath.join(TREASURY_CONFIG.dataDir, 'corporate_float.json'),
+    fees: () => __treasuryPath.join(TREASURY_CONFIG.dataDir, 'corporate_fees.json'),
     accounts: () => __treasuryPath.join(TREASURY_CONFIG.dataDir, 'database.json'),
     audit: () => __treasuryPath.join(TREASURY_CONFIG.dataDir, 'audit_events.json')
 };
+
+function getTreasuryFeeSchedule() {
+    return {
+        bands: [
+            { range: '< 1,000', fee: 10 },
+            { range: '1,000 - 20,000', fee: 20 },
+            { range: '21,000 - 50,000', fee: 25 },
+            { range: '>= 51,000', fee: 30 }
+        ],
+        essentialServices: {
+            electricity: Number(process.env.PAIRGATE_FEE_ELECTRICITY ?? 50),
+            cable: Number(process.env.PAIRGATE_FEE_CABLE ?? 50),
+            epin: Number(process.env.PAIRGATE_FEE_EPIN ?? 50),
+            education: Number(process.env.PAIRGATE_FEE_EDUCATION ?? 50)
+        },
+        betting: Number(process.env.PAIRGATE_FEE_BETTING ?? 0),
+        destinationAccount: TREASURY_CONFIG.gtbSettlementAccount,
+        corporatePoolVa: TREASURY_CONFIG.corporatePoolVa
+    };
+}
+
+function getCorporateFeeState() {
+    return treasuryReadJsonSafe(TREASURY_FILES.fees(), {
+        corporateAccount: TREASURY_CONFIG.gtbSettlementAccount,
+        corporatePoolVa: TREASURY_CONFIG.corporatePoolVa,
+        accruedFees: 0,
+        sweptFees: 0,
+        entries: []
+    });
+}
 
 function appendTreasuryAuditEvent(type, payload = {}) {
     const events = treasuryReadJsonSafe(TREASURY_FILES.audit(), []);
@@ -5289,21 +5320,28 @@ function getTreasurySnapshot() {
         balance: 0,
         entries: []
     });
+    const feeState = getCorporateFeeState();
     const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
     const totalMerchantLiability = Object.values(accounts).reduce(
         (sum, acct) => sum + Number(acct?.balance || 0),
         0
     );
+    const pooledBalance = Number(floatState.balance || 0);
+    const accruedFees = Number(feeState.accruedFees || 0);
 
     return {
         corporateVa: TREASURY_CONFIG.corporatePoolVa,
         settlementAccount: TREASURY_CONFIG.gtbSettlementAccount,
-        pooledFloatBalance: Number(floatState.balance || 0),
+        pooledFloatBalance: pooledBalance,
         totalMerchantLiability: Number(totalMerchantLiability.toFixed(2)),
         availableExcessForSweep: Number(
-            Math.max(0, Number(floatState.balance || 0) - totalMerchantLiability).toFixed(2)
+            Math.max(0, pooledBalance - totalMerchantLiability).toFixed(2)
         ),
-        recentEntries: (floatState.entries || []).slice(0, 20)
+        accruedGatewayFees: accruedFees,
+        sweptGatewayFees: Number(feeState.sweptFees || 0),
+        feeSchedule: getTreasuryFeeSchedule(),
+        recentEntries: (floatState.entries || []).slice(0, 20),
+        recentFeeEntries: (feeState.entries || []).slice(0, 20)
     };
 }
 
@@ -5390,7 +5428,7 @@ function creditPooledCorporateVA({ reference, merchantPhone, grossAmount, fee = 
 function poolSquadPayload(payload = {}) {
     return creditPooledCorporateVA({
         reference: payload.transaction_ref || payload.reference,
-        merchantPhone: payload.merchantPhone || '08022552528', // resolved from customer/account tag
+        merchantPhone: payload.merchantPhone || '08022552528',
         grossAmount: Number(payload.amount ?? 100),
         fee: Number(payload.fee ?? 0.25),
         vaNumber: payload.virtual_account_number || '5007913282',
@@ -5477,6 +5515,47 @@ function sweepExcessToCorporateBank({
     return getTreasurySnapshot();
 }
 
+function sweepFeesToCorporateBank({ amount, reference, note = 'Gateway fee sweep to GTB corporate account' } = {}) {
+    const feeState = getCorporateFeeState();
+    const available = Number(feeState.accruedFees || 0);
+    const sweepAmount = amount === undefined || amount === null ? available : Number(amount);
+
+    if (!Number.isFinite(sweepAmount) || sweepAmount <= 0 || sweepAmount > available) {
+        throw new Error(`Invalid fee sweep amount (₦${available.toFixed(2)} accrued)`);
+    }
+
+    const sweepRef = reference || `FEE-SWEEP-${Date.now()}`;
+    feeState.corporateAccount = TREASURY_CONFIG.gtbSettlementAccount;
+    feeState.corporatePoolVa = TREASURY_CONFIG.corporatePoolVa;
+    feeState.accruedFees = Number((available - sweepAmount).toFixed(2));
+    feeState.sweptFees = Number((Number(feeState.sweptFees || 0) + sweepAmount).toFixed(2));
+    feeState.entries = Array.isArray(feeState.entries) ? feeState.entries : [];
+    feeState.entries.unshift({
+        reference: sweepRef,
+        type: 'FEE_SWEPT_TO_CORPORATE',
+        fromVa: TREASURY_CONFIG.corporatePoolVa,
+        destinationAccount: TREASURY_CONFIG.gtbSettlementAccount,
+        amount: -sweepAmount,
+        note,
+        timestamp: new Date().toISOString()
+    });
+    treasuryWriteJsonAtomic(TREASURY_FILES.fees(), feeState);
+
+    appendTreasuryAuditEvent('GATEWAY_FEES_SWEPT', {
+        reference: sweepRef,
+        toAccount: TREASURY_CONFIG.gtbSettlementAccount,
+        amount: sweepAmount,
+        remainingAccruedFees: feeState.accruedFees
+    });
+
+    return {
+        reference: sweepRef,
+        sweptAmount: sweepAmount,
+        fees: feeState,
+        treasury: getTreasurySnapshot()
+    };
+}
+
 const treasuryRouter = __treasuryExpress.Router();
 treasuryRouter.use((req, res, next) => {
     if (!TREASURY_CONFIG.adminApiKey) return next();
@@ -5488,6 +5567,22 @@ treasuryRouter.use((req, res, next) => {
 });
 treasuryRouter.get('/status', (req, res) => {
     res.json({ status: 'success', treasury: getTreasurySnapshot() });
+});
+treasuryRouter.get('/fees', (req, res) => {
+    res.json({
+        status: 'success',
+        fees: getCorporateFeeState(),
+        schedule: getTreasuryFeeSchedule()
+    });
+});
+treasuryRouter.post('/fees/sweep', (req, res) => {
+    try {
+        const { amount, reference, note } = req.body || {};
+        const result = sweepFeesToCorporateBank({ amount, reference, note });
+        res.json({ status: 'success', ...result });
+    } catch (err) {
+        res.status(400).json({ status: 'error', message: err.message });
+    }
 });
 treasuryRouter.post('/sweep', (req, res) => {
     try {
