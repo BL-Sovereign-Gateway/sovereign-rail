@@ -5272,6 +5272,7 @@ const TREASURY_FILES = {
 
 function getTreasuryFeeSchedule() {
     return {
+        standardTierServices: ['airtime', 'data', 'betting', 'donation'],
         bands: [
             { range: '< 1,000', fee: 10 },
             { range: '1,000 - 20,000', fee: 20 },
@@ -5284,7 +5285,7 @@ function getTreasuryFeeSchedule() {
             epin: Number(process.env.PAIRGATE_FEE_EPIN ?? 50),
             education: Number(process.env.PAIRGATE_FEE_EDUCATION ?? 50)
         },
-        betting: Number(process.env.PAIRGATE_FEE_BETTING ?? 0),
+        sweepFullCharge: String(process.env.PAIRGATE_SWEEP_FULL_CHARGE || 'true').toLowerCase() === 'true',
         destinationAccount: TREASURY_CONFIG.gtbSettlementAccount,
         corporatePoolVa: TREASURY_CONFIG.corporatePoolVa
     };
@@ -5313,7 +5314,17 @@ function appendTreasuryAuditEvent(type, payload = {}) {
     return entry;
 }
 
-function recordTreasuryCorporateFee({ reference, service, providerAmount = 0, feeAmount = 0, phone = null, recipient = null }) {
+function recordTreasuryCorporateFee({
+    reference,
+    service,
+    providerAmount = 0,
+    feeAmount = 0,
+    tierFeeAmount = null,
+    totalCharged = null,
+    sweepMode = 'FULL_TOTAL_CHARGE',
+    phone = null,
+    recipient = null
+}) {
     const fee = Number(feeAmount || 0);
     if (!Number.isFinite(fee) || fee <= 0) {
         return { recorded: false, feeAmount: 0 };
@@ -5335,6 +5346,9 @@ function recordTreasuryCorporateFee({ reference, service, providerAmount = 0, fe
         service,
         providerAmount: Number(providerAmount || 0),
         feeAmount: fee,
+        tierFeeAmount: tierFeeAmount !== null ? Number(tierFeeAmount) : fee,
+        totalCharged: totalCharged !== null ? Number(totalCharged) : fee,
+        sweepMode,
         phone,
         recipient,
         destinationAccount: TREASURY_CONFIG.gtbSettlementAccount,
@@ -5347,6 +5361,7 @@ function recordTreasuryCorporateFee({ reference, service, providerAmount = 0, fe
         reference,
         service,
         feeAmount: fee,
+        sweepMode,
         destinationAccount: TREASURY_CONFIG.gtbSettlementAccount
     });
 
@@ -5465,6 +5480,9 @@ function creditPooledCorporateVA({ reference, merchantPhone, grossAmount, fee = 
             service: 'SQUAD_VA_FEE',
             providerAmount: netAmount,
             feeAmount: feeAmt,
+            tierFeeAmount: feeAmt,
+            totalCharged: gross,
+            sweepMode: 'VA_COLLECTION_FEE',
             phone: merchantPhone || null,
             recipient: vaNumber || TREASURY_CONFIG.corporatePoolVa
         });
@@ -5601,7 +5619,7 @@ function sweepExcessToCorporateBank({
     return getTreasurySnapshot();
 }
 
-function sweepFeesToCorporateBank({ amount, reference, note = 'Gateway fee sweep to GTB corporate account' } = {}) {
+function sweepFeesToCorporateBank({ amount, reference, note = 'Gateway sweep to GTB corporate account' } = {}) {
     const feeState = getCorporateFeeState();
     const available = Number(feeState.accruedFees || 0);
     const sweepAmount = amount === undefined || amount === null ? available : Number(amount);
@@ -5660,6 +5678,37 @@ treasuryRouter.get('/fees', (req, res) => {
         fees: getCorporateFeeState(),
         schedule: getTreasuryFeeSchedule()
     });
+});
+treasuryRouter.post('/fees/reconcile', (req, res) => {
+    try {
+        const {
+            reference,
+            service = 'AIRTIME',
+            providerAmount = 50,
+            feeAmount = 60,
+            tierFeeAmount = 10,
+            totalCharged = 60,
+            phone = '08022552528',
+            recipient = '08022552528'
+        } = req.body || {};
+        if (!reference) {
+            return res.status(400).json({ status: 'error', message: 'reference is required' });
+        }
+        const feeRouting = recordTreasuryCorporateFee({
+            reference,
+            service,
+            providerAmount: Number(providerAmount),
+            feeAmount: Number(feeAmount),
+            tierFeeAmount: Number(tierFeeAmount),
+            totalCharged: Number(totalCharged),
+            sweepMode: 'MANUAL_RECONCILE',
+            phone,
+            recipient
+        });
+        res.json({ status: 'success', feeRouting, fees: getCorporateFeeState() });
+    } catch (err) {
+        res.status(400).json({ status: 'error', message: err.message });
+    }
 });
 treasuryRouter.post('/fees/sweep', (req, res) => {
     try {
@@ -6212,6 +6261,9 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     const PG_USE_TEST =
         String(process.env.PAIRGATE_TEST_MODE || "false").toLowerCase() === "true";
 
+    const PG_SWEEP_FULL_CHARGE =
+        String(process.env.PAIRGATE_SWEEP_FULL_CHARGE || "true").toLowerCase() === "true";
+
     const PG_WEBHOOK_SECRET = String(process.env.PAIRGATE_WEBHOOK_SECRET || "").trim();
     const PG_CALLBACK_URL = String(process.env.PAIRGATE_CALLBACK_URL || "").trim();
 
@@ -6230,7 +6282,6 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     const PG_STANDARD_FEE_TIERS = [10, 20, 25, 30];
 
     const PG_FEES = {
-        betting: Number(process.env.PAIRGATE_FEE_BETTING ?? 0),
         electricity: Number(process.env.PAIRGATE_FEE_ELECTRICITY ?? 50),
         cable: Number(process.env.PAIRGATE_FEE_CABLE ?? 50),
         epin: Number(process.env.PAIRGATE_FEE_EPIN ?? 50),
@@ -6398,10 +6449,8 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         if (["electricity", "cable", "epin", "education"].includes(key)) {
             return Number(PG_FEES[key] ?? 50);
         }
-        if (key === "betting") {
-            return Number(PG_FEES.betting ?? 0);
-        }
 
+        // Airtime, Data, Betting, and Donations all use standard tier bands (10 / 20 / 25 / 30)
         const tierNum = Number(explicitTierFee);
         if (PG_STANDARD_FEE_TIERS.includes(tierNum)) {
             return tierNum;
@@ -6607,6 +6656,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 
         const feeAmt = pgResolveFee(serviceKey, providerAmt, explicitTierFee);
         const totalCharge = Number((providerAmt + feeAmt).toFixed(2));
+        const sweepAmount = PG_SWEEP_FULL_CHARGE ? totalCharge : feeAmt;
 
         let debited = false;
         let newBalance = null;
@@ -6656,7 +6706,10 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                     reference,
                     service,
                     providerAmount: providerAmt,
-                    feeAmount: feeAmt,
+                    feeAmount: sweepAmount,
+                    tierFeeAmount: feeAmt,
+                    totalCharged: totalCharge,
+                    sweepMode: PG_SWEEP_FULL_CHARGE ? "FULL_TOTAL_CHARGE" : "FEE_ONLY",
                     phone: payerPhone,
                     recipient,
                 });
@@ -6668,8 +6721,11 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                 recipient,
                 providerAmount: providerAmt,
                 feeAmount: feeAmt,
+                sweepAmount,
                 amount: totalCharge,
+                sweepMode: PG_SWEEP_FULL_CHARGE ? "FULL_TOTAL_CHARGE" : "FEE_ONLY",
                 corporateFeeAccount: PG_CORP_ACCOUNT,
+                corporatePoolVa: PG_POOL_VA,
                 feeRouting,
                 status,
                 refunded,
@@ -6686,8 +6742,10 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                 newBalance,
                 providerAmount: providerAmt,
                 feeAmount: feeAmt,
+                sweepAmount,
                 totalCharged: totalCharge,
                 corporateAccount: PG_CORP_ACCOUNT,
+                corporatePoolVa: PG_POOL_VA,
                 transaction: tx,
             });
         } catch (err) {
@@ -6710,6 +6768,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                 recipient,
                 providerAmount: providerAmt,
                 feeAmount: feeAmt,
+                sweepAmount,
                 amount: totalCharge,
                 status: "FAILED",
                 refunded,
@@ -6727,6 +6786,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
             PAIRGATE_CALLBACK_URL: Boolean(PG_CALLBACK_URL),
             PAIRGATE_WEBHOOK_SECRET: Boolean(PG_WEBHOOK_SECRET),
             PAIRGATE_TEST_MODE: PG_USE_TEST,
+            PAIRGATE_SWEEP_FULL_CHARGE: PG_SWEEP_FULL_CHARGE,
         };
         if (!PG_API_KEY) {
             return res.status(503).json({
@@ -6746,6 +6806,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                 provider: "pairgate",
                 walletBalance,
                 balance: walletBalance,
+                sweepMode: PG_SWEEP_FULL_CHARGE ? "FULL_TOTAL_CHARGE" : "FEE_ONLY",
                 feeSchedule: typeof getTreasuryFeeSchedule === "function" ? getTreasuryFeeSchedule() : null,
                 envCheck,
                 providerResponse: data,
@@ -6784,7 +6845,12 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     app.get("/api/gateway/fees/schedule", (req, res) => {
         const fees = typeof getCorporateFeeState === "function" ? getCorporateFeeState() : null;
         const schedule = typeof getTreasuryFeeSchedule === "function" ? getTreasuryFeeSchedule() : null;
-        return res.json({ ok: true, schedule, fees });
+        return res.json({
+            ok: true,
+            sweepMode: PG_SWEEP_FULL_CHARGE ? "FULL_TOTAL_CHARGE" : "FEE_ONLY",
+            schedule,
+            fees,
+        });
     });
 
     app.get("/api/gateway/transactions/:reference", async (req, res) => {
@@ -7053,7 +7119,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         });
     });
 
-    // --- e-PIN & Education ---
+    // --- e-PIN, Education & Direct Corporate Donations ---
     app.get("/api/gateway/epin/denominations", async (req, res) => {
         try {
             const rawProviderId = req.query.provider_id || req.query.providerId || req.query.mobileNetwork;
@@ -7142,7 +7208,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         });
     });
 
-    // Compatibility route for education-support.html (donations + e-PIN fallback)
+    // Compatibility route for education-support.html (direct corporate donations + e-PIN fallback)
     app.post("/api/v1/education/purchase", async (req, res) => {
         const body = req.body || {};
         const mode = String(body.mode || "EPIN").toUpperCase();
@@ -7159,12 +7225,15 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         }
 
         if (mode === "DONATION") {
+            const feeAmt = pgResolveFee("donation", amount, body.feeTier);
+            const totalCharge = amount; // Settles straight into corporate account without calling any API
+
             const debit = pgAdjustLedger(
                 payerPhone,
-                amount,
+                totalCharge,
                 "DEBIT",
                 reference,
-                body.note || "Free-Will Education Donation"
+                body.note || `Free-Will Education Donation (tier fee ₦${feeAmt})`
             );
             if (!debit || !debit.ok) {
                 return res.status(402).json({
@@ -7173,14 +7242,36 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                     message: debit?.error || "Insufficient Gateway Wallet balance for donation.",
                 });
             }
+
             const feeRouting = pgRecordFeeBridge({
                 reference,
                 service: "EDUCATION_DONATION",
                 providerAmount: 0,
-                feeAmount: amount,
+                feeAmount: totalCharge,
+                tierFeeAmount: feeAmt,
+                totalCharged: totalCharge,
+                sweepMode: "DONATION_DIRECT_CORPORATE",
                 phone: payerPhone,
                 recipient: body.note || "Education Fund",
             });
+
+            pgSaveTx(reference, {
+                service: "EDUCATION_DONATION",
+                phone: payerPhone,
+                recipient: body.note || "Education Fund",
+                providerAmount: 0,
+                feeAmount: feeAmt,
+                sweepAmount: totalCharge,
+                amount: totalCharge,
+                sweepMode: "DONATION_DIRECT_CORPORATE",
+                corporateFeeAccount: PG_CORP_ACCOUNT,
+                corporatePoolVa: PG_POOL_VA,
+                feeRouting,
+                status: "COMPLETED",
+                refunded: false,
+                externalApiCalled: false,
+            });
+
             return res.json({
                 ok: true,
                 success: true,
@@ -7188,6 +7279,10 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                 orderRef: reference,
                 receiptCode: reference,
                 newBalance: debit.balance,
+                tierFeeAmount: feeAmt,
+                sweepAmount: totalCharge,
+                corporateAccount: PG_CORP_ACCOUNT,
+                corporatePoolVa: PG_POOL_VA,
                 feeRouting,
             });
         }
@@ -7249,6 +7344,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
             body: { provider_id: providerId, customer_id: customerId, amount },
             payerPhone,
             providerAmount: amount,
+            explicitTierFee: body.feeTier,
             reference,
             recipient: customerId,
             extraTxFields: { providerId, customerId },
@@ -7289,8 +7385,9 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         return res.status(200).json({ received: true, reference: reference || null });
     });
 
-    console.log("[PairGate] Unified rail registered cleanly.");
+    console.log(`[PairGate] Unified rail registered cleanly (sweepMode=${PG_SWEEP_FULL_CHARGE ? "FULL_TOTAL_CHARGE" : "FEE_ONLY"}).`);
 })();
+
 
 // =========================================================================
 // PAGE ROUTES, HEALTH CHECK, 404 & ERROR MIDDLEWARE + SERVER STARTUP
