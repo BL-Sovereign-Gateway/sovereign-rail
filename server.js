@@ -6009,7 +6009,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 });
 
 // =========================================================================
-// PAIRGATE RAIL INTEGRATION
+// PAIRGATE RAIL INTEGRATION (HARDENED + LEDGER & WEBHOOK ALIGNED)
 // =========================================================================
 
 (() => {
@@ -6064,6 +6064,21 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     };
 
     const pgTxStore = new Map();
+    const hasTreasuryStorage =
+        typeof TREASURY_FILES === "object" &&
+        typeof treasuryReadJsonSafe === "function" &&
+        typeof treasuryWriteJsonAtomic === "function";
+
+    const pgTxFile = hasTreasuryStorage
+        ? require("path").join(TREASURY_CONFIG.dataDir, "pairgate_txns.json")
+        : null;
+
+    if (pgTxFile) {
+        const persisted = treasuryReadJsonSafe(pgTxFile, {});
+        for (const [ref, rec] of Object.entries(persisted)) {
+            pgTxStore.set(ref, rec);
+        }
+    }
 
     function pgGenRef(prefix = "BLSG_PG") {
         return `${prefix}_${Date.now()}_${pgCrypto.randomBytes(3).toString("hex").toUpperCase()}`;
@@ -6100,14 +6115,14 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 
     async function pgGet(routePath, params = {}, opts = {}) {
         const client = pgClient();
-        const url = pgBuildUrl(routePath, { allowTestPrefix: false, ...opts });
+        const url = pgBuildUrl(routePath, { allowTestPrefix: PG_USE_TEST, ...opts });
         const res = await client.get(url, { params });
         return res.data;
     }
 
     async function pgPost(routePath, body = {}, opts = {}) {
         const client = pgClient();
-        const url = pgBuildUrl(routePath, { allowTestPrefix: true, ...opts });
+        const url = pgBuildUrl(routePath, { allowTestPrefix: PG_USE_TEST, ...opts });
         const res = await client.post(url, body);
         return res.data;
     }
@@ -6158,6 +6173,9 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         ) {
             return "COMPLETED";
         }
+        if (["FAILED", "REVERSED", "CANCELLED", "DECLINED", "ERROR"].includes(raw)) {
+            return "FAILED";
+        }
         if (["PENDING", "PROCESSING", "QUEUED", "INITIATED"].includes(raw)) {
             return "PROCESSING";
         }
@@ -6177,7 +6195,71 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
             updatedAt: new Date().toISOString(),
         };
         pgTxStore.set(reference, merged);
+
+        if (pgTxFile) {
+            const snapshot = Object.fromEntries(pgTxStore.entries());
+            treasuryWriteJsonAtomic(pgTxFile, snapshot);
+        }
         return merged;
+    }
+
+    function pgVerifyWebhookSignature(req) {
+        if (!PG_WEBHOOK_SECRET) return true;
+        const signature = String(
+            req.headers["x-pairgate-signature"] ||
+            req.headers["x-webhook-signature"] ||
+            ""
+        )
+            .replace(/^sha256=/i, "")
+            .trim();
+        if (!signature) return false;
+
+        const rawBody =
+            typeof req.rawBody === "string" && req.rawBody.length > 0
+                ? req.rawBody
+                : JSON.stringify(req.body || {});
+        const expected = pgCrypto
+            .createHmac("sha256", PG_WEBHOOK_SECRET)
+            .update(rawBody)
+            .digest("hex");
+
+        const a = Buffer.from(signature, "utf8");
+        const b = Buffer.from(expected, "utf8");
+        return a.length === b.length && pgCrypto.timingSafeEqual(a, b);
+    }
+
+    function pgAdjustLedger(phone, amount, type, reference, description) {
+        if (!phone || !Number.isFinite(Number(amount)) || Number(amount) <= 0) return null;
+        if (!hasTreasuryStorage) return null;
+
+        const accountsFile = TREASURY_FILES.accounts();
+        const accounts = treasuryReadJsonSafe(accountsFile, {});
+        const cleanPhone = String(phone).trim();
+        const acct = accounts[cleanPhone];
+        if (!acct) return { ok: false, error: "Account not found" };
+
+        const amt = Number(amount);
+        const bal = Number(acct.balance || 0);
+        if (type === "DEBIT" && bal < amt) {
+            return { ok: false, error: "Insufficient ledger balance" };
+        }
+
+        acct.balance = Number((type === "DEBIT" ? bal - amt : bal + amt).toFixed(2));
+        acct.transactions = Array.isArray(acct.transactions) ? acct.transactions : [];
+        if (!acct.transactions.some((t) => t.reference === reference)) {
+            acct.transactions.unshift({
+                reference,
+                type,
+                category: "PAIRGATE",
+                description,
+                amount: amt,
+                status: "SUCCESS",
+                timestamp: new Date().toISOString(),
+            });
+        }
+        accounts[cleanPhone] = acct;
+        treasuryWriteJsonAtomic(accountsFile, accounts);
+        return { ok: true, balance: acct.balance };
     }
 
     function pgSendError(res, err, fallbackMessage = "PairGate request failed") {
@@ -6208,6 +6290,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
             PAIRGATE_BASE_URL: Boolean(PG_BASE_URL),
             PAIRGATE_CALLBACK_URL: Boolean(PG_CALLBACK_URL),
             PAIRGATE_WEBHOOK_SECRET: Boolean(PG_WEBHOOK_SECRET),
+            PAIRGATE_TEST_MODE: PG_USE_TEST,
         };
 
         if (!PG_API_KEY) {
@@ -6271,11 +6354,28 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         const cached = pgTxStore.get(reference) || null;
         try {
             const data = await pgGet(PG_ENDPOINTS.txStatus, { reference });
+            const nextStatus = pgNormalizeStatus(data);
             const tx = pgSaveTx(reference, {
-                status: pgNormalizeStatus(data),
+                status: nextStatus,
                 ...pgExtractTxBalances(data),
                 providerResponse: data,
             });
+
+            if (
+                cached?.phone &&
+                cached?.amount &&
+                nextStatus === "FAILED" &&
+                !cached.refunded
+            ) {
+                const rev = pgAdjustLedger(
+                    cached.phone,
+                    cached.amount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `PairGate status reversal (${reference})`
+                );
+                if (rev?.ok) pgSaveTx(reference, { refunded: true });
+            }
             return res.json({ ok: true, transaction: tx });
         } catch (err) {
             if (cached) {
@@ -6290,20 +6390,36 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     });
 
     app.post("/api/gateway/airtime", async (req, res) => {
-        try {
-            const body = req.body || {};
-            const providerId = body.provider_id || body.providerId || body.mobileNetwork;
-            const amount = Number(body.amount);
-            const recipient = body.recipient || body.mobileNumber || body.phoneNo;
-            const reference = body.reference || body.requestId || pgGenRef("AIR");
+        const body = req.body || {};
+        const payerPhone = body.phone || body.payerPhone || null;
+        const providerId = body.provider_id || body.providerId || body.mobileNetwork;
+        const amount = Number(body.amount);
+        const recipient = body.recipient || body.mobileNumber || body.phoneNo;
+        const reference = body.reference || body.requestId || pgGenRef("AIR");
 
-            if (!providerId || !Number.isFinite(amount) || amount <= 0 || !recipient) {
-                return res.status(400).json({
-                    ok: false,
-                    error: "provider_id, positive amount, and recipient are required",
-                });
+        if (!providerId || !Number.isFinite(amount) || amount <= 0 || !recipient) {
+            return res.status(400).json({
+                ok: false,
+                error: "provider_id, positive amount, and recipient are required",
+            });
+        }
+
+        let debited = false;
+        if (payerPhone) {
+            const debit = pgAdjustLedger(
+                payerPhone,
+                amount,
+                "DEBIT",
+                reference,
+                `Airtime ${providerId} -> ${recipient}`
+            );
+            if (debit && !debit.ok) {
+                return res.status(402).json({ ok: false, error: debit.error });
             }
+            debited = Boolean(debit?.ok);
+        }
 
+        try {
             const data = await pgPost(PG_ENDPOINTS.airtimePurchase, {
                 provider_id: providerId,
                 amount,
@@ -6312,17 +6428,53 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                 ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
             });
 
+            const status = pgNormalizeStatus(data);
+            let refunded = false;
+            if (debited && status === "FAILED") {
+                const rev = pgAdjustLedger(
+                    payerPhone,
+                    amount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `Auto-reversal: Airtime failed (${reference})`
+                );
+                refunded = Boolean(rev?.ok);
+            }
+
             const tx = pgSaveTx(reference, {
                 service: "AIRTIME",
+                phone: payerPhone,
                 providerId,
                 recipient,
                 amount,
-                status: pgNormalizeStatus(data),
+                status,
+                refunded,
                 ...pgExtractTxBalances(data),
                 providerResponse: data,
             });
             return res.json({ ok: true, transaction: tx });
         } catch (err) {
+            let refunded = false;
+            if (debited) {
+                const rev = pgAdjustLedger(
+                    payerPhone,
+                    amount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `Auto-reversal: Airtime error (${reference})`
+                );
+                refunded = Boolean(rev?.ok);
+            }
+            pgSaveTx(reference, {
+                service: "AIRTIME",
+                phone: payerPhone,
+                providerId,
+                recipient,
+                amount,
+                status: "FAILED",
+                refunded,
+                error: err?.message,
+            });
             return pgSendError(res, err, "Airtime purchase failed");
         }
     });
@@ -6347,20 +6499,37 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     });
 
     app.post("/api/gateway/data", async (req, res) => {
-        try {
-            const body = req.body || {};
-            const providerId = body.provider_id || body.providerId || body.mobileNetwork;
-            const planId = body.plan_id || body.planId || body.dataPlan;
-            const recipient = body.recipient || body.mobileNumber || body.phoneNo;
-            const reference = body.reference || body.requestId || pgGenRef("DAT");
+        const body = req.body || {};
+        const payerPhone = body.phone || body.payerPhone || null;
+        const debitAmount = Number(body.amount || 0);
+        const providerId = body.provider_id || body.providerId || body.mobileNetwork;
+        const planId = body.plan_id || body.planId || body.dataPlan;
+        const recipient = body.recipient || body.mobileNumber || body.phoneNo;
+        const reference = body.reference || body.requestId || pgGenRef("DAT");
 
-            if (!providerId || !planId || !recipient) {
-                return res.status(400).json({
-                    ok: false,
-                    error: "provider_id, plan_id, and recipient are required",
-                });
+        if (!providerId || !planId || !recipient) {
+            return res.status(400).json({
+                ok: false,
+                error: "provider_id, plan_id, and recipient are required",
+            });
+        }
+
+        let debited = false;
+        if (payerPhone && Number.isFinite(debitAmount) && debitAmount > 0) {
+            const debit = pgAdjustLedger(
+                payerPhone,
+                debitAmount,
+                "DEBIT",
+                reference,
+                `Data ${providerId} (${planId}) -> ${recipient}`
+            );
+            if (debit && !debit.ok) {
+                return res.status(402).json({ ok: false, error: debit.error });
             }
+            debited = Boolean(debit?.ok);
+        }
 
+        try {
             const data = await pgPost(PG_ENDPOINTS.dataPurchase, {
                 provider_id: providerId,
                 plan_id: planId,
@@ -6369,17 +6538,55 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                 ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
             });
 
+            const status = pgNormalizeStatus(data);
+            let refunded = false;
+            if (debited && status === "FAILED") {
+                const rev = pgAdjustLedger(
+                    payerPhone,
+                    debitAmount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `Auto-reversal: Data failed (${reference})`
+                );
+                refunded = Boolean(rev?.ok);
+            }
+
             const tx = pgSaveTx(reference, {
                 service: "DATA",
+                phone: payerPhone,
+                amount: debitAmount || null,
                 providerId,
                 planId,
                 recipient,
-                status: pgNormalizeStatus(data),
+                status,
+                refunded,
                 ...pgExtractTxBalances(data),
                 providerResponse: data,
             });
             return res.json({ ok: true, transaction: tx });
         } catch (err) {
+            let refunded = false;
+            if (debited) {
+                const rev = pgAdjustLedger(
+                    payerPhone,
+                    debitAmount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `Auto-reversal: Data error (${reference})`
+                );
+                refunded = Boolean(rev?.ok);
+            }
+            pgSaveTx(reference, {
+                service: "DATA",
+                phone: payerPhone,
+                amount: debitAmount || null,
+                providerId,
+                planId,
+                recipient,
+                status: "FAILED",
+                refunded,
+                error: err?.message,
+            });
             return pgSendError(res, err, "Data purchase failed");
         }
     });
@@ -6421,47 +6628,99 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     });
 
     app.post("/api/gateway/bills/electricity/pay", async (req, res) => {
-        try {
-            const body = req.body || {};
-            const providerId =
-                body.provider_id || body.providerId || body.electricCompany;
-            const meterNumber =
-                body.meter_number || body.meterNo || body.customer_id;
-            const meterType = body.meter_type || body.meterType || "prepaid";
-            const amount = Number(body.amount);
-            const phone = body.phone || body.phoneNo || body.recipient;
-            const reference = body.reference || body.requestId || pgGenRef("ELEC");
+        const body = req.body || {};
+        const payerPhone = body.payerPhone || body.phone || body.phoneNo || null;
+        const providerId =
+            body.provider_id || body.providerId || body.electricCompany;
+        const meterNumber =
+            body.meter_number || body.meterNo || body.customer_id;
+        const meterType = body.meter_type || body.meterType || "prepaid";
+        const amount = Number(body.amount);
+        const reference = body.reference || body.requestId || pgGenRef("ELEC");
 
-            if (!providerId || !meterNumber || !Number.isFinite(amount) || amount <= 0) {
-                return res.status(400).json({
-                    ok: false,
-                    error: "provider_id, meter_number, and positive amount are required",
-                });
+        if (!providerId || !meterNumber || !Number.isFinite(amount) || amount <= 0) {
+            return res.status(400).json({
+                ok: false,
+                error: "provider_id, meter_number, and positive amount are required",
+            });
+        }
+
+        let debited = false;
+        if (payerPhone) {
+            const debit = pgAdjustLedger(
+                payerPhone,
+                amount,
+                "DEBIT",
+                reference,
+                `Electricity ${providerId} -> ${meterNumber}`
+            );
+            if (debit && !debit.ok) {
+                return res.status(402).json({ ok: false, error: debit.error });
             }
+            debited = Boolean(debit?.ok);
+        }
 
+        try {
             const data = await pgPost(PG_ENDPOINTS.electricityPurchase, {
                 provider_id: providerId,
                 meter_number: meterNumber,
                 meter_type: meterType,
                 amount,
-                ...(phone ? { phone } : {}),
+                ...(payerPhone ? { phone: payerPhone } : {}),
                 reference,
                 ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
             });
 
+            const status = pgNormalizeStatus(data);
+            let refunded = false;
+            if (debited && status === "FAILED") {
+                const rev = pgAdjustLedger(
+                    payerPhone,
+                    amount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `Auto-reversal: Electricity failed (${reference})`
+                );
+                refunded = Boolean(rev?.ok);
+            }
+
             const tx = pgSaveTx(reference, {
                 service: "ELECTRICITY",
+                phone: payerPhone,
                 providerId,
                 meterNumber,
                 meterType,
                 amount,
                 token: data?.token || data?.data?.token || null,
-                status: pgNormalizeStatus(data),
+                status,
+                refunded,
                 ...pgExtractTxBalances(data),
                 providerResponse: data,
             });
             return res.json({ ok: true, transaction: tx });
         } catch (err) {
+            let refunded = false;
+            if (debited) {
+                const rev = pgAdjustLedger(
+                    payerPhone,
+                    amount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `Auto-reversal: Electricity error (${reference})`
+                );
+                refunded = Boolean(rev?.ok);
+            }
+            pgSaveTx(reference, {
+                service: "ELECTRICITY",
+                phone: payerPhone,
+                providerId,
+                meterNumber,
+                meterType,
+                amount,
+                status: "FAILED",
+                refunded,
+                error: err?.message,
+            });
             return pgSendError(res, err, "Electricity payment failed");
         }
     });
@@ -6509,23 +6768,39 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     });
 
     app.post("/api/gateway/bills/cabletv/pay", async (req, res) => {
-        try {
-            const body = req.body || {};
-            const providerId = body.provider_id || body.providerId || body.cableTV;
-            const smartCardNumber =
-                body.smart_card_number || body.smartCardNo || body.customer_id;
-            const packageCode =
-                body.package_code || body.packageCode || body.plan_id;
-            const amount = body.amount !== undefined ? Number(body.amount) : undefined;
-            const reference = body.reference || body.requestId || pgGenRef("CABLE");
+        const body = req.body || {};
+        const payerPhone = body.payerPhone || body.phone || null;
+        const providerId = body.provider_id || body.providerId || body.cableTV;
+        const smartCardNumber =
+            body.smart_card_number || body.smartCardNo || body.customer_id;
+        const packageCode =
+            body.package_code || body.packageCode || body.plan_id;
+        const amount = body.amount !== undefined ? Number(body.amount) : undefined;
+        const reference = body.reference || body.requestId || pgGenRef("CABLE");
 
-            if (!providerId || !smartCardNumber || !packageCode) {
-                return res.status(400).json({
-                    ok: false,
-                    error: "provider_id, smart_card_number, and package_code are required",
-                });
+        if (!providerId || !smartCardNumber || !packageCode) {
+            return res.status(400).json({
+                ok: false,
+                error: "provider_id, smart_card_number, and package_code are required",
+            });
+        }
+
+        let debited = false;
+        if (payerPhone && Number.isFinite(amount) && amount > 0) {
+            const debit = pgAdjustLedger(
+                payerPhone,
+                amount,
+                "DEBIT",
+                reference,
+                `Cable TV ${providerId} (${packageCode}) -> ${smartCardNumber}`
+            );
+            if (debit && !debit.ok) {
+                return res.status(402).json({ ok: false, error: debit.error });
             }
+            debited = Boolean(debit?.ok);
+        }
 
+        try {
             const data = await pgPost(PG_ENDPOINTS.cablePurchase, {
                 provider_id: providerId,
                 smart_card_number: smartCardNumber,
@@ -6535,17 +6810,55 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                 ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
             });
 
+            const status = pgNormalizeStatus(data);
+            let refunded = false;
+            if (debited && status === "FAILED") {
+                const rev = pgAdjustLedger(
+                    payerPhone,
+                    amount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `Auto-reversal: Cable TV failed (${reference})`
+                );
+                refunded = Boolean(rev?.ok);
+            }
+
             const tx = pgSaveTx(reference, {
                 service: "CABLE_TV",
+                phone: payerPhone,
+                amount: amount || null,
                 providerId,
                 smartCardNumber,
                 packageCode,
-                status: pgNormalizeStatus(data),
+                status,
+                refunded,
                 ...pgExtractTxBalances(data),
                 providerResponse: data,
             });
             return res.json({ ok: true, transaction: tx });
         } catch (err) {
+            let refunded = false;
+            if (debited) {
+                const rev = pgAdjustLedger(
+                    payerPhone,
+                    amount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `Auto-reversal: Cable TV error (${reference})`
+                );
+                refunded = Boolean(rev?.ok);
+            }
+            pgSaveTx(reference, {
+                service: "CABLE_TV",
+                phone: payerPhone,
+                amount: amount || null,
+                providerId,
+                smartCardNumber,
+                packageCode,
+                status: "FAILED",
+                refunded,
+                error: err?.message,
+            });
             return pgSendError(res, err, "Cable TV payment failed");
         }
     });
@@ -6565,23 +6878,40 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     });
 
     app.post("/api/gateway/epin", async (req, res) => {
-        try {
-            const body = req.body || {};
-            const providerId =
-                body.provider_id || body.providerId || body.mobileNetwork;
-            const denomination = Number(
-                body.denomination || body.value || body.amount
+        const body = req.body || {};
+        const payerPhone = body.payerPhone || body.phone || null;
+        const providerId =
+            body.provider_id || body.providerId || body.mobileNetwork;
+        const denomination = Number(
+            body.denomination || body.value || body.amount
+        );
+        const quantity = Number(body.quantity || 1);
+        const totalAmount = Number(body.totalAmount || denomination * quantity);
+        const reference = body.reference || body.requestId || pgGenRef("EPIN");
+
+        if (!providerId || !Number.isFinite(denomination) || denomination <= 0) {
+            return res.status(400).json({
+                ok: false,
+                error: "provider_id and positive denomination/value are required",
+            });
+        }
+
+        let debited = false;
+        if (payerPhone && Number.isFinite(totalAmount) && totalAmount > 0) {
+            const debit = pgAdjustLedger(
+                payerPhone,
+                totalAmount,
+                "DEBIT",
+                reference,
+                `e-PIN ${providerId} x${quantity} @ ${denomination}`
             );
-            const quantity = Number(body.quantity || 1);
-            const reference = body.reference || body.requestId || pgGenRef("EPIN");
-
-            if (!providerId || !Number.isFinite(denomination) || denomination <= 0) {
-                return res.status(400).json({
-                    ok: false,
-                    error: "provider_id and positive denomination/value are required",
-                });
+            if (debit && !debit.ok) {
+                return res.status(402).json({ ok: false, error: debit.error });
             }
+            debited = Boolean(debit?.ok);
+        }
 
+        try {
             const data = await pgPost(PG_ENDPOINTS.epinPurchase, {
                 provider_id: providerId,
                 denomination,
@@ -6590,18 +6920,56 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                 ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
             });
 
+            const status = pgNormalizeStatus(data);
+            let refunded = false;
+            if (debited && status === "FAILED") {
+                const rev = pgAdjustLedger(
+                    payerPhone,
+                    totalAmount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `Auto-reversal: e-PIN failed (${reference})`
+                );
+                refunded = Boolean(rev?.ok);
+            }
+
             const tx = pgSaveTx(reference, {
                 service: "EPIN",
+                phone: payerPhone,
+                amount: totalAmount,
                 providerId,
                 denomination,
                 quantity,
                 pins: data?.pins || data?.data?.pins || [],
-                status: pgNormalizeStatus(data),
+                status,
+                refunded,
                 ...pgExtractTxBalances(data),
                 providerResponse: data,
             });
             return res.json({ ok: true, transaction: tx });
         } catch (err) {
+            let refunded = false;
+            if (debited) {
+                const rev = pgAdjustLedger(
+                    payerPhone,
+                    totalAmount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `Auto-reversal: e-PIN error (${reference})`
+                );
+                refunded = Boolean(rev?.ok);
+            }
+            pgSaveTx(reference, {
+                service: "EPIN",
+                phone: payerPhone,
+                amount: totalAmount,
+                providerId,
+                denomination,
+                quantity,
+                status: "FAILED",
+                refunded,
+                error: err?.message,
+            });
             return pgSendError(res, err, "e-PIN purchase failed");
         }
     });
@@ -6616,23 +6984,40 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     });
 
     app.post("/api/gateway/education/epin", async (req, res) => {
-        try {
-            const body = req.body || {};
-            const providerId = body.provider_id || body.providerId || body.examBody;
-            const planOrExamType =
-                body.plan_id || body.planId || body.examType || body.package_code;
-            const quantity = Number(body.quantity || 1);
-            const recipient = body.recipient || body.phone || body.phoneNo;
-            const profileId = body.profile_id || body.profileId;
-            const reference = body.reference || body.requestId || pgGenRef("EDU");
+        const body = req.body || {};
+        const payerPhone = body.payerPhone || body.phone || null;
+        const debitAmount = Number(body.amount || 0);
+        const providerId = body.provider_id || body.providerId || body.examBody;
+        const planOrExamType =
+            body.plan_id || body.planId || body.examType || body.package_code;
+        const quantity = Number(body.quantity || 1);
+        const recipient = body.recipient || body.phone || body.phoneNo;
+        const profileId = body.profile_id || body.profileId;
+        const reference = body.reference || body.requestId || pgGenRef("EDU");
 
-            if (!providerId) {
-                return res.status(400).json({
-                    ok: false,
-                    error: "provider_id is required",
-                });
+        if (!providerId) {
+            return res.status(400).json({
+                ok: false,
+                error: "provider_id is required",
+            });
+        }
+
+        let debited = false;
+        if (payerPhone && Number.isFinite(debitAmount) && debitAmount > 0) {
+            const debit = pgAdjustLedger(
+                payerPhone,
+                debitAmount,
+                "DEBIT",
+                reference,
+                `Education PIN ${providerId} (${planOrExamType || ""})`
+            );
+            if (debit && !debit.ok) {
+                return res.status(402).json({ ok: false, error: debit.error });
             }
+            debited = Boolean(debit?.ok);
+        }
 
+        try {
             const data = await pgPost(PG_ENDPOINTS.educationPurchase, {
                 provider_id: providerId,
                 ...(planOrExamType
@@ -6645,18 +7030,56 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                 ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
             });
 
+            const status = pgNormalizeStatus(data);
+            let refunded = false;
+            if (debited && status === "FAILED") {
+                const rev = pgAdjustLedger(
+                    payerPhone,
+                    debitAmount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `Auto-reversal: Education PIN failed (${reference})`
+                );
+                refunded = Boolean(rev?.ok);
+            }
+
             const tx = pgSaveTx(reference, {
                 service: "EDUCATION_EPIN",
+                phone: payerPhone,
+                amount: debitAmount || null,
                 providerId,
                 planOrExamType,
                 quantity,
                 pins: data?.pins || data?.data?.pins || [],
-                status: pgNormalizeStatus(data),
+                status,
+                refunded,
                 ...pgExtractTxBalances(data),
                 providerResponse: data,
             });
             return res.json({ ok: true, transaction: tx });
         } catch (err) {
+            let refunded = false;
+            if (debited) {
+                const rev = pgAdjustLedger(
+                    payerPhone,
+                    debitAmount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `Auto-reversal: Education PIN error (${reference})`
+                );
+                refunded = Boolean(rev?.ok);
+            }
+            pgSaveTx(reference, {
+                service: "EDUCATION_EPIN",
+                phone: payerPhone,
+                amount: debitAmount || null,
+                providerId,
+                planOrExamType,
+                quantity,
+                status: "FAILED",
+                refunded,
+                error: err?.message,
+            });
             return pgSendError(res, err, "Education PIN purchase failed");
         }
     });
@@ -6695,21 +7118,37 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     });
 
     app.post("/api/gateway/betting/fund", async (req, res) => {
-        try {
-            const body = req.body || {};
-            const providerId =
-                body.provider_id || body.providerId || body.bettingCompany;
-            const customerId = body.customer_id || body.customerId;
-            const amount = Number(body.amount);
-            const reference = body.reference || body.requestId || pgGenRef("BET");
+        const body = req.body || {};
+        const payerPhone = body.payerPhone || body.phone || null;
+        const providerId =
+            body.provider_id || body.providerId || body.bettingCompany;
+        const customerId = body.customer_id || body.customerId;
+        const amount = Number(body.amount);
+        const reference = body.reference || body.requestId || pgGenRef("BET");
 
-            if (!providerId || !customerId || !Number.isFinite(amount) || amount <= 0) {
-                return res.status(400).json({
-                    ok: false,
-                    error: "provider_id, customer_id, and positive amount are required",
-                });
+        if (!providerId || !customerId || !Number.isFinite(amount) || amount <= 0) {
+            return res.status(400).json({
+                ok: false,
+                error: "provider_id, customer_id, and positive amount are required",
+            });
+        }
+
+        let debited = false;
+        if (payerPhone) {
+            const debit = pgAdjustLedger(
+                payerPhone,
+                amount,
+                "DEBIT",
+                reference,
+                `Betting ${providerId} -> ${customerId}`
+            );
+            if (debit && !debit.ok) {
+                return res.status(402).json({ ok: false, error: debit.error });
             }
+            debited = Boolean(debit?.ok);
+        }
 
+        try {
             const data = await pgPost(PG_ENDPOINTS.bettingPurchase, {
                 provider_id: providerId,
                 customer_id: customerId,
@@ -6718,53 +7157,97 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
                 ...(PG_CALLBACK_URL ? { callback_url: PG_CALLBACK_URL } : {}),
             });
 
+            const status = pgNormalizeStatus(data);
+            let refunded = false;
+            if (debited && status === "FAILED") {
+                const rev = pgAdjustLedger(
+                    payerPhone,
+                    amount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `Auto-reversal: Betting failed (${reference})`
+                );
+                refunded = Boolean(rev?.ok);
+            }
+
             const tx = pgSaveTx(reference, {
                 service: "BETTING",
+                phone: payerPhone,
                 providerId,
                 customerId,
                 amount,
-                status: pgNormalizeStatus(data),
+                status,
+                refunded,
                 ...pgExtractTxBalances(data),
                 providerResponse: data,
             });
             return res.json({ ok: true, transaction: tx });
         } catch (err) {
+            let refunded = false;
+            if (debited) {
+                const rev = pgAdjustLedger(
+                    payerPhone,
+                    amount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `Auto-reversal: Betting error (${reference})`
+                );
+                refunded = Boolean(rev?.ok);
+            }
+            pgSaveTx(reference, {
+                service: "BETTING",
+                phone: payerPhone,
+                providerId,
+                customerId,
+                amount,
+                status: "FAILED",
+                refunded,
+                error: err?.message,
+            });
             return pgSendError(res, err, "Betting wallet funding failed");
         }
     });
 
     app.post("/api/webhooks/pairgate", (req, res) => {
-        if (PG_WEBHOOK_SECRET) {
-            const signature =
-                req.headers["x-pairgate-signature"] ||
-                req.headers["x-webhook-signature"] ||
-                "";
-            const rawBody = JSON.stringify(req.body || {});
-            const expected = pgCrypto
-                .createHmac("sha256", PG_WEBHOOK_SECRET)
-                .update(rawBody)
-                .digest("hex");
-            if (signature && signature !== expected) {
-                return res
-                    .status(401)
-                    .json({ ok: false, error: "Invalid webhook signature" });
-            }
+        if (!pgVerifyWebhookSignature(req)) {
+            return res
+                .status(401)
+                .json({ ok: false, error: "Invalid or missing webhook signature" });
         }
 
         const payload = req.body || {};
         const reference = payload.reference || payload.data?.reference;
         if (reference) {
-            pgSaveTx(reference, {
-                status: pgNormalizeStatus(payload),
+            const prev = pgTxStore.get(reference) || {};
+            const nextStatus = pgNormalizeStatus(payload);
+            const tx = pgSaveTx(reference, {
+                status: nextStatus,
                 ...pgExtractTxBalances(payload),
                 webhookPayload: payload,
             });
+
+            if (
+                prev.phone &&
+                prev.amount &&
+                nextStatus === "FAILED" &&
+                !prev.refunded &&
+                !tx.refunded
+            ) {
+                const rev = pgAdjustLedger(
+                    prev.phone,
+                    prev.amount,
+                    "CREDIT",
+                    `${reference}-REV`,
+                    `PairGate webhook reversal (${reference})`
+                );
+                if (rev?.ok) pgSaveTx(reference, { refunded: true });
+            }
         }
 
         return res.status(200).json({ received: true, reference: reference || null });
     });
 
-    console.log("[PairGate] Routes registered cleanly.");
+    console.log("[PairGate] Hardened routes registered cleanly.");
 })();
 
 // =========================================================================
