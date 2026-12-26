@@ -165,7 +165,7 @@
             <div class="pay-option active" data-method="WALLET" onclick="setPayMethod('WALLET', this)">💼 Gateway Wallet</div>
         </div>
 
-        <button type="submit" class="btn-submit" id="submitBtn">Vend e-PIN Instantly</button>
+        <button type="submit" class="btn-submit" id="submitBtn">Vend e-PIN via PairGate</button>
         <a href="/dashboard" class="back-link">← Back to Dashboard Desk</a>
     </form>
 </div>
@@ -183,6 +183,7 @@ const selectedPayMethod = 'WALLET';
 let currentLiveAmount = 0;
 let verifiedCandidateName = '';
 let lastSlipData = null;
+let catalogProviders = null;
 
 function isDonationMode() {
     const select = document.getElementById('examType');
@@ -221,7 +222,7 @@ async function hydrateSessionMerchant() {
         const res = await fetch('/api/v1/auth/session', { cache: 'no-store', credentials: 'include' });
         const data = await res.json().catch(() => null);
         const srv = data?.merchant || data?.user || null;
-        if (res.ok && data?.status === 'success' && srv?.phone) {
+        if (res.ok && (data?.status === 'success' || data?.authenticated) && srv?.phone) {
             merchant = { ...merchant, ...srv };
             saveMerchantSession(merchant);
         }
@@ -279,12 +280,37 @@ async function fetchLiveEpinPrice() {
     const pkg = opt.getAttribute('data-pkg');
     const priceEl = document.getElementById('livePriceDisplay');
 
-    priceEl.textContent = 'Checking ClubKonnect rate...';
+    priceEl.textContent = 'Checking PairGate rate...';
     priceEl.style.color = '#38bdf8';
 
     try {
+        if (!catalogProviders) {
+            const provRes = await fetch(`/api/gateway/education/providers?board=${encodeURIComponent(board)}`, {
+                cache: 'no-store',
+                credentials: 'include'
+            });
+            if (provRes.ok) {
+                const provData = await provRes.json().catch(() => ({}));
+                const list = provData.providers || provData.data?.providers || provData.data || [];
+                if (Array.isArray(list) && list.length) {
+                    catalogProviders = list;
+                    const match = list.find((item) => {
+                        const code = String(item.code || item.plan_id || item.id || '').toLowerCase();
+                        return code === String(pkg).toLowerCase() || code.includes(String(board).toLowerCase());
+                    });
+                    const matchPrice = Number(match?.price ?? match?.amount ?? match?.rate ?? 0);
+                    if (matchPrice > 0) {
+                        currentLiveAmount = matchPrice;
+                        priceEl.textContent = `₦${matchPrice.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
+                        priceEl.style.color = '#10b981';
+                        return;
+                    }
+                }
+            }
+        }
+
         const query = `board=${encodeURIComponent(board)}&examType=${encodeURIComponent(board)}&package=${encodeURIComponent(pkg)}&packageCode=${encodeURIComponent(pkg)}`;
-        const res = await fetch(`/api/v1/epin/price?${query}`, { cache: 'no-store' });
+        const res = await fetch(`/api/v1/epin/price?${query}`, { cache: 'no-store', credentials: 'include' });
         const data = await res.json().catch(() => ({}));
         const price = parseFloat(data.price || data.livePrice || data.amount || 0);
 
@@ -344,7 +370,7 @@ function handleExamTypeChange() {
     phoneLabel.textContent = 'Candidate / Recipient Phone Number * (SMS e-PIN Delivery)';
     emailLabel.textContent = 'Candidate / Agent Email (Backup Slip Delivery)';
     priceLabel.textContent = 'Live Vending Rate:';
-    submitBtn.textContent = 'Vend e-PIN Instantly';
+    submitBtn.textContent = 'Vend e-PIN via PairGate';
 
     if (board === 'JAMB') {
         jambGroup.style.display = 'block';
@@ -494,7 +520,7 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
     const btn = document.getElementById('submitBtn');
     const originalText = btn.textContent;
     btn.disabled = true;
-    btn.textContent = donationMode ? 'Processing Donation...' : 'Vending e-PIN via ClubKonnect...';
+    btn.textContent = donationMode ? 'Processing Donation...' : 'Vending e-PIN via PairGate...';
 
     const txRef = donationMode ? `BLSG-DON-${Date.now()}` : `BLSG-EDU-${Date.now()}`;
 
@@ -504,42 +530,79 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
             return;
         }
 
-        const res = await fetch('/api/v1/education/purchase', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({
-                mode: donationMode ? 'DONATION' : 'EPIN',
-                paymentMethod: selectedPayMethod,
-                merchantPhone: merchant.phone,
-                board,
-                examType: board,
-                package: pkg,
-                packageCode: pkg,
-                profileCode: donationMode ? '' : profileCode,
-                profileId: donationMode ? '' : profileCode,
-                note: donorNote,
-                phone,
-                email: email || merchant.email,
-                amount,
-                reference: txRef
-            })
-        });
-        const data = await res.json().catch(() => ({}));
+        const payload = {
+            mode: donationMode ? 'DONATION' : 'EPIN',
+            paymentMethod: selectedPayMethod,
+            payerPhone: merchant.phone,
+            merchantPhone: merchant.phone,
+            provider_id: board,
+            plan_id: pkg,
+            exam_type: pkg,
+            board,
+            examType: board,
+            package: pkg,
+            packageCode: pkg,
+            profile_id: donationMode ? '' : profileCode,
+            profileCode: donationMode ? '' : profileCode,
+            profileId: donationMode ? '' : profileCode,
+            quantity: 1,
+            recipient: phone,
+            note: donorNote,
+            phone,
+            email: email || merchant.email,
+            amount,
+            reference: txRef
+        };
 
-        if (res.ok && (data.status === 'success' || data.success)) {
+        let res;
+        if (donationMode) {
+            res = await fetch('/api/v1/education/purchase', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify(payload)
+            });
+        } else {
+            res = await fetch('/api/gateway/education/epin', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify(payload)
+            });
+            if (res.status === 404) {
+                res = await fetch('/api/v1/education/purchase', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify(payload)
+                });
+            }
+        }
+
+        const data = await res.json().catch(() => ({}));
+        const tx = data.transaction || {};
+
+        if (res.ok && (data.status === 'success' || data.success || data.ok)) {
             if (typeof data.newBalance !== 'undefined') {
                 merchant.balance = data.newBalance;
+                saveMerchantSession(merchant);
+                refreshWalletIndicator();
+            } else if (tx.balanceAfter !== undefined && tx.balanceAfter !== null) {
+                merchant.balance = tx.balanceAfter;
                 saveMerchantSession(merchant);
                 refreshWalletIndicator();
             } else {
                 await syncWalletFromServer();
             }
 
-            const reference = data.orderRef || txRef;
+            const reference = tx.reference || data.orderRef || txRef;
+            const pinsArr = Array.isArray(tx.pins) ? tx.pins : (Array.isArray(data.pins) ? data.pins : []);
+            const firstPin = pinsArr[0]?.pin || pinsArr[0]?.token || pinsArr[0] || '';
             const issuedPin = donationMode
                 ? String(data.receiptCode || data.epin || reference)
-                : String(data.epin || data.pin || data.token || 'DISPATCHED_VIA_SMS');
+                : String(firstPin || tx.token || data.epin || data.pin || data.token || 'DISPATCHED_VIA_SMS');
+
+            const isRefunded = tx.status === 'FAILED' && tx.refunded;
 
             lastSlipData = {
                 examLabel,
@@ -566,8 +629,8 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
                     </div>
                 `
                 : `
-                    <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #10b981;">
-                        <p style="color:#10b981; font-weight:800; margin-bottom:6px;">✅ e-PIN VENDED SUCCESSFULLY</p>
+                    <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid ${isRefunded ? '#f59e0b' : '#10b981'};">
+                        <p style="color:${isRefunded ? '#f59e0b' : '#10b981'}; font-weight:800; margin-bottom:6px;">${isRefunded ? '⚠️ e-PIN VENDING FAILED (AUTO-REFUNDED)' : '✅ e-PIN VENDED SUCCESSFULLY'}</p>
                         <p><strong>Exam:</strong> ${examLabel}</p>
                         ${board === 'JAMB' ? `<p><strong>Profile Code:</strong> ${profileCode}</p>` : ''}
                         ${lastSlipData.candidateName ? `<p><strong>Candidate:</strong> ${lastSlipData.candidateName}</p>` : ''}
@@ -590,7 +653,7 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
             document.getElementById('modalBody').innerHTML = `
                 <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #ef4444; text-align:center;">
                     <p style="color:#ef4444; font-weight:800; margin-bottom:6px;">❌ ${donationMode ? 'DONATION DECLINED' : 'e-PIN VENDING DECLINED'}</p>
-                    <p>${data.message || 'Unable to complete request.'}</p>
+                    <p>${data.message || data.error || 'Unable to complete request.'}</p>
                 </div>
             `;
             document.getElementById('modalActions').innerHTML = `
