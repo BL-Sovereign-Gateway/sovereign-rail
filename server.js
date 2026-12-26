@@ -5225,6 +5225,276 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
 });
 
 // =========================================================================
+// TREASURY POOLING & CORPORATE VA SETTLEMENT (SERVER.JS STANDALONE BLOCK)
+// =========================================================================
+const __treasuryFs = require('fs');
+const __treasuryPath = require('path');
+const __treasuryCrypto = require('crypto');
+const __treasuryExpress = require('express');
+
+const TREASURY_CONFIG = {
+    dataDir: process.env.DATA_DIR || __treasuryPath.join(process.cwd(), 'data'),
+    corporatePoolVa: process.env.CORPORATE_POOL_VA || '5000759098',
+    gtbSettlementAccount: process.env.CORPORATE_BENEFICIARY_ACCOUNT || '3006003043',
+    adminApiKey: process.env.ADMIN_API_KEY || ''
+};
+
+function treasuryEnsureDir(dir = TREASURY_CONFIG.dataDir) {
+    if (!__treasuryFs.existsSync(dir)) {
+        __treasuryFs.mkdirSync(dir, { recursive: true });
+    }
+}
+
+function treasuryReadJsonSafe(filePath, fallback) {
+    try {
+        if (!__treasuryFs.existsSync(filePath)) return fallback;
+        const raw = __treasuryFs.readFileSync(filePath, 'utf8');
+        return raw.trim() ? JSON.parse(raw) : fallback;
+    } catch (err) {
+        console.error(`[TreasuryPool] Failed reading ${filePath}:`, err.message);
+        return fallback;
+    }
+}
+
+function treasuryWriteJsonAtomic(filePath, data) {
+    treasuryEnsureDir(__treasuryPath.dirname(filePath));
+    const tmpPath = `${filePath}.${__treasuryCrypto.randomBytes(4).toString('hex')}.tmp`;
+    __treasuryFs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+    __treasuryFs.renameSync(tmpPath, filePath);
+}
+
+const TREASURY_FILES = {
+    float: () => __treasuryPath.join(TREASURY_CONFIG.dataDir, 'corporate_float.json'),
+    accounts: () => __treasuryPath.join(TREASURY_CONFIG.dataDir, 'database.json'),
+    audit: () => __treasuryPath.join(TREASURY_CONFIG.dataDir, 'audit_events.json')
+};
+
+function appendTreasuryAuditEvent(type, payload = {}) {
+    const events = treasuryReadJsonSafe(TREASURY_FILES.audit(), []);
+    const entry = {
+        id: `AUD-${Date.now()}-${__treasuryCrypto.randomBytes(2).toString('hex')}`,
+        type,
+        timestamp: new Date().toISOString(),
+        ...payload
+    };
+    events.unshift(entry);
+    treasuryWriteJsonAtomic(TREASURY_FILES.audit(), events.slice(0, 5000));
+    return entry;
+}
+
+function getTreasurySnapshot() {
+    const floatState = treasuryReadJsonSafe(TREASURY_FILES.float(), {
+        corporateVa: TREASURY_CONFIG.corporatePoolVa,
+        settlementAccount: TREASURY_CONFIG.gtbSettlementAccount,
+        balance: 0,
+        entries: []
+    });
+    const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
+    const totalMerchantLiability = Object.values(accounts).reduce(
+        (sum, acct) => sum + Number(acct?.balance || 0),
+        0
+    );
+
+    return {
+        corporateVa: TREASURY_CONFIG.corporatePoolVa,
+        settlementAccount: TREASURY_CONFIG.gtbSettlementAccount,
+        pooledFloatBalance: Number(floatState.balance || 0),
+        totalMerchantLiability: Number(totalMerchantLiability.toFixed(2)),
+        availableExcessForSweep: Number(
+            Math.max(0, Number(floatState.balance || 0) - totalMerchantLiability).toFixed(2)
+        ),
+        recentEntries: (floatState.entries || []).slice(0, 20)
+    };
+}
+
+function creditPooledCorporateVA({ reference, merchantPhone, grossAmount, fee = 0, vaNumber, meta = {} }) {
+    if (!reference) throw new Error('Transaction reference is required');
+
+    const gross = Number(grossAmount);
+    const feeAmt = Number(fee || 0);
+    if (!Number.isFinite(gross) || gross <= 0) {
+        throw new Error('Invalid grossAmount');
+    }
+
+    const netAmount = Number(Math.max(0, gross - feeAmt).toFixed(2));
+    const floatState = treasuryReadJsonSafe(TREASURY_FILES.float(), {
+        corporateVa: TREASURY_CONFIG.corporatePoolVa,
+        settlementAccount: TREASURY_CONFIG.gtbSettlementAccount,
+        balance: 0,
+        entries: []
+    });
+
+    const duplicate = (floatState.entries || []).some((e) => e.reference === reference);
+    if (duplicate) {
+        return { status: 'duplicate', reference, pooledBalance: floatState.balance };
+    }
+
+    floatState.corporateVa = TREASURY_CONFIG.corporatePoolVa;
+    floatState.settlementAccount = TREASURY_CONFIG.gtbSettlementAccount;
+    floatState.balance = Number((Number(floatState.balance || 0) + netAmount).toFixed(2));
+    floatState.entries.unshift({
+        reference,
+        type: 'INFLOW_POOLED',
+        sourceVa: vaNumber || TREASURY_CONFIG.corporatePoolVa,
+        pooledIntoVa: TREASURY_CONFIG.corporatePoolVa,
+        merchantPhone: merchantPhone || null,
+        grossAmount: gross,
+        fee: feeAmt,
+        netAmount,
+        meta,
+        timestamp: new Date().toISOString()
+    });
+    treasuryWriteJsonAtomic(TREASURY_FILES.float(), floatState);
+
+    let merchantBalance = null;
+    if (merchantPhone) {
+        const cleanPhone = String(merchantPhone).trim();
+        const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
+        const acct = accounts[cleanPhone] || { phone: cleanPhone, balance: 0, transactions: [] };
+        acct.transactions = Array.isArray(acct.transactions) ? acct.transactions : [];
+
+        if (!acct.transactions.some((t) => t.reference === reference)) {
+            acct.balance = Number((Number(acct.balance || 0) + netAmount).toFixed(2));
+            acct.transactions.unshift({
+                reference,
+                type: 'CREDIT',
+                category: 'POOLED_COLLECTION',
+                description: `Pooled via ${TREASURY_CONFIG.corporatePoolVa} (VA ${vaNumber || TREASURY_CONFIG.corporatePoolVa})`,
+                amount: netAmount,
+                status: 'SUCCESS',
+                timestamp: new Date().toISOString()
+            });
+            accounts[cleanPhone] = acct;
+            treasuryWriteJsonAtomic(TREASURY_FILES.accounts(), accounts);
+        }
+        merchantBalance = acct.balance;
+    }
+
+    appendTreasuryAuditEvent('POOLED_VA_CREDITED', {
+        reference,
+        sourceVa: vaNumber || TREASURY_CONFIG.corporatePoolVa,
+        pooledIntoVa: TREASURY_CONFIG.corporatePoolVa,
+        merchantPhone: merchantPhone || null,
+        netAmount
+    });
+
+    return {
+        status: 'credited',
+        reference,
+        netAmount,
+        pooledBalance: floatState.balance,
+        merchantBalance
+    };
+}
+
+function debitPooledFloatForPayout({ reference, merchantPhone, amount, fee = 0 }) {
+    if (!reference) throw new Error('Payout reference is required');
+    const totalDebit = Number((Number(amount) + Number(fee || 0)).toFixed(2));
+    if (!Number.isFinite(totalDebit) || totalDebit <= 0) {
+        throw new Error('Invalid payout debit amount');
+    }
+
+    const floatState = treasuryReadJsonSafe(TREASURY_FILES.float(), { balance: 0, entries: [] });
+    if (Number(floatState.balance || 0) < totalDebit) {
+        throw new Error(`Insufficient corporate float in ${TREASURY_CONFIG.corporatePoolVa}`);
+    }
+
+    floatState.balance = Number((Number(floatState.balance) - totalDebit).toFixed(2));
+    floatState.entries.unshift({
+        reference,
+        type: 'MERCHANT_PAYOUT_DEBIT',
+        pooledIntoVa: TREASURY_CONFIG.corporatePoolVa,
+        merchantPhone: merchantPhone || null,
+        netAmount: -totalDebit,
+        timestamp: new Date().toISOString()
+    });
+    treasuryWriteJsonAtomic(TREASURY_FILES.float(), floatState);
+
+    appendTreasuryAuditEvent('POOLED_FLOAT_DEBITED', {
+        reference,
+        merchantPhone: merchantPhone || null,
+        totalDebit,
+        remainingFloat: floatState.balance
+    });
+
+    return floatState.balance;
+}
+
+function sweepExcessToCorporateBank({
+    amount,
+    reference,
+    note = 'Manual excess sweep to GTB corporate account',
+    enforceLiabilityBuffer = true
+}) {
+    const sweepAmount = Number(amount);
+    if (!Number.isFinite(sweepAmount) || sweepAmount <= 0) {
+        throw new Error('Invalid sweep amount');
+    }
+
+    const snapshot = getTreasurySnapshot();
+    if (snapshot.pooledFloatBalance < sweepAmount) {
+        throw new Error('Insufficient pooled float balance for sweep');
+    }
+    if (enforceLiabilityBuffer && snapshot.availableExcessForSweep < sweepAmount) {
+        throw new Error(
+            `Sweep exceeds unencumbered excess (₦${snapshot.availableExcessForSweep.toFixed(2)} available after merchant liabilities)`
+        );
+    }
+
+    const sweepRef = reference || `SWEEP-${Date.now()}`;
+    const floatState = treasuryReadJsonSafe(TREASURY_FILES.float(), { balance: 0, entries: [] });
+    floatState.balance = Number((Number(floatState.balance) - sweepAmount).toFixed(2));
+    floatState.entries.unshift({
+        reference: sweepRef,
+        type: 'CORPORATE_SWEEP',
+        fromVa: TREASURY_CONFIG.corporatePoolVa,
+        destinationAccount: TREASURY_CONFIG.gtbSettlementAccount,
+        netAmount: -sweepAmount,
+        note,
+        timestamp: new Date().toISOString()
+    });
+    treasuryWriteJsonAtomic(TREASURY_FILES.float(), floatState);
+
+    appendTreasuryAuditEvent('TREASURY_SWEEP_LOGGED', {
+        reference: sweepRef,
+        fromVa: TREASURY_CONFIG.corporatePoolVa,
+        toAccount: TREASURY_CONFIG.gtbSettlementAccount,
+        amount: sweepAmount,
+        note
+    });
+
+    return getTreasurySnapshot();
+}
+
+const treasuryRouter = __treasuryExpress.Router();
+treasuryRouter.use((req, res, next) => {
+    if (!TREASURY_CONFIG.adminApiKey) return next();
+    const key = req.headers['x-admin-key'] || req.body?.adminKey;
+    if (key !== TREASURY_CONFIG.adminApiKey) {
+        return res.status(401).json({ status: 'error', message: 'Unauthorized treasury request' });
+    }
+    next();
+});
+treasuryRouter.get('/status', (req, res) => {
+    res.json({ status: 'success', treasury: getTreasurySnapshot() });
+});
+treasuryRouter.post('/sweep', (req, res) => {
+    try {
+        const { amount, reference, note, enforceLiabilityBuffer = true } = req.body || {};
+        const treasury = sweepExcessToCorporateBank({
+            amount,
+            reference,
+            note,
+            enforceLiabilityBuffer: Boolean(enforceLiabilityBuffer)
+        });
+        res.json({ status: 'success', treasury });
+    } catch (err) {
+        res.status(400).json({ status: 'error', message: err.message });
+    }
+});
+app.use('/api/v1/treasury', treasuryRouter);
+
+// =========================================================================
 // DATE-RANGE PDF BANK STATEMENT GENERATOR
 // =========================================================================
 
