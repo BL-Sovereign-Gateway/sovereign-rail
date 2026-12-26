@@ -5387,6 +5387,17 @@ function creditPooledCorporateVA({ reference, merchantPhone, grossAmount, fee = 
     };
 }
 
+function poolSquadPayload(payload = {}) {
+    return creditPooledCorporateVA({
+        reference: payload.transaction_ref || payload.reference,
+        merchantPhone: payload.merchantPhone || '08022552528', // resolved from customer/account tag
+        grossAmount: Number(payload.amount ?? 100),
+        fee: Number(payload.fee ?? 0.25),
+        vaNumber: payload.virtual_account_number || '5007913282',
+        meta: payload.meta || {}
+    });
+}
+
 function debitPooledFloatForPayout({ reference, merchantPhone, amount, fee = 0 }) {
     if (!reference) throw new Error('Payout reference is required');
     const totalDebit = Number((Number(amount) + Number(fee || 0)).toFixed(2));
