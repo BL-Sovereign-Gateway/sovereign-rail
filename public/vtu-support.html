@@ -98,7 +98,7 @@
             <div class="pay-option active" data-method="WALLET" onclick="setPayMethod('WALLET', this)">💼 Gateway Wallet</div>
         </div>
 
-        <button type="submit" class="btn-submit" id="submitBtn">Buy Airtime</button>
+        <button type="submit" class="btn-submit" id="submitBtn">Buy Airtime via PairGate</button>
         <a href="/dashboard" class="back-link">← Back to Dashboard Desk</a>
     </form>
 </div>
@@ -169,7 +169,7 @@ async function hydrateSessionMerchant() {
         const res = await fetch('/api/v1/auth/session', { cache: 'no-store', credentials: 'include' });
         const data = await res.json().catch(() => null);
         const srv = data?.merchant || data?.user || null;
-        if (res.ok && data?.status === 'success' && srv?.phone) {
+        if (res.ok && (data?.status === 'success' || data?.authenticated) && srv?.phone) {
             merchant = { ...merchant, ...srv };
             persistMerchantSession(merchant);
         }
@@ -202,22 +202,44 @@ async function refreshWalletIndicator() {
     } catch (_) {}
 }
 
-function populateDataPlans() {
-    const netCode = document.getElementById('networkSelect').value || '01';
+function renderDataPlanOptions(plans) {
     const planSelect = document.getElementById('dataPlanSelect');
-    const plans = DATA_PLANS_BY_NETWORK[netCode] || DATA_PLANS_BY_NETWORK['01'];
-
     planSelect.innerHTML = '';
     plans.forEach((plan) => {
+        const code = String(plan.code ?? plan.plan_id ?? plan.id ?? '').trim();
+        const name = String(plan.name ?? plan.label ?? code).trim();
+        const amount = Number(String(plan.amount ?? plan.price ?? 0).replace(/,/g, ''));
         const opt = document.createElement('option');
-        opt.value = plan.code;
-        opt.setAttribute('data-price', plan.amount);
-        opt.setAttribute('data-name', plan.name);
-        opt.textContent = `${plan.name} — ₦${plan.amount.toLocaleString('en-NG')}`;
+        opt.value = code;
+        opt.setAttribute('data-price', Number.isFinite(amount) ? amount : 0);
+        opt.setAttribute('data-name', name);
+        opt.textContent = amount > 0 ? `${name} — ₦${amount.toLocaleString('en-NG')}` : name;
         planSelect.appendChild(opt);
     });
-
     updateDataAmount();
+}
+
+async function populateDataPlans() {
+    const netCode = document.getElementById('networkSelect').value || '01';
+    const planSelect = document.getElementById('dataPlanSelect');
+    planSelect.innerHTML = '<option value="">Loading PairGate plans...</option>';
+
+    try {
+        const res = await fetch(`/api/gateway/data/plans?provider_id=${encodeURIComponent(netCode)}`, {
+            cache: 'no-store',
+            credentials: 'include'
+        });
+        if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            const rawList = data.plans || data.data?.plans || data.data || [];
+            if (Array.isArray(rawList) && rawList.length) {
+                renderDataPlanOptions(rawList);
+                return;
+            }
+        }
+    } catch (_) {}
+
+    renderDataPlanOptions(DATA_PLANS_BY_NETWORK[netCode] || DATA_PLANS_BY_NETWORK['01']);
 }
 
 function updateDataAmount() {
@@ -247,7 +269,7 @@ function handleVtuCategoryChange() {
         phoneLabel.textContent = 'Recipient Phone Number *';
         amountLabel.textContent = 'Bundle Amount (₦) *';
         amountInput.readOnly = true;
-        submitBtn.textContent = 'Purchase Data Bundle';
+        submitBtn.textContent = 'Purchase Data via PairGate';
         populateDataPlans();
     } else {
         cardTitle.textContent = '📞 INSTANT AIRTIME';
@@ -258,7 +280,7 @@ function handleVtuCategoryChange() {
         if (!amountInput.value || parseFloat(amountInput.value) <= 0) {
             amountInput.value = '1000';
         }
-        submitBtn.textContent = 'Buy Airtime';
+        submitBtn.textContent = 'Buy Airtime via PairGate';
     }
 }
 
@@ -312,7 +334,7 @@ document.getElementById('vtuForm').addEventListener('submit', async (e) => {
     }
 
     btn.disabled = true;
-    btn.textContent = 'Processing via ClubKonnect...';
+    btn.textContent = 'Processing via PairGate...';
 
     const serviceType = category === 'DATA' ? `data (${networkName})` : `airtime (${networkName})`;
     const serviceLabel = category === 'DATA' ? `${networkName} — ${planName}` : `${networkName} Airtime`;
@@ -325,37 +347,77 @@ document.getElementById('vtuForm').addEventListener('submit', async (e) => {
             return;
         }
 
-        const res = await fetch('/api/v1/vtu/purchase', {
+        const primaryUrl = category === 'DATA' ? '/api/gateway/data' : '/api/gateway/airtime';
+        const payload = category === 'DATA'
+            ? {
+                paymentMethod: selectedPayMethod,
+                payerPhone: merchant.phone,
+                merchantPhone: merchant.phone,
+                provider_id: networkCode,
+                plan_id: planCode,
+                recipient: targetInput,
+                amount,
+                reference: txRef
+            }
+            : {
+                paymentMethod: selectedPayMethod,
+                payerPhone: merchant.phone,
+                merchantPhone: merchant.phone,
+                provider_id: networkCode,
+                recipient: targetInput,
+                amount,
+                reference: txRef
+            };
+
+        let res = await fetch(primaryUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
-            body: JSON.stringify({
-                paymentMethod: selectedPayMethod,
-                merchantPhone: merchant.phone,
-                serviceType,
-                networkCode,
-                planCode,
-                targetInput,
-                amount,
-                reference: txRef
-            })
+            body: JSON.stringify(payload)
         });
 
-        const data = await res.json().catch(() => ({}));
+        if (res.status === 404) {
+            res = await fetch('/api/v1/vtu/purchase', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({
+                    paymentMethod: selectedPayMethod,
+                    merchantPhone: merchant.phone,
+                    serviceType,
+                    networkCode,
+                    planCode,
+                    targetInput,
+                    amount,
+                    reference: txRef
+                })
+            });
+        }
 
-        if (res.ok && (data.status === 'success' || data.success)) {
+        const data = await res.json().catch(() => ({}));
+        const tx = data.transaction || {};
+
+        if (res.ok && (data.status === 'success' || data.success || data.ok)) {
             if (data.newBalance !== undefined) {
                 merchant.balance = data.newBalance;
                 persistMerchantSession(merchant);
                 renderWalletBalance(data.newBalance);
+            } else if (tx.balanceAfter !== undefined && tx.balanceAfter !== null) {
+                merchant.balance = tx.balanceAfter;
+                persistMerchantSession(merchant);
+                renderWalletBalance(tx.balanceAfter);
             } else {
                 await refreshWalletIndicator();
             }
 
+            const isRefunded = tx.status === 'FAILED' && tx.refunded;
+            const heading = isRefunded ? '⚠️ VTU FAILED (AUTO-REFUNDED)' : '✅ VTU DISPATCH SUCCESSFUL';
+            const borderColor = isRefunded ? '#f59e0b' : '#10b981';
+
             document.getElementById('modalBody').innerHTML = `
-                <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid #10b981;">
-                    <p style="color:#10b981; font-weight:800; font-size:1rem; margin-bottom:8px;">✅ VTU DISPATCH SUCCESSFUL</p>
-                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Reference:</strong> <span style="color:#38bdf8;">${data.orderRef || txRef}</span></p>
+                <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid ${borderColor};">
+                    <p style="color:${borderColor}; font-weight:800; font-size:1rem; margin-bottom:8px;">${heading}</p>
+                    <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Reference:</strong> <span style="color:#38bdf8;">${tx.reference || data.orderRef || txRef}</span></p>
                     <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Service:</strong> ${serviceLabel}</p>
                     <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Recipient:</strong> ${targetInput}</p>
                     <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Amount Charged:</strong> ₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
@@ -364,7 +426,7 @@ document.getElementById('vtuForm').addEventListener('submit', async (e) => {
             document.getElementById('customModal').style.display = 'flex';
         } else {
             await refreshWalletIndicator();
-            showErrorModal(data.message || 'Insufficient wallet balance.', data.providerResponse || null);
+            showErrorModal(data.message || data.error || 'Insufficient wallet balance.', tx.providerResponse || data.providerResponse || null);
         }
     } catch (_) {
         showErrorModal('Server communication error. Please try again.');
