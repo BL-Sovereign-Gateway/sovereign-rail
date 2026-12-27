@@ -5225,7 +5225,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
 });
 
 // =========================================================================
-// PAIRGATE RAIL + TREASURY BRIDGE (UNIFIED NON-DESTRUCTIVE BLOCK)
+// PAIRGATE RAIL + TREASURY BRIDGE (UNIFIED SINGLE NON-DESTRUCTIVE BLOCK)
 // =========================================================================
 (() => {
   const expressApp = typeof app !== 'undefined' ? app : globalThis.app;
@@ -5303,26 +5303,32 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
   });
 
   const PAIRGATE_BETTING_PROVIDERS = Object.freeze([
+    { id: 'accessbet', code: 'accessbet', name: 'AccessBet' },
+    { id: 'bangbet', code: 'bangbet', name: 'BangBet' },
     { id: 'bet9ja', code: 'bet9ja', name: 'Bet9ja' },
-    { id: 'sportybet', code: 'sportybet', name: 'SportyBet' },
+    { id: 'betbaba', code: 'betbaba', name: 'Betbaba' },
+    { id: 'betgr8', code: 'betgr8', name: 'Betgr8' },
     { id: 'betking', code: 'betking', name: 'BetKing' },
-    { id: '1xbet', code: '1xbet', name: '1xBet' },
-    { id: 'nairabet', code: 'nairabet', name: 'NairaBet' },
-    { id: 'msport', code: 'msport', name: 'MSport' },
+    { id: 'betland', code: 'betland', name: 'Betland' },
     { id: 'betway', code: 'betway', name: 'Betway' },
+    { id: 'cloudbet', code: 'cloudbet', name: 'Cloudbet' },
+    { id: 'frapapa', code: 'frapapa', name: 'Frapapa' },
+    { id: 'greenlotto', code: 'greenlotto', name: 'Greenlotto' },
+    { id: 'hallabet', code: 'hallabet', name: 'Hallabet' },
+    { id: 'merrybet', code: 'merrybet', name: 'Merrybet' },
+    { id: 'mlotto', code: 'mlotto', name: 'Mlotto' },
+    { id: 'msport', code: 'msport', name: 'MSport' },
+    { id: 'naijabet', code: 'naijabet', name: 'Naijabet' },
+    { id: 'nairabet', code: 'nairabet', name: 'NairaBet' },
+    { id: 'sportybet', code: 'sportybet', name: 'SportyBet' },
+    { id: 'supabet', code: 'supabet', name: 'Supabet' },
+    { id: 'surebet', code: 'surebet', name: 'Surebet' },
+    { id: '1xbet', code: '1xbet', name: '1xBet' },
     { id: 'betwinner', code: 'betwinner', name: 'BetWinner' },
     { id: '22bet', code: '22bet', name: '22Bet' },
     { id: 'melbet', code: 'melbet', name: 'Melbet' },
-    { id: 'paripesa', code: 'paripesa', name: 'Paripesa' },
     { id: 'betano', code: 'betano', name: 'Betano' },
-    { id: 'betpawa', code: 'betpawa', name: 'betPawa' },
-    { id: 'mozzartbet', code: 'mozzartbet', name: 'MozzartBet' },
-    { id: 'merrybet', code: 'merrybet', name: 'MerryBet' },
-    { id: 'accessbet', code: 'accessbet', name: 'AccessBet' },
-    { id: 'bangbet', code: 'bangbet', name: 'BangBet' },
-    { id: 'livescorebet', code: 'livescorebet', name: 'LiveScore Bet' },
-    { id: 'surebet247', code: 'surebet247', name: 'Surebet247' },
-    { id: 'bcgame', code: 'bcgame', name: 'BC.Game' }
+    { id: 'livescorebet', code: 'livescorebet', name: 'LiveScore Bet' }
   ]);
 
   const getNodeCrypto = () => {
@@ -5621,9 +5627,20 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
   };
 
   const pairgateRequest = async (reqPath, { method = 'GET', body } = {}) => {
-    const headers = { Accept: 'application/json', 'Content-Type': 'application/json' };
-    if (PAIRGATE_CONFIG.apiKey) headers.Authorization = `Bearer ${PAIRGATE_CONFIG.apiKey}`;
-    if (PAIRGATE_CONFIG.secretKey) headers['x-pairgate-secret'] = PAIRGATE_CONFIG.secretKey;
+    const apiKey = String(PAIRGATE_CONFIG.apiKey || '').trim();
+    const secretKey = String(PAIRGATE_CONFIG.secretKey || '').trim();
+    const headers = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json'
+    };
+    if (apiKey) {
+      headers.Authorization = apiKey.startsWith('Bearer ') ? apiKey : `Bearer ${apiKey}`;
+      headers['x-api-key'] = apiKey;
+      headers['api-key'] = apiKey;
+    }
+    if (secretKey) {
+      headers['x-pairgate-secret'] = secretKey;
+    }
 
     const targetPath = normalizeUpstreamPath(PAIRGATE_CONFIG.baseUrl, reqPath);
     const controller = new AbortController();
@@ -5636,6 +5653,14 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         signal: controller.signal
       });
       const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        console.warn('⚠️ PairGate upstream error', {
+          method,
+          path: targetPath,
+          status: res.status,
+          message: data?.message || data?.error || ''
+        });
+      }
       return { ok: res.ok, status: res.status, data };
     } catch (err) {
       return { ok: false, status: 502, data: { message: err?.message || 'Upstream request failed' } };
@@ -6051,8 +6076,8 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         app: targetApp,
         dispatchFn: async () => {
           const endpointPaths = serviceType === 'data'
-            ? ['/vtu/data', '/data/purchase', '/data', '/bills/data/pay']
-            : ['/vtu/airtime', '/airtime/purchase', '/airtime', '/bills/airtime/pay'];
+            ? ['/bills/data', '/bills/data/purchase', '/bills/data/pay', '/vtu/data']
+            : ['/bills/airtime', '/bills/airtime/purchase', '/bills/airtime/pay', '/vtu/airtime'];
           const vend = await pairgateRequestFirstMatch(endpointPaths, {
             method: 'POST',
             body: { reference, network, phone, amount, ...(planCode ? { plan_code: planCode, variation_code: planCode } : {}) }
@@ -6086,7 +6111,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         ledgerStore: store,
         app: targetApp,
         dispatchFn: async () => {
-          const bettingPaths = ['/betting/fund', '/betting/topup', '/betting/pay', '/bills/betting/pay'];
+          const bettingPaths = ['/bills/betting', '/bills/betting/fund', '/bills/betting/topup', '/bills/betting/pay'];
           const topup = await pairgateRequestFirstMatch(bettingPaths, {
             method: 'POST',
             body: { reference, provider_id: providerId, customer_id: customerId, amount }
