@@ -5225,7 +5225,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
 });
 
 // =========================================================================
-// PAIRGATE RAIL + TREASURY BRIDGE (UNIFIED SINGLE NON-DESTRUCTIVE BLOCK)
+// SOVEREIGN GATEWAY RAIL + TREASURY BRIDGE (UNIFIED SINGLE BLOCK)
 // =========================================================================
 (() => {
   const expressApp = typeof app !== 'undefined' ? app : globalThis.app;
@@ -5251,6 +5251,9 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     apiKey: process.env.PAIRGATE_API_KEY || '',
     secretKey: process.env.PAIRGATE_SECRET_KEY || '',
     webhookSecret: process.env.PAIRGATE_WEBHOOK_SECRET || '',
+    airtimePath: process.env.PAIRGATE_AIRTIME_PATH || '',
+    dataPath: process.env.PAIRGATE_DATA_PATH || '',
+    bettingPath: process.env.PAIRGATE_BETTING_PATH || '',
     allowCatalogFallback: String(process.env.PAIRGATE_ALLOW_CATALOG_FALLBACK || 'true').toLowerCase() === 'true',
     billFeeNgn: Number(process.env.PAIRGATE_BILL_FEE_NGN || 50),
     epinFeeNgn: Number(process.env.PAIRGATE_EPIN_FEE_NGN || 50),
@@ -5495,7 +5498,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
             reference,
             phone: clean,
             type: 'DEBIT',
-            category: meta.category || 'PAIRGATE',
+            category: meta.category || 'GATEWAY_RAIL',
             amount: -debit,
             status: 'SUCCESS',
             timestamp: new Date().toISOString()
@@ -5507,7 +5510,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         if (Number(meta.feeAmount || 0) > 0 && typeof recordTreasuryCorporateFee === 'function') {
           recordTreasuryCorporateFee({
             reference,
-            service: meta.category || 'PAIRGATE',
+            service: meta.category || 'GATEWAY_RAIL',
             providerAmount: Number(meta.debitAmount ?? debit),
             feeAmount: Number(meta.feeAmount),
             tierFeeAmount: Number(meta.feeAmount),
@@ -5626,7 +5629,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     return cleanPath;
   };
 
-  const pairgateRequest = async (reqPath, { method = 'GET', body } = {}) => {
+  const pairgateRequest = async (reqPath, { method = 'GET', body, silent404 = false } = {}) => {
     const apiKey = String(PAIRGATE_CONFIG.apiKey || '').trim();
     const secretKey = String(PAIRGATE_CONFIG.secretKey || '').trim();
     const headers = {
@@ -5653,29 +5656,37 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         signal: controller.signal
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        console.warn('⚠️ PairGate upstream error', {
+      if (!res.ok && !(silent404 && res.status === 404)) {
+        console.warn('⚠️ Settlement rail upstream notice', {
           method,
           path: targetPath,
-          status: res.status,
-          message: data?.message || data?.error || ''
+          status: res.status
         });
       }
       return { ok: res.ok, status: res.status, data };
     } catch (err) {
-      return { ok: false, status: 502, data: { message: err?.message || 'Upstream request failed' } };
+      return { ok: false, status: 502, data: { message: err?.message || 'Upstream settlement unavailable' } };
     } finally {
       clearTimeout(timeout);
     }
   };
 
   const pairgateRequestFirstMatch = async (paths, { method = 'POST', body } = {}) => {
-    let last = { ok: false, status: 502, data: { message: 'Upstream request failed' } };
-    for (const reqPath of paths) {
-      const res = await pairgateRequest(reqPath, { method, body });
+    const list = paths.filter(Boolean);
+    let last = { ok: false, status: 502, data: { message: 'Upstream settlement route unavailable' } };
+    for (let i = 0; i < list.length; i += 1) {
+      const reqPath = list[i];
+      const hasMore = i < list.length - 1;
+      const res = await pairgateRequest(reqPath, { method, body, silent404: hasMore });
       if (res.ok) return res;
       last = res;
       if (res.status !== 404) return res;
+    }
+    if (last.status === 404) {
+      console.warn('⚠️ Settlement rail route mismatch across candidates', {
+        method,
+        candidates: list.length
+      });
     }
     return last;
   };
@@ -5694,7 +5705,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     ];
     let last = { ok: false, status: 502, packages: [], message: 'Unable to load cable bouquets' };
     for (const reqPath of paths) {
-      const upstream = await pairgateRequest(reqPath);
+      const upstream = await pairgateRequest(reqPath, { silent404: true });
       const packages = extractPackageList(upstream.data);
       if (upstream.ok && packages.length) return { ok: true, status: 200, packages, fallback: false };
       last = {
@@ -5711,8 +5722,8 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
   };
 
   const fetchPairgateEpinCatalog = async () => {
-    const upstream = await pairgateRequest('/epin/denominations');
-    if (!upstream.ok) return { ok: false, items: [], error: upstream.data?.message || 'e-PIN catalog unavailable' };
+    const upstream = await pairgateRequest('/epin/denominations', { silent404: true });
+    if (!upstream.ok) return { ok: false, items: [], error: 'e-PIN catalog unavailable' };
     const raw = upstream.data?.denominations || upstream.data?.packages || upstream.data?.data || upstream.data || [];
     return { ok: true, items: Array.isArray(raw) ? raw : [] };
   };
@@ -5766,7 +5777,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         return {
           ok: false,
           status: 502,
-          error: dispatch?.error || 'Upstream dispatch failed; wallet auto-refunded',
+          error: 'Upstream settlement unavailable; wallet auto-refunded',
           transaction: { reference, status: 'FAILED', refunded: true, balanceAfter: after?.balance }
         };
       }
@@ -6076,8 +6087,22 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         app: targetApp,
         dispatchFn: async () => {
           const endpointPaths = serviceType === 'data'
-            ? ['/bills/data', '/bills/data/purchase', '/bills/data/pay', '/vtu/data']
-            : ['/bills/airtime', '/bills/airtime/purchase', '/bills/airtime/pay', '/vtu/airtime'];
+            ? [
+                PAIRGATE_CONFIG.dataPath,
+                '/bills/data',
+                '/bills/data/purchase',
+                '/bills/data/pay',
+                '/data/purchase',
+                '/vtu/data'
+              ]
+            : [
+                PAIRGATE_CONFIG.airtimePath,
+                '/bills/airtime',
+                '/bills/airtime/purchase',
+                '/bills/airtime/pay',
+                '/airtime/purchase',
+                '/vtu/airtime'
+              ];
           const vend = await pairgateRequestFirstMatch(endpointPaths, {
             method: 'POST',
             body: { reference, network, phone, amount, ...(planCode ? { plan_code: planCode, variation_code: planCode } : {}) }
@@ -6111,7 +6136,14 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         ledgerStore: store,
         app: targetApp,
         dispatchFn: async () => {
-          const bettingPaths = ['/bills/betting', '/bills/betting/fund', '/bills/betting/topup', '/bills/betting/pay'];
+          const bettingPaths = [
+            PAIRGATE_CONFIG.bettingPath,
+            '/bills/betting',
+            '/bills/betting/fund',
+            '/bills/betting/topup',
+            '/bills/betting/pay',
+            '/betting/fund'
+          ];
           const topup = await pairgateRequestFirstMatch(bettingPaths, {
             method: 'POST',
             body: { reference, provider_id: providerId, customer_id: customerId, amount }
@@ -6178,7 +6210,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     globalThis.ledgerStore = bridge;
     if (expressApp.locals) expressApp.locals.ledgerStore = bridge;
     registerPairgateRoutes(expressApp, bridge);
-    console.log('✅ PairGate rail routes registered', {
+    console.log('✅ Sovereign Gateway rail routes registered', {
       hasStoreGetWallet: typeof bridge?.getWallet === 'function',
       hasStoreDebitWallet: typeof bridge?.debitWallet === 'function',
       treasuryBridgeActive: Boolean(expressApp.locals?.treasuryLedgerStore)
