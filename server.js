@@ -6369,6 +6369,15 @@ const PAIRGATE_FALLBACK_CABLE_PACKAGES = Object.freeze({
   ]
 });
 
+const PAIRGATE_BETTING_PROVIDERS = Object.freeze([
+  { id: 'bet9ja', code: 'bet9ja', name: 'Bet9ja' },
+  { id: 'sportybet', code: 'sportybet', name: 'SportyBet' },
+  { id: 'betking', code: 'betking', name: 'BetKing' },
+  { id: '1xbet', code: '1xbet', name: '1xBet' },
+  { id: 'nairabet', code: 'nairabet', name: 'NairaBet' },
+  { id: 'msport', code: 'msport', name: 'MSport' }
+]);
+
 function getNodeCrypto() {
   if (typeof crypto !== 'undefined' && crypto?.createHmac) return crypto;
   return require('crypto');
@@ -6380,6 +6389,12 @@ function resolveTieredFee(amount) {
   if (amt <= 20000) return 20;
   if (amt <= 50000) return 25;
   return 30;
+}
+
+function normalizePhone(raw) {
+  const digits = String(raw || '').replace(/\D+/g, '');
+  if (digits.startsWith('234') && digits.length === 13) return `0${digits.slice(3)}`;
+  return digits;
 }
 
 function normalizeCableProvider(raw) {
@@ -6424,10 +6439,87 @@ function getLedgerAdapter(ledgerStore, app) {
     return null;
   };
 
+  const rawGetWallet = pickFn('getWallet');
+  const rawDebitWallet = pickFn('debitWallet');
+  const rawCreditWallet = pickFn('creditWallet');
+
+  const getWallet = rawGetWallet
+    ? async (phone) => {
+        const normalized = normalizePhone(phone);
+        return (await rawGetWallet(phone)) ?? (normalized && normalized !== phone ? await rawGetWallet(normalized) : null);
+      }
+    : async (phone) => {
+        const normalized = normalizePhone(phone);
+        const maps = [global.merchants, global.wallets, global.ledger?.wallets, global.ledger?.merchants];
+        for (const src of maps) {
+          if (!src) continue;
+          const entry = typeof src.get === 'function' ? (src.get(phone) || src.get(normalized)) : (src[phone] || src[normalized]);
+          if (entry && typeof entry.balance !== 'undefined') {
+            return { phone: normalized || phone, balance: Number(entry.balance || 0) };
+          }
+        }
+        return null;
+      };
+
+  const debitWallet = rawDebitWallet
+    ? async (phone, amount, reference, meta) => {
+        const res = await rawDebitWallet(phone, amount, reference, meta);
+        if (res && typeof res === 'object' && 'ok' in res) return res;
+        const normalized = normalizePhone(phone);
+        if (normalized && normalized !== phone) {
+          const retry = await rawDebitWallet(normalized, amount, reference, meta);
+          if (retry && typeof retry === 'object' && 'ok' in retry) return retry;
+        }
+        return res ? { ok: true, data: res } : { ok: false, error: 'Wallet debit failed' };
+      }
+    : async (phone, amount, reference, meta) => {
+        const normalized = normalizePhone(phone);
+        const maps = [global.merchants, global.wallets, global.ledger?.wallets, global.ledger?.merchants];
+        for (const src of maps) {
+          if (!src) continue;
+          const key = typeof src.has === 'function'
+            ? (src.has(phone) ? phone : (src.has(normalized) ? normalized : null))
+            : (phone in src ? phone : (normalized in src ? normalized : null));
+          if (!key) continue;
+          const entry = typeof src.get === 'function' ? src.get(key) : src[key];
+          const current = Number(entry?.balance || 0);
+          if (current < Number(amount)) return { ok: false, error: 'Insufficient Gateway Wallet balance' };
+          entry.balance = current - Number(amount);
+          if (typeof src.set === 'function') src.set(key, entry);
+          if (Array.isArray(global.ledger?.entries)) {
+            global.ledger.entries.unshift({ reference, phone: key, amount: -Number(amount), meta, at: new Date().toISOString() });
+          }
+          return { ok: true, balance: entry.balance };
+        }
+        return { ok: false, error: 'Ledger wallet store not initialized' };
+      };
+
+  const creditWallet = rawCreditWallet
+    ? async (phone, amount, reference, meta) => rawCreditWallet(phone, amount, reference, meta)
+    : async (phone, amount, reference, meta) => {
+        const normalized = normalizePhone(phone);
+        const maps = [global.merchants, global.wallets, global.ledger?.wallets, global.ledger?.merchants];
+        for (const src of maps) {
+          if (!src) continue;
+          const key = typeof src.has === 'function'
+            ? (src.has(phone) ? phone : (src.has(normalized) ? normalized : null))
+            : (phone in src ? phone : (normalized in src ? normalized : null));
+          if (!key) continue;
+          const entry = typeof src.get === 'function' ? src.get(key) : src[key];
+          entry.balance = Number(entry?.balance || 0) + Number(amount);
+          if (typeof src.set === 'function') src.set(key, entry);
+          if (Array.isArray(global.ledger?.entries)) {
+            global.ledger.entries.unshift({ reference, phone: key, amount: Number(amount), meta, at: new Date().toISOString() });
+          }
+          return { ok: true, balance: entry.balance };
+        }
+        return { ok: false };
+      };
+
   return {
-    getWallet: pickFn('getWallet'),
-    debitWallet: pickFn('debitWallet'),
-    creditWallet: pickFn('creditWallet'),
+    getWallet,
+    debitWallet,
+    creditWallet,
     getVirtualAccount: pickFn('getVirtualAccount'),
     getTransaction: pickFn('getTransaction'),
     reconcileReversal: pickFn('reconcileReversal'),
@@ -6685,7 +6777,7 @@ function registerPairgateRoutes(app, ledgerStore) {
     const body = req.body || {};
     const board = String(body.board || body.examType || body.provider_id || '').trim().toUpperCase();
     const pkg = String(body.package || body.packageCode || body.plan_id || '').trim().toLowerCase();
-    const merchantPhone = String(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '').trim();
+    const merchantPhone = normalizePhone(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '');
     const reference = String(body.reference || `BLSG-EDU-${Date.now()}`).trim();
 
     if (board === 'JAMB') {
@@ -6853,7 +6945,7 @@ function registerPairgateRoutes(app, ledgerStore) {
   const handleCablePay = async (req, res) => {
     const store = getStore();
     const body = req.body || {};
-    const merchantPhone = String(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '').trim();
+    const merchantPhone = normalizePhone(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '');
     const reference = String(body.reference || `BLSG-BILL-${Date.now()}`).trim();
     const providerId = normalizeCableProvider(body.provider_id || body.providerCode);
     const packageCode = String(body.package_code || body.packageCode || '').trim();
@@ -6893,7 +6985,7 @@ function registerPairgateRoutes(app, ledgerStore) {
   const handleElectricityPay = async (req, res) => {
     const store = getStore();
     const body = req.body || {};
-    const merchantPhone = String(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '').trim();
+    const merchantPhone = normalizePhone(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '');
     const reference = String(body.reference || `BLSG-BILL-${Date.now()}`).trim();
     const providerId = normalizeDiscoProvider(body.provider_id || body.providerCode || '');
     const meterNumber = String(body.meter_number || body.targetInput || '').trim();
@@ -6934,15 +7026,20 @@ function registerPairgateRoutes(app, ledgerStore) {
   const handleVtuPurchase = async (req, res) => {
     const store = getStore();
     const body = req.body || {};
-    const merchantPhone = String(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '').trim();
+    const merchantPhone = normalizePhone(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '');
     const reference = String(body.reference || `BLSG-VTU-${Date.now()}`).trim();
-    const network = String(body.network || body.provider_id || body.providerCode || '').trim().toLowerCase();
-    const serviceType = String(body.type || body.serviceType || 'airtime').trim().toLowerCase();
-    const phone = String(body.phone || body.recipient || body.targetInput || '').trim();
+    const network = String(
+      body.network || body.provider_id || body.providerCode || body.telco || body.carrier || body.biller || ''
+    ).trim().toLowerCase();
+    const serviceType = String(body.type || body.serviceType || (body.plan_id || body.planCode || body.variation_code ? 'data' : 'airtime'))
+      .trim()
+      .toLowerCase();
+    const phone = normalizePhone(body.phone || body.recipient || body.targetInput || body.mobile || body.msisdn || body.beneficiary || '');
     const planCode = String(body.plan_id || body.planCode || body.variation_code || '').trim();
-    const amount = Number(body.amount || 0);
+    const amount = Number(body.amount ?? body.value ?? body.price ?? 0);
 
     if (!network || !phone || !(amount > 0)) {
+      console.warn('⚠️ VTU 400 payload keys:', Object.keys(body));
       return res.status(400).json({ status: 'error', message: 'Missing VTU network, phone, or amount' });
     }
 
@@ -6979,14 +7076,18 @@ function registerPairgateRoutes(app, ledgerStore) {
     });
   };
 
+  const handleBettingProviders = (_req, res) => {
+    return res.json({ status: 'success', providers: PAIRGATE_BETTING_PROVIDERS });
+  };
+
   const handleBettingTopup = async (req, res) => {
     const store = getStore();
     const body = req.body || {};
-    const merchantPhone = String(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '').trim();
+    const merchantPhone = normalizePhone(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '');
     const reference = String(body.reference || `BLSG-BET-${Date.now()}`).trim();
-    const providerId = String(body.provider_id || body.providerCode || body.bookmaker || '').trim().toLowerCase();
-    const customerId = String(body.customer_id || body.customerId || body.userId || body.targetInput || '').trim();
-    const amount = Number(body.amount || 0);
+    const providerId = String(body.provider_id || body.providerCode || body.bookmaker || body.provider || '').trim().toLowerCase();
+    const customerId = String(body.customer_id || body.customerId || body.userId || body.targetInput || body.accountId || '').trim();
+    const amount = Number(body.amount ?? body.value ?? 0);
 
     if (!providerId || !customerId || !(amount > 0)) {
       return res.status(400).json({ status: 'error', message: 'Missing betting provider, customer ID, or amount' });
@@ -7033,9 +7134,13 @@ function registerPairgateRoutes(app, ledgerStore) {
 
   app.post('/api/v1/vtu/purchase', handleVtuPurchase);
   app.post('/api/gateway/vtu/purchase', handleVtuPurchase);
+  app.post('/api/gateway/airtime', handleVtuPurchase);
 
+  app.get('/api/gateway/betting/providers', handleBettingProviders);
   app.post('/api/v1/betting/topup', handleBettingTopup);
   app.post('/api/gateway/betting/topup', handleBettingTopup);
+  app.post('/api/gateway/betting/fund', handleBettingTopup);
+  app.post('/api/v1/betting/purchase', handleBettingTopup);
 
   app.post('/api/webhooks/pairgate', async (req, res) => {
     const store = getStore();
@@ -7071,7 +7176,9 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = Object.assign(module.exports || {}, {
     PAIRGATE_CONFIG,
     PAIRGATE_FALLBACK_CABLE_PACKAGES,
+    PAIRGATE_BETTING_PROVIDERS,
     resolveTieredFee,
+    normalizePhone,
     normalizeCableProvider,
     normalizeDiscoProvider,
     settleWithLedgerAndReversal,
