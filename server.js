@@ -5225,7 +5225,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
 });
 
 // =========================================================================
-// PAIRGATE RAIL + TREASURY BRIDGE (SINGLE ALIGNED BLOCK)
+// PAIRGATE RAIL + TREASURY BRIDGE (UNIFIED NON-DESTRUCTIVE BLOCK)
 // =========================================================================
 (() => {
   const expressApp = typeof app !== 'undefined' ? app : globalThis.app;
@@ -5247,7 +5247,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
   const path = require('path');
 
   const PAIRGATE_CONFIG = Object.freeze({
-    baseUrl: (process.env.PAIRGATE_BASE_URL || 'https://api.pairgate.com').replace(/\/+$/, ''),
+    baseUrl: (process.env.PAIRGATE_BASE_URL || 'https://pairgate.com/api/v1').replace(/\/+$/, ''),
     apiKey: process.env.PAIRGATE_API_KEY || '',
     secretKey: process.env.PAIRGATE_SECRET_KEY || '',
     webhookSecret: process.env.PAIRGATE_WEBHOOK_SECRET || '',
@@ -5612,15 +5612,24 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     };
   };
 
+  const normalizeUpstreamPath = (baseUrl, reqPath) => {
+    const cleanPath = `/${String(reqPath || '').replace(/^\/+/, '')}`;
+    if (/\/api\/v\d+$/i.test(baseUrl) && /^\/api\/v\d+\//i.test(cleanPath)) {
+      return cleanPath.replace(/^\/api\/v\d+/i, '');
+    }
+    return cleanPath;
+  };
+
   const pairgateRequest = async (reqPath, { method = 'GET', body } = {}) => {
     const headers = { Accept: 'application/json', 'Content-Type': 'application/json' };
     if (PAIRGATE_CONFIG.apiKey) headers.Authorization = `Bearer ${PAIRGATE_CONFIG.apiKey}`;
     if (PAIRGATE_CONFIG.secretKey) headers['x-pairgate-secret'] = PAIRGATE_CONFIG.secretKey;
 
+    const targetPath = normalizeUpstreamPath(PAIRGATE_CONFIG.baseUrl, reqPath);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15000);
     try {
-      const res = await fetch(`${PAIRGATE_CONFIG.baseUrl}${reqPath}`, {
+      const res = await fetch(`${PAIRGATE_CONFIG.baseUrl}${targetPath}`, {
         method,
         headers,
         body: body ? JSON.stringify(body) : undefined,
@@ -5633,6 +5642,17 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     } finally {
       clearTimeout(timeout);
     }
+  };
+
+  const pairgateRequestFirstMatch = async (paths, { method = 'POST', body } = {}) => {
+    let last = { ok: false, status: 502, data: { message: 'Upstream request failed' } };
+    for (const reqPath of paths) {
+      const res = await pairgateRequest(reqPath, { method, body });
+      if (res.ok) return res;
+      last = res;
+      if (res.status !== 404) return res;
+    }
+    return last;
   };
 
   const extractPackageList = (payload) => {
@@ -5867,7 +5887,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         ledgerStore: store,
         app: targetApp,
         dispatchFn: async () => {
-          const vend = await pairgateRequest('/epin/vend', {
+          const vend = await pairgateRequestFirstMatch(['/epin/vend', '/education/epin', '/bills/epin/vend'], {
             method: 'POST',
             body: { reference, board, package_code: pkg, quantity: Number(body.quantity || 1), phone: body.phone, email: body.email }
           });
@@ -5919,7 +5939,10 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     const handleCableVerify = async (req, res) => {
       const providerId = normalizeCableProvider(req.body?.provider_id || req.body?.providerCode);
       const smartCard = String(req.body?.smart_card_number || req.body?.targetInput || '').trim();
-      const upstream = await pairgateRequest('/bills/cabletv/verify', { method: 'POST', body: { provider_id: providerId, smart_card_number: smartCard } });
+      const upstream = await pairgateRequestFirstMatch(['/bills/cabletv/verify', '/cabletv/verify'], {
+        method: 'POST',
+        body: { provider_id: providerId, smart_card_number: smartCard }
+      });
       const v = upstream.data?.verification || upstream.data?.data || upstream.data || {};
       const customerName = v.customerName || v.customer_name || v.accountName || v.name || '';
       return res.status(upstream.ok ? 200 : upstream.status || 502).json({ ...upstream.data, verified: Boolean(upstream.ok && customerName), customerName });
@@ -5929,7 +5952,10 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
       const providerId = normalizeDiscoProvider(req.body?.provider_id || req.body?.providerCode || '');
       const meterNumber = String(req.body?.meter_number || req.body?.targetInput || '').trim();
       const meterType = req.body?.meter_type === 'postpaid' ? 'postpaid' : 'prepaid';
-      const upstream = await pairgateRequest('/bills/electricity/verify', { method: 'POST', body: { provider_id: providerId, meter_number: meterNumber, meter_type: meterType } });
+      const upstream = await pairgateRequestFirstMatch(['/bills/electricity/verify', '/electricity/verify'], {
+        method: 'POST',
+        body: { provider_id: providerId, meter_number: meterNumber, meter_type: meterType }
+      });
       const v = upstream.data?.verification || upstream.data?.data || upstream.data || {};
       const customerName = v.customerName || v.customer_name || v.accountName || v.name || '';
       return res.status(upstream.ok ? 200 : upstream.status || 502).json({ ...upstream.data, verified: Boolean(upstream.ok && customerName), customerName });
@@ -5961,7 +5987,10 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         ledgerStore: store,
         app: targetApp,
         dispatchFn: async () => {
-          const pay = await pairgateRequest('/bills/cabletv/pay', { method: 'POST', body: { reference, provider_id: providerId, package_code: packageCode, smart_card_number: smartCard, amount } });
+          const pay = await pairgateRequestFirstMatch(['/bills/cabletv/pay', '/cabletv/pay'], {
+            method: 'POST',
+            body: { reference, provider_id: providerId, package_code: packageCode, smart_card_number: smartCard, amount }
+          });
           return { ok: pay.ok, data: pay.data, error: pay.data?.message };
         }
       });
@@ -5988,7 +6017,10 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         ledgerStore: store,
         app: targetApp,
         dispatchFn: async () => {
-          const pay = await pairgateRequest('/bills/electricity/pay', { method: 'POST', body: { reference, provider_id: providerId, meter_number: meterNumber, meter_type: meterType, amount } });
+          const pay = await pairgateRequestFirstMatch(['/bills/electricity/pay', '/electricity/pay'], {
+            method: 'POST',
+            body: { reference, provider_id: providerId, meter_number: meterNumber, meter_type: meterType, amount }
+          });
           return { ok: pay.ok, data: pay.data, token: pay.data?.token || pay.data?.data?.token || pay.data?.data?.metertoken || '', error: pay.data?.message };
         }
       });
@@ -6018,8 +6050,13 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         ledgerStore: store,
         app: targetApp,
         dispatchFn: async () => {
-          const endpoint = serviceType === 'data' ? '/bills/data/pay' : '/bills/airtime/pay';
-          const vend = await pairgateRequest(endpoint, { method: 'POST', body: { reference, network, phone, amount, ...(planCode ? { plan_code: planCode, variation_code: planCode } : {}) } });
+          const endpointPaths = serviceType === 'data'
+            ? ['/vtu/data', '/data/purchase', '/data', '/bills/data/pay']
+            : ['/vtu/airtime', '/airtime/purchase', '/airtime', '/bills/airtime/pay'];
+          const vend = await pairgateRequestFirstMatch(endpointPaths, {
+            method: 'POST',
+            body: { reference, network, phone, amount, ...(planCode ? { plan_code: planCode, variation_code: planCode } : {}) }
+          });
           return { ok: vend.ok, data: vend.data, error: vend.data?.message };
         }
       });
@@ -6049,7 +6086,11 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         ledgerStore: store,
         app: targetApp,
         dispatchFn: async () => {
-          const topup = await pairgateRequest('/bills/betting/pay', { method: 'POST', body: { reference, provider_id: providerId, customer_id: customerId, amount } });
+          const bettingPaths = ['/betting/fund', '/betting/topup', '/betting/pay', '/bills/betting/pay'];
+          const topup = await pairgateRequestFirstMatch(bettingPaths, {
+            method: 'POST',
+            body: { reference, provider_id: providerId, customer_id: customerId, amount }
+          });
           return { ok: topup.ok, data: topup.data, error: topup.data?.message };
         }
       });
