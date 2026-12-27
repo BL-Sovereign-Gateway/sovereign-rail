@@ -6273,6 +6273,26 @@ const PAIRGATE_CONFIG = Object.freeze({
   })
 });
 
+const PAIRGATE_FALLBACK_CABLE_PACKAGES = Object.freeze({
+  showmax: [
+    { code: 'showmax-ent-mobile', name: 'Entertainment Mobile 1 Month Voucher', price: 2000 },
+    { code: 'showmax-epl-mobile', name: 'Premier League Mobile 1 Month Voucher', price: 3600 },
+    { code: 'showmax-ent-all', name: 'Entertainment (all Devices) 1 Month Voucher', price: 4500 },
+    { code: 'showmax-ent-epl-mobile', name: 'Entertainment Mobile + Premier League Mobile 1 Month Voucher', price: 6500 },
+    { code: 'showmax-ent-epl-all', name: 'Entertainment (all Devices) + Premier League Mobile - 1 Month Voucher', price: 6500 }
+  ],
+  gotv: [
+    { code: 'gotv-smallie-monthly', name: 'Gotv Smallie Monthly', price: 1900 },
+    { code: 'gotv-jinja', name: 'Gotv Jinja Bouquet Month 1', price: 3900 },
+    { code: 'gotv-smallie-quarterly', name: 'Gotv Smallie Quarterly', price: 5100 },
+    { code: 'gotv-jolli', name: 'Gotv Jolli Bouquet Month 1', price: 5800 },
+    { code: 'gotv-max', name: 'Gotv Max Month 1', price: 8500 },
+    { code: 'gotv-supa', name: 'Gotv Supa', price: 11400 },
+    { code: 'gotv-smallie-yearly', name: 'Gotv Smallie Yearly', price: 15000 },
+    { code: 'gotv-supa-plus', name: 'Gotv Supa Plus', price: 16800 }
+  ]
+});
+
 function getNodeCrypto() {
   if (typeof crypto !== 'undefined' && crypto?.createHmac) return crypto;
   return require('crypto');
@@ -6299,6 +6319,25 @@ function normalizeCableProvider(raw) {
     'showmax subscription': 'showmax'
   };
   return map[key] || key.split(/\s+/)[0];
+}
+
+function normalizeDiscoProvider(raw) {
+  const key = String(raw || '').trim().toLowerCase();
+  const map = {
+    '01': 'ekedc',
+    '02': 'ikedc',
+    '03': 'aedc',
+    '04': 'kedco',
+    '05': 'phedc',
+    '06': 'jedc',
+    '07': 'ibedc',
+    '08': 'kaedc',
+    '09': 'eedc',
+    '10': 'bedc',
+    '11': 'yedc',
+    '12': 'aba'
+  };
+  return map[key] || key;
 }
 
 function getLedgerAdapter(ledgerStore) {
@@ -6463,7 +6502,7 @@ function registerPairgateRoutes(app, ledgerStore) {
 
   const store = getLedgerAdapter(ledgerStore);
 
-  // Corporate VA for live receipt/deposit panel
+  // Corporate VA for treasury/deposit panels (never shown on bill debit checkout)
   app.get('/api/v1/merchant/corporate-va', async (req, res) => {
     const phone = req.query.phone || req.session?.merchant?.phone || '';
     const merchantVa = phone ? await store.getVirtualAccount?.(phone) : null;
@@ -6586,6 +6625,15 @@ function registerPairgateRoutes(app, ledgerStore) {
   const handleCablePackages = async (req, res) => {
     const providerId = normalizeCableProvider(req.query.provider_id || req.query.provider || 'dstv');
     const upstream = await pairgateRequest(`/bills/cabletv/packages?provider_id=${encodeURIComponent(providerId)}`);
+    let packages = upstream.data?.packages || upstream.data?.data?.packages || upstream.data?.data || [];
+
+    if ((!upstream.ok || !Array.isArray(packages) || !packages.length) && PAIRGATE_CONFIG.allowCatalogFallback) {
+      const fallback = PAIRGATE_FALLBACK_CABLE_PACKAGES[providerId];
+      if (fallback?.length) {
+        return res.json({ status: 'success', provider_id: providerId, packages: fallback, fallback: true });
+      }
+    }
+
     if (!upstream.ok) {
       return res.status(upstream.status || 502).json({
         status: 'error',
@@ -6593,8 +6641,7 @@ function registerPairgateRoutes(app, ledgerStore) {
         message: upstream.data?.message || 'Unable to load cable bouquets'
       });
     }
-    const packages = upstream.data?.packages || upstream.data?.data?.packages || upstream.data?.data || [];
-    return res.json({ status: 'success', provider_id: providerId, packages });
+    return res.json({ status: 'success', provider_id: providerId, packages: Array.isArray(packages) ? packages : [] });
   };
 
   app.get('/api/gateway/bills/cabletv/packages', handleCablePackages);
@@ -6606,12 +6653,15 @@ function registerPairgateRoutes(app, ledgerStore) {
     const providerId = normalizeCableProvider(req.query.provider || req.query.provider_id || 'dstv');
     const packageCode = String(req.query.packageCode || req.query.package_code || '').trim();
     const upstream = await pairgateRequest(`/bills/cabletv/packages?provider_id=${encodeURIComponent(providerId)}`);
-    const list = upstream.data?.packages || upstream.data?.data?.packages || upstream.data?.data || [];
+    let list = upstream.data?.packages || upstream.data?.data?.packages || upstream.data?.data || [];
+    if ((!Array.isArray(list) || !list.length) && PAIRGATE_CONFIG.allowCatalogFallback) {
+      list = PAIRGATE_FALLBACK_CABLE_PACKAGES[providerId] || [];
+    }
     const match = Array.isArray(list)
       ? list.find((p) => String(p.code ?? p.package_code ?? p.id ?? '').toLowerCase() === packageCode.toLowerCase())
       : null;
     const price = Number(match?.price ?? match?.amount ?? 0);
-    if (!upstream.ok || !(price > 0)) {
+    if (!(price > 0)) {
       return res.status(upstream.ok ? 404 : upstream.status || 502).json({
         status: 'error',
         message: upstream.data?.message || 'Live bouquet price unavailable'
@@ -6620,36 +6670,56 @@ function registerPairgateRoutes(app, ledgerStore) {
     return res.json({ status: 'success', packageCode, packageName: match.name || packageCode, price });
   });
 
-  // Verification routes
-  app.post('/api/gateway/bills/cabletv/verify', async (req, res) => {
+  // Verification routes (gateway + v1 unified alias)
+  const handleCableVerify = async (req, res) => {
     const providerId = normalizeCableProvider(req.body?.provider_id || req.body?.providerCode);
     const smartCard = String(req.body?.smart_card_number || req.body?.targetInput || '').trim();
     const upstream = await pairgateRequest('/bills/cabletv/verify', {
       method: 'POST',
       body: { provider_id: providerId, smart_card_number: smartCard }
     });
-    return res.status(upstream.ok ? 200 : upstream.status || 502).json(upstream.data);
-  });
+    const v = upstream.data?.verification || upstream.data?.data || upstream.data || {};
+    const customerName = v.customerName || v.customer_name || v.accountName || v.name || '';
+    return res.status(upstream.ok ? 200 : upstream.status || 502).json({
+      ...upstream.data,
+      verified: Boolean(upstream.ok && customerName),
+      customerName
+    });
+  };
 
-  app.post('/api/gateway/bills/electricity/verify', async (req, res) => {
-    const providerId = String(req.body?.provider_id || req.body?.providerCode || '').trim();
+  const handleElectricityVerify = async (req, res) => {
+    const providerId = normalizeDiscoProvider(req.body?.provider_id || req.body?.providerCode || '');
     const meterNumber = String(req.body?.meter_number || req.body?.targetInput || '').trim();
     const meterType = req.body?.meter_type === 'postpaid' ? 'postpaid' : 'prepaid';
     const upstream = await pairgateRequest('/bills/electricity/verify', {
       method: 'POST',
       body: { provider_id: providerId, meter_number: meterNumber, meter_type: meterType }
     });
-    return res.status(upstream.ok ? 200 : upstream.status || 502).json(upstream.data);
+    const v = upstream.data?.verification || upstream.data?.data || upstream.data || {};
+    const customerName = v.customerName || v.customer_name || v.accountName || v.name || '';
+    return res.status(upstream.ok ? 200 : upstream.status || 502).json({
+      ...upstream.data,
+      verified: Boolean(upstream.ok && customerName),
+      customerName
+    });
+  };
+
+  app.post('/api/gateway/bills/cabletv/verify', handleCableVerify);
+  app.post('/api/gateway/bills/electricity/verify', handleElectricityVerify);
+  app.post('/api/v1/bills/verify', async (req, res) => {
+    const category = String(req.body?.category || '').toUpperCase();
+    if (category === 'ELECTRICITY') return handleElectricityVerify(req, res);
+    return handleCableVerify(req, res);
   });
 
   // Cable TV & Electricity payments (debit provider amount + ₦50 fee, reverse on failure)
-  app.post('/api/gateway/bills/cabletv/pay', async (req, res) => {
+  const handleCablePay = async (req, res) => {
     const body = req.body || {};
     const merchantPhone = String(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '').trim();
     const reference = String(body.reference || `BLSG-BILL-${Date.now()}`).trim();
-    const providerId = normalizeCableProvider(body.provider_id);
-    const packageCode = String(body.package_code || '').trim();
-    const smartCard = String(body.smart_card_number || '').trim();
+    const providerId = normalizeCableProvider(body.provider_id || body.providerCode);
+    const packageCode = String(body.package_code || body.packageCode || '').trim();
+    const smartCard = String(body.smart_card_number || body.targetInput || '').trim();
     const amount = Number(body.amount || 0);
 
     if (!providerId || !packageCode || !smartCard || !(amount > 0)) {
@@ -6679,14 +6749,14 @@ function registerPairgateRoutes(app, ledgerStore) {
       transaction: result.transaction,
       message: result.error
     });
-  });
+  };
 
-  app.post('/api/gateway/bills/electricity/pay', async (req, res) => {
+  const handleElectricityPay = async (req, res) => {
     const body = req.body || {};
     const merchantPhone = String(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '').trim();
     const reference = String(body.reference || `BLSG-BILL-${Date.now()}`).trim();
-    const providerId = String(body.provider_id || '').trim();
-    const meterNumber = String(body.meter_number || '').trim();
+    const providerId = normalizeDiscoProvider(body.provider_id || body.providerCode || '');
+    const meterNumber = String(body.meter_number || body.targetInput || '').trim();
     const meterType = body.meter_type === 'postpaid' ? 'postpaid' : 'prepaid';
     const amount = Number(body.amount || 0);
 
@@ -6718,6 +6788,14 @@ function registerPairgateRoutes(app, ledgerStore) {
       transaction: result.transaction,
       message: result.error
     });
+  };
+
+  app.post('/api/gateway/bills/cabletv/pay', handleCablePay);
+  app.post('/api/gateway/bills/electricity/pay', handleElectricityPay);
+  app.post('/api/v1/bills/purchase', async (req, res) => {
+    const category = String(req.body?.billCategory || req.body?.category || '').toUpperCase();
+    if (category === 'ELECTRICITY') return handleElectricityPay(req, res);
+    return handleCablePay(req, res);
   });
 
   // Idempotent PairGate webhook reconciliation
@@ -6743,6 +6821,11 @@ function registerPairgateRoutes(app, ledgerStore) {
 
     return res.json({ ok: true });
   });
+}
+
+// Auto-mount if `app` already exists at this point in server.js (idempotent).
+if (typeof app !== 'undefined' && app && typeof app.get === 'function') {
+  registerPairgateRoutes(app, typeof ledgerStore !== 'undefined' ? ledgerStore : undefined);
 }
 
 // =========================================================================
