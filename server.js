@@ -6079,74 +6079,123 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
 // =========================================================================
 // REGISTER PAIRGATE RAIL ROUTES (MUST COME BEFORE 404 CATCH-ALL)
 // =========================================================================
-const rawPairgateStore =
-  typeof ledgerStore !== 'undefined' ? ledgerStore : global.ledgerStore;
+(() => {
+  const expressApp = typeof app !== 'undefined' ? app : globalThis.app;
+  const rail = globalThis.__BLSG_PAIRGATE_RAIL__ || {};
 
-const pairgateLedger = createTreasuryLedgerBridge(app) || {
-  getWallet: async (phone) => {
-    if (typeof rawPairgateStore?.getWallet === 'function') return rawPairgateStore.getWallet(phone);
-    if (typeof getWallet === 'function') return getWallet(phone);
-    if (typeof global?.getWallet === 'function') return global.getWallet(phone);
+  const registerFn =
+    typeof registerPairgateRoutes === 'function'
+      ? registerPairgateRoutes
+      : rail.registerPairgateRoutes;
+
+  const bridgeFn =
+    typeof createTreasuryLedgerBridge === 'function'
+      ? createTreasuryLedgerBridge
+      : rail.createTreasuryLedgerBridge;
+
+  const storeRef =
+    (typeof ledgerStore !== 'undefined' && ledgerStore) ||
+    globalThis.ledgerStore ||
+    expressApp?.locals?.ledgerStore ||
+    null;
+
+  const treasuryBridge =
+    expressApp && typeof bridgeFn === 'function' ? bridgeFn(expressApp) : null;
+
+  const pickStoreFn = (name) => {
+    if (typeof storeRef?.[name] === 'function') return storeRef[name].bind(storeRef);
+    if (typeof treasuryBridge?.[name] === 'function') return treasuryBridge[name].bind(treasuryBridge);
+    if (typeof globalThis[name] === 'function') return globalThis[name];
     return null;
-  },
-  debitWallet: async (phone, amount, reference, meta) => {
-    if (typeof rawPairgateStore?.debitWallet === 'function') return rawPairgateStore.debitWallet(phone, amount, reference, meta);
-    if (typeof debitWallet === 'function') return debitWallet(phone, amount, reference, meta);
-    if (typeof global?.debitWallet === 'function') return global.debitWallet(phone, amount, reference, meta);
-    return { ok: false, error: 'Ledger wallet store not initialized' };
-  },
-  creditWallet: async (phone, amount, reference, meta) => {
-    if (typeof rawPairgateStore?.creditWallet === 'function') return rawPairgateStore.creditWallet(phone, amount, reference, meta);
-    if (typeof creditWallet === 'function') return creditWallet(phone, amount, reference, meta);
-    if (typeof global?.creditWallet === 'function') return global.creditWallet(phone, amount, reference, meta);
-    return { ok: false, error: 'Ledger credit helper unavailable' };
-  },
-  getVirtualAccount: (phone) =>
-    rawPairgateStore?.getVirtualAccount?.(phone) ??
-    (typeof getVirtualAccount === 'function' ? getVirtualAccount(phone) : null),
-  getTransaction: (reference) =>
-    rawPairgateStore?.getTransaction?.(reference) ??
-    (typeof getTransaction === 'function' ? getTransaction(reference) : null),
-  reconcileReversal: (reference, event) =>
-    rawPairgateStore?.reconcileReversal?.(reference, event) ??
-    (typeof reconcileReversal === 'function' ? reconcileReversal(reference, event) : null),
-  reconcileSuccess: (reference, event) =>
-    rawPairgateStore?.reconcileSuccess?.(reference, event) ??
-    (typeof reconcileSuccess === 'function' ? reconcileSuccess(reference, event) : null)
-};
+  };
 
-if (typeof registerPairgateRoutes === 'function' && app && typeof app.get === 'function') {
-  const effectiveStore = rawPairgateStore || pairgateLedger;
-  global.ledgerStore = effectiveStore;
-  if (app.locals) app.locals.ledgerStore = effectiveStore;
-  registerPairgateRoutes(app, effectiveStore);
-  console.log('✅ PairGate rail routes registered', {
-    hasStoreGetWallet: typeof effectiveStore?.getWallet === 'function',
-    hasStoreDebitWallet: typeof effectiveStore?.debitWallet === 'function',
-    treasuryBridgeActive: Boolean(app.locals?.treasuryLedgerStore)
-  });
-} else {
-  console.warn('⚠️ PairGate rail routes NOT registered:', {
-    hasFn: typeof registerPairgateRoutes === 'function',
-    hasApp: Boolean(app && typeof app.get === 'function')
-  });
-}
+  const pairgateLedger = treasuryBridge || {
+    getWallet: async (phone) => {
+      const fn = pickStoreFn('getWallet');
+      if (fn) return fn(phone);
+      if (typeof getWallet === 'function') return getWallet(phone);
+      return null;
+    },
+    debitWallet: async (phone, amount, reference, meta) => {
+      const fn = pickStoreFn('debitWallet');
+      if (fn) return fn(phone, amount, reference, meta);
+      if (typeof debitWallet === 'function') return debitWallet(phone, amount, reference, meta);
+      return { ok: false, error: 'Ledger wallet store not initialized' };
+    },
+    creditWallet: async (phone, amount, reference, meta) => {
+      const fn = pickStoreFn('creditWallet');
+      if (fn) return fn(phone, amount, reference, meta);
+      if (typeof creditWallet === 'function') return creditWallet(phone, amount, reference, meta);
+      return { ok: false, error: 'Ledger credit helper unavailable' };
+    },
+    getVirtualAccount: (phone) =>
+      pickStoreFn('getVirtualAccount')?.(phone) ??
+      (typeof getVirtualAccount === 'function' ? getVirtualAccount(phone) : null),
+    getTransaction: (reference) =>
+      pickStoreFn('getTransaction')?.(reference) ??
+      (typeof getTransaction === 'function' ? getTransaction(reference) : null),
+    reconcileReversal: (reference, event) =>
+      pickStoreFn('reconcileReversal')?.(reference, event) ??
+      (typeof reconcileReversal === 'function' ? reconcileReversal(reference, event) : null),
+    reconcileSuccess: (reference, event) =>
+      pickStoreFn('reconcileSuccess')?.(reference, event) ??
+      (typeof reconcileSuccess === 'function' ? reconcileSuccess(reference, event) : null)
+  };
 
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = Object.assign(module.exports || {}, {
-    PAIRGATE_CONFIG,
-    PAIRGATE_FALLBACK_CABLE_PACKAGES,
-    PAIRGATE_BETTING_PROVIDERS,
-    createTreasuryLedgerBridge,
-    resolveTieredFee,
-    parseNgnAmount,
-    normalizePhone,
-    normalizeCableProvider,
-    normalizeDiscoProvider,
-    settleWithLedgerAndReversal,
-    registerPairgateRoutes
-  });
-}
+  if (typeof registerFn === 'function' && expressApp && typeof expressApp.get === 'function') {
+    const hasWallet =
+      typeof storeRef?.getWallet === 'function' && typeof storeRef?.debitWallet === 'function';
+    const effectiveStore = treasuryBridge || (hasWallet ? storeRef : pairgateLedger);
+
+    globalThis.ledgerStore = effectiveStore;
+    if (expressApp.locals) expressApp.locals.ledgerStore = effectiveStore;
+
+    registerFn(expressApp, effectiveStore);
+
+    console.log('✅ PairGate rail routes registered', {
+      hasStoreGetWallet: typeof effectiveStore?.getWallet === 'function',
+      hasStoreDebitWallet: typeof effectiveStore?.debitWallet === 'function',
+      treasuryBridgeActive: Boolean(expressApp.locals?.treasuryLedgerStore)
+    });
+  } else {
+    console.warn('⚠️ PairGate rail routes NOT registered:', {
+      hasFn: typeof registerFn === 'function',
+      hasApp: Boolean(expressApp && typeof expressApp.get === 'function')
+    });
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    const candidateExports = {
+      PAIRGATE_CONFIG: typeof PAIRGATE_CONFIG !== 'undefined' ? PAIRGATE_CONFIG : rail.PAIRGATE_CONFIG,
+      PAIRGATE_FALLBACK_CABLE_PACKAGES:
+        typeof PAIRGATE_FALLBACK_CABLE_PACKAGES !== 'undefined'
+          ? PAIRGATE_FALLBACK_CABLE_PACKAGES
+          : rail.PAIRGATE_FALLBACK_CABLE_PACKAGES,
+      PAIRGATE_BETTING_PROVIDERS:
+        typeof PAIRGATE_BETTING_PROVIDERS !== 'undefined'
+          ? PAIRGATE_BETTING_PROVIDERS
+          : rail.PAIRGATE_BETTING_PROVIDERS,
+      createTreasuryLedgerBridge: bridgeFn,
+      resolveTieredFee: typeof resolveTieredFee === 'function' ? resolveTieredFee : rail.resolveTieredFee,
+      parseNgnAmount: typeof parseNgnAmount === 'function' ? parseNgnAmount : rail.parseNgnAmount,
+      normalizePhone: typeof normalizePhone === 'function' ? normalizePhone : rail.normalizePhone,
+      normalizeCableProvider:
+        typeof normalizeCableProvider === 'function' ? normalizeCableProvider : rail.normalizeCableProvider,
+      normalizeDiscoProvider:
+        typeof normalizeDiscoProvider === 'function' ? normalizeDiscoProvider : rail.normalizeDiscoProvider,
+      settleWithLedgerAndReversal:
+        typeof settleWithLedgerAndReversal === 'function'
+          ? settleWithLedgerAndReversal
+          : rail.settleWithLedgerAndReversal,
+      registerPairgateRoutes: registerFn
+    };
+
+    const definedExports = Object.fromEntries(
+      Object.entries(candidateExports).filter(([, value]) => value !== undefined)
+    );
+    module.exports = Object.assign(module.exports || {}, definedExports);
+  }
+})();
 
 // =========================================================================
 // DATE-RANGE PDF BANK STATEMENT GENERATOR
