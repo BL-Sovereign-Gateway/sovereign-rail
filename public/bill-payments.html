@@ -713,6 +713,44 @@ document.getElementById('billForm').addEventListener('submit', async (e) => {
     }
 });
 
+    // 1. Prepend /api/v1/bills/cabletv/packages in loadCableBouquets()
+const endpoints = [
+    `/api/v1/bills/cabletv/packages?provider=${encodeURIComponent(provider)}&provider_id=${encodeURIComponent(provider)}&_t=${Date.now()}`,
+    `/api/gateway/bills/cabletv/packages?provider_id=${encodeURIComponent(provider)}&provider=${encodeURIComponent(provider)}&_t=${Date.now()}`,
+    `/api/v1/bills/cable-packages?provider=${encodeURIComponent(provider)}&provider_id=${encodeURIComponent(provider)}&_t=${Date.now()}`
+];
+
+// 2. Sync ?tab=electricity & merchant header on DOMContentLoaded
+window.addEventListener('DOMContentLoaded', async () => {
+    const params = new URLSearchParams(window.location.search);
+    const catSelect = document.getElementById('billCategory');
+    if (params.get('tab') === 'electricity') {
+        catSelect.value = 'ELECTRICITY';
+    }
+    const merchant = getActiveMerchant();
+    const nameEl = document.getElementById('sidebarMerchantName');
+    if (nameEl && (merchant.fullName || merchant.name)) {
+        nameEl.textContent = merchant.fullName || merchant.name;
+    }
+    renderCorporateVa();
+    handleCategoryChange();
+    await refreshCorporateVaAndBalance();
+});
+
+// 3. Complete receipt modal rendering inside billForm submit success branch
+document.getElementById('modalBody').innerHTML = `
+    <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid ${borderColor};">
+        <p style="color:${borderColor}; font-weight:800; font-size:1rem; margin-bottom:8px;">${heading}</p>
+        <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Service:</strong> ${serviceTitle}</p>
+        <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Account / Meter:</strong> ${targetInput}</p>
+        ${verifiedCustomerName ? `<p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Customer:</strong> ${verifiedCustomerName}</p>` : ''}
+        ${returnedToken ? `<p style="font-size:0.9rem; color:#38bdf8; font-weight:700; margin:6px 0;">Token: <code>${returnedToken}</code></p>` : ''}
+        <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:4px;"><strong>Charged:</strong> ₦${totalAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
+        <p style="font-size:0.78rem; color:#94a3b8;">Ref: ${tx.reference || data.orderRef || txRef}</p>
+    </div>
+`;
+document.getElementById('customModal').style.display = 'flex';
+
 window.onload = async () => {
     renderCorporateVa();
     handleCategoryChange();
