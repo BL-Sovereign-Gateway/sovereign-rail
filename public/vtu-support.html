@@ -296,13 +296,15 @@ function setPayMethod(_method, el) {
     });
 }
 
-function showErrorModal(message, providerResponse = null) {
+function showErrorModal(message, providerResponse = null, statusCode = null) {
+    const statusLine = statusCode ? `<p style="font-size:0.78rem; color:#fca5a5; margin-bottom:6px;">HTTP ${statusCode}</p>` : '';
     const detailText = providerResponse
         ? `<p style="font-size:0.75rem; color:#94a3b8; margin-bottom:10px; word-break:break-word;">Provider: ${typeof providerResponse === 'string' ? providerResponse : JSON.stringify(providerResponse)}</p>`
         : '';
     document.getElementById('modalBody').innerHTML = `
         <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid #ef4444; text-align:center;">
-            <p style="color:#ef4444; font-weight:800; font-size:1rem; margin-bottom:8px;">❌ VTU TRANSACTION DECLINED</p>
+            <p style="color:#ef4444; font-weight:800; font-size:1rem; margin-bottom:6px;">❌ VTU TRANSACTION DECLINED</p>
+            ${statusLine}
             <p style="font-size:0.85rem; color:#cbd5e1; margin-bottom:8px;">${message}</p>
             ${detailText}
             <a href="/dashboard" style="color:#38bdf8; font-size:0.8rem; text-decoration:underline;">Fund your wallet via GTBank Virtual Account</a>
@@ -369,17 +371,27 @@ document.getElementById('vtuForm').addEventListener('submit', async (e) => {
                 reference: txRef
             };
 
+        const headers = { 'Content-Type': 'application/json', 'x-merchant-phone': merchant.phone };
         let res = await fetch(primaryUrl, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             credentials: 'include',
             body: JSON.stringify(payload)
         });
 
+        if (res.status === 404 && category === 'DATA') {
+            res = await fetch('/api/gateway/vtu/purchase', {
+                method: 'POST',
+                headers,
+                credentials: 'include',
+                body: JSON.stringify({ ...payload, type: 'data', serviceType: 'data' })
+            });
+        }
+
         if (res.status === 404) {
             res = await fetch('/api/v1/vtu/purchase', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers,
                 credentials: 'include',
                 body: JSON.stringify({
                     paymentMethod: selectedPayMethod,
@@ -426,7 +438,11 @@ document.getElementById('vtuForm').addEventListener('submit', async (e) => {
             document.getElementById('customModal').style.display = 'flex';
         } else {
             await refreshWalletIndicator();
-            showErrorModal(data.message || data.error || 'Insufficient wallet balance.', tx.providerResponse || data.providerResponse || null);
+            showErrorModal(
+                data.message || data.error || 'Insufficient wallet balance.',
+                tx.providerResponse || data.providerResponse || null,
+                res.status
+            );
         }
     } catch (_) {
         showErrorModal('Server communication error. Please try again.');
