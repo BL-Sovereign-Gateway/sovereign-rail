@@ -5225,7 +5225,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
 });
 
 // =========================================================================
-// PAIRGATE RAIL + TREASURY BRIDGE (ALIGNED TREASURY & DIAGNOSTICS BLOCK)
+// PAIRGATE RAIL + TREASURY BRIDGE (SINGLE ALIGNED BLOCK)
 // =========================================================================
 (() => {
   const expressApp = typeof app !== 'undefined' ? app : globalThis.app;
@@ -5243,6 +5243,9 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     return;
   }
 
+  const fs = require('fs');
+  const path = require('path');
+
   const PAIRGATE_CONFIG = Object.freeze({
     baseUrl: (process.env.PAIRGATE_BASE_URL || 'https://api.pairgate.com').replace(/\/+$/, ''),
     apiKey: process.env.PAIRGATE_API_KEY || '',
@@ -5252,6 +5255,9 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     billFeeNgn: Number(process.env.PAIRGATE_BILL_FEE_NGN || 50),
     epinFeeNgn: Number(process.env.PAIRGATE_EPIN_FEE_NGN || 50),
     waecMinPriceNgn: Number(process.env.WAEC_MIN_PRICE_NGN || 4500),
+    databaseFile:
+      process.env.DATABASE_PATH ||
+      (process.env.DATA_DIR ? path.join(process.env.DATA_DIR, 'database.json') : '/app/data/database.json'),
     corporateVa: Object.freeze({
       bankName: process.env.CORPORATE_VA_BANK_NAME || 'GTBank',
       accountNumber: process.env.CORPORATE_VA_ACCOUNT_NUMBER || '3006003043',
@@ -5342,34 +5348,34 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
   const normalizePhone = (raw) => {
     const digits = String(raw || '').replace(/\D+/g, '');
     if (digits.startsWith('234') && digits.length === 13) return `0${digits.slice(3)}`;
-    return digits;
+    return /^0\d{10}$/.test(digits) ? digits : '';
   };
 
   const phoneVariants = (raw) => {
     const clean = normalizePhone(raw);
-    const digits = String(raw || '').replace(/\D+/g, '');
-    const set = new Set([clean, digits, raw].filter(Boolean));
-    if (clean.startsWith('0') && clean.length === 11) {
-      set.add(`234${clean.slice(1)}`);
-      set.add(`+234${clean.slice(1)}`);
-    }
-    return Array.from(set);
+    if (!clean) return [];
+    return [clean, `234${clean.slice(1)}`, `+234${clean.slice(1)}`];
   };
 
-  const resolveMerchantPhone = (req, body = {}) =>
-    normalizePhone(
-      body.payerPhone ||
-        body.merchantPhone ||
-        body.walletPhone ||
-        body.accountPhone ||
-        body.userPhone ||
-        body.phone ||
-        req.session?.merchant?.phone ||
-        req.session?.user?.phone ||
-        req.headers?.['x-merchant-phone'] ||
-        req.headers?.['x-user-phone'] ||
-        ''
-    );
+  const resolveMerchantPhone = (req, body = {}) => {
+    const candidates = [
+      body.payerPhone,
+      body.merchantPhone,
+      body.walletPhone,
+      body.accountPhone,
+      body.userPhone,
+      body.phone,
+      req.headers?.['x-merchant-phone'],
+      req.headers?.['x-user-phone'],
+      req.session?.merchant?.phone,
+      req.session?.user?.phone
+    ];
+    for (const candidate of candidates) {
+      const clean = normalizePhone(candidate);
+      if (clean) return clean;
+    }
+    return '';
+  };
 
   const normalizeCableProvider = (raw) => {
     const key = String(raw || '').trim().toLowerCase();
@@ -5396,8 +5402,30 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     return map[key] || key;
   };
 
-  // Unifies nested database.json maps (merchants / wallets / accounts / users)
-  // with 234... <-> 0... normalization so getWallet matches /api/v1/merchant/balance/:phone.
+  const readAccountsFileSafe = () => {
+    if (typeof treasuryReadJsonSafe === 'function' && typeof TREASURY_FILES?.accounts === 'function') {
+      return treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
+    }
+    try {
+      const raw = fs.readFileSync(PAIRGATE_CONFIG.databaseFile, 'utf8');
+      return JSON.parse(raw || '{}');
+    } catch (_) {
+      return {};
+    }
+  };
+
+  const writeAccountsFileSafe = (data) => {
+    if (typeof treasuryWriteJsonAtomic === 'function' && typeof TREASURY_FILES?.accounts === 'function') {
+      treasuryWriteJsonAtomic(TREASURY_FILES.accounts(), data);
+      return;
+    }
+    const target = PAIRGATE_CONFIG.databaseFile;
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const tmp = `${target}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+    fs.renameSync(tmp, target);
+  };
+
   const pickAccount = (rawAccounts, phone) => {
     const variants = phoneVariants(phone);
     if (!variants.length || !rawAccounts || typeof rawAccounts !== 'object') return null;
@@ -5419,7 +5447,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
       for (const [entryKey, entryVal] of Object.entries(pool)) {
         if (!entryVal || typeof entryVal !== 'object') continue;
         const entryPhone = normalizePhone(entryVal.phone || entryKey);
-        if (entryPhone && variants.includes(entryPhone)) {
+        if (entryPhone && entryPhone === variants[0]) {
           return { pool, key: entryKey, acct: entryVal };
         }
       }
@@ -5427,43 +5455,31 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     return null;
   };
 
-  const createTreasuryLedgerBridge = (targetApp) => {
-    const canUseTreasury =
-      typeof treasuryReadJsonSafe === 'function' &&
-      typeof treasuryWriteJsonAtomic === 'function' &&
-      typeof TREASURY_FILES?.accounts === 'function';
-    if (!canUseTreasury) return null;
+  const readWalletBalance = (acct) =>
+    parseNgnAmount(
+      acct?.balance ?? acct?.walletBalance ?? acct?.ledgerBalance ?? acct?.availableBalance ?? 0
+    );
 
+  const createTreasuryLedgerBridge = (targetApp) => {
     const bridge = {
       async getWallet(phone) {
         const clean = normalizePhone(phone);
-        const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
-        const hit = pickAccount(accounts, phone);
+        if (!clean) return null;
+        const accounts = readAccountsFileSafe();
+        const hit = pickAccount(accounts, clean);
         if (!hit) return null;
-        const rawBal =
-          hit.acct.balance ??
-          hit.acct.walletBalance ??
-          hit.acct.ledgerBalance ??
-          hit.acct.availableBalance ??
-          0;
-        return { phone: clean, balance: parseNgnAmount(rawBal) };
+        return { phone: clean, balance: readWalletBalance(hit.acct) };
       },
       async debitWallet(phone, amount, reference, meta = {}) {
         const clean = normalizePhone(phone);
         const debit = Number(amount || 0);
         if (!clean || !(debit > 0)) return { ok: false, error: 'Invalid merchant or debit amount' };
 
-        const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
+        const accounts = readAccountsFileSafe();
         const hit = pickAccount(accounts, clean);
         if (!hit) return { ok: false, error: 'Merchant wallet not found' };
 
-        const current = parseNgnAmount(
-          hit.acct.balance ??
-            hit.acct.walletBalance ??
-            hit.acct.ledgerBalance ??
-            hit.acct.availableBalance ??
-            0
-        );
+        const current = readWalletBalance(hit.acct);
         if (current < debit) return { ok: false, error: 'Insufficient Gateway Wallet balance' };
 
         hit.acct.balance = Number((current - debit).toFixed(2));
@@ -5480,7 +5496,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
           });
         }
         hit.pool[hit.key] = hit.acct;
-        treasuryWriteJsonAtomic(TREASURY_FILES.accounts(), accounts);
+        writeAccountsFileSafe(accounts);
 
         if (Number(meta.feeAmount || 0) > 0 && typeof recordTreasuryCorporateFee === 'function') {
           recordTreasuryCorporateFee({
@@ -5501,14 +5517,13 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         const credit = Number(amount || 0);
         if (!clean || !(credit > 0)) return { ok: false, error: 'Invalid credit amount' };
 
-        const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
+        const accounts = readAccountsFileSafe();
         const hit = pickAccount(accounts, clean);
         const pool = hit ? hit.pool : accounts;
         const key = hit ? hit.key : clean;
         const acct = hit ? hit.acct : { phone: clean, balance: 0, transactions: [] };
 
-        const current = parseNgnAmount(acct.balance ?? 0);
-        acct.balance = Number((current + credit).toFixed(2));
+        acct.balance = Number((readWalletBalance(acct) + credit).toFixed(2));
         acct.transactions = Array.isArray(acct.transactions) ? acct.transactions : [];
         if (!acct.transactions.some((t) => t.reference === reference)) {
           acct.transactions.unshift({
@@ -5522,7 +5537,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
           });
         }
         pool[key] = acct;
-        treasuryWriteJsonAtomic(TREASURY_FILES.accounts(), accounts);
+        writeAccountsFileSafe(accounts);
 
         if (meta.originalReference && typeof reverseTreasuryCorporateFee === 'function') {
           reverseTreasuryCorporateFee(meta.originalReference, meta.reason || 'REVERSAL');
@@ -5530,11 +5545,11 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         return { ok: true, balance: acct.balance };
       },
       async getVirtualAccount(phone) {
-        const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
+        const accounts = readAccountsFileSafe();
         return pickAccount(accounts, phone)?.acct?.virtualAccount || null;
       },
       async getTransaction(reference) {
-        const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
+        const accounts = readAccountsFileSafe();
         const scanPool = (pool) => {
           if (!pool || typeof pool !== 'object') return null;
           for (const acct of Object.values(pool)) {
@@ -5557,7 +5572,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         if (!tx || tx.status === 'REVERSED') return { ok: true, idempotent: true };
         const refundAmt = Math.abs(Number(event.amount ?? tx.amount ?? 0));
         if (!(refundAmt > 0)) return { ok: false };
-        const phone = event.phone || event.merchantPhone || tx.phone || '08022552528';
+        const phone = normalizePhone(event.phone || event.merchantPhone || tx.phone) || '08022552528';
         return bridge.creditWallet(phone, refundAmt, `REV-${reference}`, {
           category: 'WEBHOOK_REVERSAL',
           originalReference: reference,
@@ -5573,27 +5588,19 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     };
 
     if (targetApp?.locals) targetApp.locals.treasuryLedgerStore = bridge;
-    if (!globalThis.ledgerStore) globalThis.ledgerStore = bridge;
+    globalThis.ledgerStore = bridge;
     return bridge;
   };
 
   const getLedgerAdapter = (ledgerStore, targetApp) => {
     const bridge = targetApp?.locals?.treasuryLedgerStore || createTreasuryLedgerBridge(targetApp);
-    const candidate =
-      bridge ||
-      ledgerStore ||
-      targetApp?.locals?.ledgerStore ||
-      globalThis.ledgerStore ||
-      targetApp?.__pairgateStore ||
-      {};
+    const candidate = bridge || ledgerStore || targetApp?.locals?.ledgerStore || globalThis.ledgerStore || {};
     const pickFn = (name) => {
       if (typeof candidate?.[name] === 'function') return candidate[name].bind(candidate);
       if (typeof ledgerStore?.[name] === 'function') return ledgerStore[name].bind(ledgerStore);
-      if (typeof targetApp?.locals?.[name] === 'function') return targetApp.locals[name].bind(targetApp.locals);
       if (typeof globalThis[name] === 'function') return globalThis[name];
       return null;
     };
-
     return {
       getWallet: pickFn('getWallet'),
       debitWallet: pickFn('debitWallet'),
@@ -5605,7 +5612,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     };
   };
 
-  const pairgateRequest = async (path, { method = 'GET', body } = {}) => {
+  const pairgateRequest = async (reqPath, { method = 'GET', body } = {}) => {
     const headers = { Accept: 'application/json', 'Content-Type': 'application/json' };
     if (PAIRGATE_CONFIG.apiKey) headers.Authorization = `Bearer ${PAIRGATE_CONFIG.apiKey}`;
     if (PAIRGATE_CONFIG.secretKey) headers['x-pairgate-secret'] = PAIRGATE_CONFIG.secretKey;
@@ -5613,7 +5620,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15000);
     try {
-      const res = await fetch(`${PAIRGATE_CONFIG.baseUrl}${path}`, {
+      const res = await fetch(`${PAIRGATE_CONFIG.baseUrl}${reqPath}`, {
         method,
         headers,
         body: body ? JSON.stringify(body) : undefined,
@@ -5641,8 +5648,8 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
       `/bills/cable-packages?provider_id=${encodeURIComponent(providerId)}`
     ];
     let last = { ok: false, status: 502, packages: [], message: 'Unable to load cable bouquets' };
-    for (const path of paths) {
-      const upstream = await pairgateRequest(path);
+    for (const reqPath of paths) {
+      const upstream = await pairgateRequest(reqPath);
       const packages = extractPackageList(upstream.data);
       if (upstream.ok && packages.length) return { ok: true, status: 200, packages, fallback: false };
       last = {
@@ -5693,13 +5700,9 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     if (!merchantPhone || !(Number(debitAmount) > 0) || !(totalDebit > 0)) {
       return { ok: false, status: 400, error: 'Invalid merchant or debit amount' };
     }
-    if (typeof store.getWallet !== 'function' || typeof store.debitWallet !== 'function') {
-      return { ok: false, status: 500, error: 'Ledger wallet store not initialized' };
-    }
 
     const wallet = await store.getWallet(merchantPhone);
     if (!wallet || Number(wallet.balance || 0) < totalDebit) {
-      console.warn('⚠️ PairGate 402 diagnostic:', { merchantPhone, wallet, totalDebit, bridgeActive: Boolean(targetApp?.locals?.treasuryLedgerStore) });
       return { ok: false, status: 402, error: 'Insufficient Gateway Wallet balance' };
     }
 
@@ -5772,10 +5775,8 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     const bridge = createTreasuryLedgerBridge(targetApp);
     const incoming = getLedgerAdapter(bridge || ledgerStore, targetApp);
     targetApp.__pairgateStore = Object.assign(targetApp.__pairgateStore || {}, incoming);
-    if (bridge || ledgerStore) {
-      globalThis.ledgerStore = bridge || ledgerStore;
-      if (targetApp.locals) targetApp.locals.ledgerStore = bridge || ledgerStore;
-    }
+    globalThis.ledgerStore = bridge || ledgerStore;
+    if (targetApp.locals) targetApp.locals.ledgerStore = bridge || ledgerStore;
 
     if (targetApp.__pairgateRoutesRegistered) return;
     targetApp.__pairgateRoutesRegistered = true;
@@ -6033,14 +6034,11 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
       const merchantPhone = resolveMerchantPhone(req, body);
       const reference = String(body.reference || `BLSG-BET-${Date.now()}`).trim();
       const providerId = String(body.provider_id || body.providerCode || body.bookmaker || body.bookmaker_code || body.platform || body.provider || '').trim().toLowerCase();
-      const customerId = String(body.customer_id || body.customerId || body.userId || body.account_number || body.bet_id || body.betId || body.targetInput || body.accountId || body.username || '').trim();
+      const customerId = String(body.customer_id || body.customerId || body.userId || body.account_number || body.bet_id || body.betId || body.recipientCustomerId || body.targetInput || body.accountId || body.username || '').trim();
       const amount = parseNgnAmount(body.amount ?? body.value ?? body.stake ?? body.fundAmount ?? body.topupAmount ?? body.debitAmount);
 
-      if (!merchantPhone || !providerId || !customerId || !(amount > 0)) {
-        console.warn('⚠️ PairGate betting 400 diagnostic:', { keys: Object.keys(body), headerPhone: req.headers?.['x-merchant-phone'], sessionPhone: req.session?.merchant?.phone });
-        const message = !merchantPhone ? 'Missing merchant phone for wallet debit' : 'Missing betting provider, customer ID, or amount';
-        return res.status(400).json({ status: 'error', message });
-      }
+      if (!merchantPhone) return res.status(400).json({ status: 'error', message: 'Missing merchant phone for wallet debit' });
+      if (!providerId || !customerId || !(amount > 0)) return res.status(400).json({ status: 'error', message: 'Missing betting provider, customer ID, or amount' });
 
       const result = await settleWithLedgerAndReversal({
         merchantPhone,
@@ -6111,14 +6109,12 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
 
   if (expressApp && typeof expressApp.get === 'function') {
     const bridge = createTreasuryLedgerBridge(expressApp);
-    const rawStore = (typeof ledgerStore !== 'undefined' && ledgerStore) || globalThis.ledgerStore;
-    const effectiveStore = bridge || rawStore;
-    globalThis.ledgerStore = effectiveStore;
-    if (expressApp.locals) expressApp.locals.ledgerStore = effectiveStore;
-    registerPairgateRoutes(expressApp, effectiveStore);
+    globalThis.ledgerStore = bridge;
+    if (expressApp.locals) expressApp.locals.ledgerStore = bridge;
+    registerPairgateRoutes(expressApp, bridge);
     console.log('✅ PairGate rail routes registered', {
-      hasStoreGetWallet: typeof effectiveStore?.getWallet === 'function',
-      hasStoreDebitWallet: typeof effectiveStore?.debitWallet === 'function',
+      hasStoreGetWallet: typeof bridge?.getWallet === 'function',
+      hasStoreDebitWallet: typeof bridge?.debitWallet === 'function',
       treasuryBridgeActive: Boolean(expressApp.locals?.treasuryLedgerStore)
     });
   }
