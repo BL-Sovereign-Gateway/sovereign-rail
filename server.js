@@ -6070,118 +6070,34 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
 (() => {
   const expressApp = typeof app !== 'undefined' ? app : globalThis.app;
   const rail = globalThis.__BLSG_PAIRGATE_RAIL__ || {};
-
   const registerFn =
-    typeof registerPairgateRoutes === 'function'
-      ? registerPairgateRoutes
-      : rail.registerPairgateRoutes;
-
+    typeof registerPairgateRoutes === 'function' ? registerPairgateRoutes : rail.registerPairgateRoutes;
   const bridgeFn =
     typeof createTreasuryLedgerBridge === 'function'
       ? createTreasuryLedgerBridge
       : rail.createTreasuryLedgerBridge;
 
-  const storeRef =
-    (typeof ledgerStore !== 'undefined' && ledgerStore) ||
-    globalThis.ledgerStore ||
-    expressApp?.locals?.ledgerStore ||
-    null;
-
-  const treasuryBridge =
-    expressApp && typeof bridgeFn === 'function' ? bridgeFn(expressApp) : null;
-
-  const pickStoreFn = (name) => {
-    if (typeof storeRef?.[name] === 'function') return storeRef[name].bind(storeRef);
-    if (typeof treasuryBridge?.[name] === 'function') return treasuryBridge[name].bind(treasuryBridge);
-    if (typeof globalThis[name] === 'function') return globalThis[name];
-    return null;
-  };
-
-  const pairgateLedger = treasuryBridge || {
-    getWallet: async (phone) => {
-      const fn = pickStoreFn('getWallet');
-      if (fn) return fn(phone);
-      if (typeof getWallet === 'function') return getWallet(phone);
-      return null;
-    },
-    debitWallet: async (phone, amount, reference, meta) => {
-      const fn = pickStoreFn('debitWallet');
-      if (fn) return fn(phone, amount, reference, meta);
-      if (typeof debitWallet === 'function') return debitWallet(phone, amount, reference, meta);
-      return { ok: false, error: 'Ledger wallet store not initialized' };
-    },
-    creditWallet: async (phone, amount, reference, meta) => {
-      const fn = pickStoreFn('creditWallet');
-      if (fn) return fn(phone, amount, reference, meta);
-      if (typeof creditWallet === 'function') return creditWallet(phone, amount, reference, meta);
-      return { ok: false, error: 'Ledger credit helper unavailable' };
-    },
-    getVirtualAccount: (phone) =>
-      pickStoreFn('getVirtualAccount')?.(phone) ??
-      (typeof getVirtualAccount === 'function' ? getVirtualAccount(phone) : null),
-    getTransaction: (reference) =>
-      pickStoreFn('getTransaction')?.(reference) ??
-      (typeof getTransaction === 'function' ? getTransaction(reference) : null),
-    reconcileReversal: (reference, event) =>
-      pickStoreFn('reconcileReversal')?.(reference, event) ??
-      (typeof reconcileReversal === 'function' ? reconcileReversal(reference, event) : null),
-    reconcileSuccess: (reference, event) =>
-      pickStoreFn('reconcileSuccess')?.(reference, event) ??
-      (typeof reconcileSuccess === 'function' ? reconcileSuccess(reference, event) : null)
-  };
-
   if (typeof registerFn === 'function' && expressApp && typeof expressApp.get === 'function') {
-    const hasWallet =
-      typeof storeRef?.getWallet === 'function' && typeof storeRef?.debitWallet === 'function';
-    const effectiveStore = treasuryBridge || (hasWallet ? storeRef : pairgateLedger);
+    const rawStore =
+      (typeof ledgerStore !== 'undefined' && ledgerStore) ||
+      globalThis.ledgerStore ||
+      expressApp.locals?.ledgerStore ||
+      null;
+    const treasuryBridge = typeof bridgeFn === 'function' ? bridgeFn(expressApp) : null;
+    const hasWalletStore =
+      typeof rawStore?.getWallet === 'function' && typeof rawStore?.debitWallet === 'function';
+    const effectiveStore = hasWalletStore ? rawStore : treasuryBridge;
 
-    globalThis.ledgerStore = effectiveStore;
-    if (expressApp.locals) expressApp.locals.ledgerStore = effectiveStore;
+    if (effectiveStore) {
+      globalThis.ledgerStore = effectiveStore;
+      if (expressApp.locals) expressApp.locals.ledgerStore = effectiveStore;
+    }
 
     registerFn(expressApp, effectiveStore);
-
-    console.log('✅ PairGate rail routes registered', {
-      hasStoreGetWallet: typeof effectiveStore?.getWallet === 'function',
-      hasStoreDebitWallet: typeof effectiveStore?.debitWallet === 'function',
-      treasuryBridgeActive: Boolean(expressApp.locals?.treasuryLedgerStore)
-    });
-  } else {
-    console.warn('⚠️ PairGate rail routes NOT registered:', {
-      hasFn: typeof registerFn === 'function',
-      hasApp: Boolean(expressApp && typeof expressApp.get === 'function')
-    });
   }
 
-  if (typeof module !== 'undefined' && module.exports) {
-    const candidateExports = {
-      PAIRGATE_CONFIG: typeof PAIRGATE_CONFIG !== 'undefined' ? PAIRGATE_CONFIG : rail.PAIRGATE_CONFIG,
-      PAIRGATE_FALLBACK_CABLE_PACKAGES:
-        typeof PAIRGATE_FALLBACK_CABLE_PACKAGES !== 'undefined'
-          ? PAIRGATE_FALLBACK_CABLE_PACKAGES
-          : rail.PAIRGATE_FALLBACK_CABLE_PACKAGES,
-      PAIRGATE_BETTING_PROVIDERS:
-        typeof PAIRGATE_BETTING_PROVIDERS !== 'undefined'
-          ? PAIRGATE_BETTING_PROVIDERS
-          : rail.PAIRGATE_BETTING_PROVIDERS,
-      createTreasuryLedgerBridge: bridgeFn,
-      resolveTieredFee: typeof resolveTieredFee === 'function' ? resolveTieredFee : rail.resolveTieredFee,
-      parseNgnAmount: typeof parseNgnAmount === 'function' ? parseNgnAmount : rail.parseNgnAmount,
-      normalizePhone: typeof normalizePhone === 'function' ? normalizePhone : rail.normalizePhone,
-      normalizeCableProvider:
-        typeof normalizeCableProvider === 'function' ? normalizeCableProvider : rail.normalizeCableProvider,
-      normalizeDiscoProvider:
-        typeof normalizeDiscoProvider === 'function' ? normalizeDiscoProvider : rail.normalizeDiscoProvider,
-      settleWithLedgerAndReversal:
-        typeof settleWithLedgerAndReversal === 'function'
-          ? settleWithLedgerAndReversal
-          : rail.settleWithLedgerAndReversal,
-      registerPairgateRoutes: registerFn
-    };
-
-    const definedExports = Object.fromEntries(
-      Object.entries(candidateExports).filter(([, value]) => value !== undefined)
-    );
-    module.exports = Object.assign(module.exports || {}, definedExports);
+  if (typeof module !== 'undefined' && module.exports && rail.registerPairgateRoutes) {
+    module.exports = Object.assign(module.exports || {}, rail);
   }
 })();
 
@@ -6687,85 +6603,6 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         ]
     });
 });
-
-// =========================================================================
-// REGISTER PAIRGATE RAIL ROUTES (MUST COME BEFORE 404 CATCH-ALL)
-// =========================================================================
-(() => {
-  const expressApp = typeof app !== 'undefined' ? app : globalThis.app;
-  if (!expressApp || typeof expressApp.get !== 'function') {
-    console.warn('⚠️ PairGate rail routes NOT registered: Express app unavailable');
-    return;
-  }
-
-  const rail = globalThis.__BLSG_PAIRGATE_RAIL__ || {};
-  const registerFn =
-    typeof registerPairgateRoutes === 'function'
-      ? registerPairgateRoutes
-      : rail.registerPairgateRoutes;
-  const bridgeFn =
-    typeof createTreasuryLedgerBridge === 'function'
-      ? createTreasuryLedgerBridge
-      : rail.createTreasuryLedgerBridge;
-
-  if (typeof registerFn !== 'function') {
-    console.warn('⚠️ PairGate rail routes NOT registered: registerPairgateRoutes missing');
-    return;
-  }
-
-  const rawStore =
-    (typeof ledgerStore !== 'undefined' && ledgerStore) ||
-    globalThis.ledgerStore ||
-    expressApp.locals?.ledgerStore ||
-    null;
-
-  const treasuryBridge = typeof bridgeFn === 'function' ? bridgeFn(expressApp) : null;
-
-  const pickStoreMethod = (store, globalName, name) => {
-    if (typeof store?.[name] === 'function') return store[name].bind(store);
-    if (typeof treasuryBridge?.[name] === 'function') return treasuryBridge[name].bind(treasuryBridge);
-    if (typeof globalThis[globalName] === 'function') return globalThis[globalName];
-    return null;
-  };
-
-  const fallbackLedger = treasuryBridge || {
-    getWallet: async (phone) => {
-      const fn = pickStoreMethod(rawStore, 'getWallet', 'getWallet');
-      return fn ? fn(phone) : null;
-    },
-    debitWallet: async (phone, amount, reference, meta) => {
-      const fn = pickStoreMethod(rawStore, 'debitWallet', 'debitWallet');
-      return fn ? fn(phone, amount, reference, meta) : { ok: false, error: 'Ledger wallet store not initialized' };
-    },
-    creditWallet: async (phone, amount, reference, meta) => {
-      const fn = pickStoreMethod(rawStore, 'creditWallet', 'creditWallet');
-      return fn ? fn(phone, amount, reference, meta) : { ok: false, error: 'Ledger credit helper unavailable' };
-    },
-    getVirtualAccount: (phone) => pickStoreMethod(rawStore, 'getVirtualAccount', 'getVirtualAccount')?.(phone) ?? null,
-    getTransaction: (reference) => pickStoreMethod(rawStore, 'getTransaction', 'getTransaction')?.(reference) ?? null,
-    reconcileReversal: (reference, event) =>
-      pickStoreMethod(rawStore, 'reconcileReversal', 'reconcileReversal')?.(reference, event) ?? null,
-    reconcileSuccess: (reference, event) =>
-      pickStoreMethod(rawStore, 'reconcileSuccess', 'reconcileSuccess')?.(reference, event) ?? null
-  };
-
-  const hasWalletMethods =
-    typeof rawStore?.getWallet === 'function' && typeof rawStore?.debitWallet === 'function';
-  const effectiveStore = hasWalletMethods ? rawStore : fallbackLedger;
-
-  globalThis.ledgerStore = effectiveStore;
-  if (expressApp.locals) {
-    expressApp.locals.ledgerStore = effectiveStore;
-  }
-
-  registerFn(expressApp, effectiveStore);
-
-  console.log('✅ PairGate rail routes registered', {
-    hasStoreGetWallet: typeof effectiveStore?.getWallet === 'function',
-    hasStoreDebitWallet: typeof effectiveStore?.debitWallet === 'function',
-    treasuryBridgeActive: Boolean(expressApp.locals?.treasuryLedgerStore)
-  });
-})();
 
 // =========================================================================
 // PAIRGATE RAIL + TREASURY BRIDGE (SINGLE IDEMPOTENT BLOCK)
