@@ -3,399 +3,212 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Cable Subscription | @BL SOVEREIGN GATEWAY</title>
+    <title>Utility &amp; Cable TV Bill Payments | @BL SOVEREIGN GATEWAY</title>
     <style>
         *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
-        :root {
-            --bg-main: #0f172a;
-            --bg-card: #1e293b;
-            --bg-panel: #0b132b;
-            --border: #334155;
-            --cyan: #38bdf8;
-            --emerald: #10b981;
-            --amber: #f59e0b;
-            --red: #ef4444;
-            --text-muted: #94a3b8;
-        }
-        body { background: var(--bg-main); color: #fff; min-height: 100vh; display: flex; }
+        body { background: #0f172a; color: #fff; min-height: 100vh; }
 
-        /* Sidebar */
-        .sidebar {
-            width: 265px;
-            background: var(--bg-panel);
-            border-right: 1px solid var(--border);
-            padding: 20px 14px;
-            display: flex;
-            flex-direction: column;
-            gap: 16px;
-            position: fixed;
-            inset: 0 auto 0 0;
-            overflow-y: auto;
-            z-index: 900;
-            transition: transform 0.2s ease;
+        /* Canonical Topbar (Matches Dashboard & VTU Pages) */
+        .gw-topbar {
+            position: sticky; top: 0; z-index: 900;
+            background: #0b132b; border-bottom: 1px solid #1e293b;
+            padding: 10px 18px; display: flex; flex-wrap: wrap;
+            align-items: center; justify-content: space-between; gap: 12px;
         }
-        .brand-box { padding: 12px; border: 1px solid rgba(56,189,248,0.35); border-radius: 12px; background: rgba(15,23,42,0.85); }
-        .brand-box .tag { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 1px; color: var(--cyan); font-weight: 700; }
-        .brand-box .welcome { font-size: 0.8rem; color: var(--text-muted); margin-top: 8px; }
-        .brand-box .merchant-name { font-size: 1rem; font-weight: 800; color: #fff; margin-top: 2px; }
-
-        .nav-section-title { font-size: 0.7rem; letter-spacing: 1.2px; color: var(--text-muted); padding: 0 10px 6px; font-weight: 700; text-transform: uppercase; }
-        .nav-list { list-style: none; display: flex; flex-direction: column; gap: 3px; }
-        .nav-link, .nav-group-btn {
-            width: 100%;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 9px 12px;
-            border-radius: 8px;
-            color: #cbd5e1;
-            text-decoration: none;
-            font-size: 0.86rem;
-            background: transparent;
-            border: none;
-            cursor: pointer;
-            text-align: left;
+        .gw-brand { font-weight: 800; font-size: 0.9rem; color: #fff; line-height: 1.15; text-decoration: none; }
+        .gw-brand span { display: block; color: #38bdf8; font-size: 0.78rem; letter-spacing: 0.06em; }
+        .gw-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+        .gw-nav a, .gw-nav button {
+            padding: 7px 11px; border-radius: 7px; font-size: 0.8rem; font-weight: 700;
+            text-decoration: none; border: 1px solid transparent; cursor: pointer;
+            background: transparent; color: #cbd5e1;
         }
-        .nav-link:hover, .nav-group-btn:hover { background: rgba(56,189,248,0.12); color: #fff; }
-        .nav-link.active { background: rgba(56,189,248,0.18); color: var(--cyan); font-weight: 700; border-left: 3px solid var(--cyan); }
-        .sub-nav { list-style: none; padding-left: 16px; margin-top: 2px; display: flex; flex-direction: column; gap: 2px; }
-        .sub-nav .nav-link { font-size: 0.82rem; padding: 7px 12px; }
-        .signout-btn { margin-top: auto; color: #fca5a5; border: 1px solid rgba(239,68,68,0.35); background: rgba(239,68,68,0.08); }
+        .gw-nav a.active { background: #0284c7; color: #fff; border-color: #38bdf8; }
+        .gw-nav a:hover { background: rgba(56,189,248,0.14); color: #fff; }
+        .gw-pin { background: #f59e0b !important; color: #0f172a !important; }
+        .gw-out { background: #dc2626 !important; color: #fff !important; }
 
-        /* Main Shell */
-        .main-shell { flex: 1; margin-left: 265px; display: flex; flex-direction: column; min-height: 100vh; }
-        .topbar {
-            background: rgba(15,23,42,0.92);
-            backdrop-filter: blur(8px);
-            border-bottom: 1px solid var(--border);
-            padding: 14px 24px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-            position: sticky;
-            top: 0;
-            z-index: 800;
+        .page-wrap { display: flex; align-items: center; justify-content: center; padding: 26px 18px 40px; }
+        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 28px; width: 100%; max-width: 540px; box-shadow: 0 20px 25px rgba(0,0,0,0.5); }
+        .brand-header { text-align: center; margin-bottom: 18px; }
+        .brand-header h2 { font-size: 1.25rem; font-weight: 800; color: #38bdf8; }
+        .brand-header p { font-size: 0.75rem; color: #94a3b8; letter-spacing: 0.8px; margin-top: 4px; text-transform: uppercase; }
+
+        .wallet-badge {
+            background: #0f172a; border: 1px solid #334155; border-radius: 8px;
+            padding: 9px 12px; font-size: 0.84rem; color: #cbd5e1; margin-bottom: 16px;
+            display: flex; justify-content: space-between; align-items: center;
         }
-        .mobile-toggle { display: none; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-card); color: #fff; cursor: pointer; }
-        .wallet-pill {
-            background: var(--bg-panel);
-            border: 1px solid var(--cyan);
-            border-radius: 999px;
-            padding: 8px 14px;
-            font-size: 0.84rem;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
+        .btn-mini { padding: 5px 10px; border: none; border-radius: 6px; background: #0284c7; color: #fff; font-weight: 700; font-size: 0.75rem; cursor: pointer; }
 
-        .content { padding: 28px 24px; max-width: 780px; width: 100%; margin: 0 auto; flex: 1; }
-        .page-head { margin-bottom: 20px; }
-        .page-head h1 { font-size: 1.5rem; font-weight: 800; color: var(--cyan); }
-        .page-head p { color: var(--text-muted); font-size: 0.9rem; margin-top: 4px; }
-
-        .card { background: var(--bg-card); border: 1px solid var(--cyan); border-radius: 16px; padding: 24px; box-shadow: 0 20px 25px rgba(0,0,0,0.4); }
-        .form-group { margin-bottom: 16px; }
-        label { display: block; font-size: 0.84rem; color: #cbd5e1; margin-bottom: 6px; font-weight: 600; }
+        .form-group { margin-bottom: 14px; }
+        label { display: block; font-size: 0.85rem; color: #cbd5e1; margin-bottom: 6px; font-weight: 600; }
         input, select {
-            width: 100%;
-            padding: 12px;
-            border-radius: 8px;
-            background: var(--bg-main);
-            border: 1px solid var(--border);
-            color: #fff;
-            font-size: 0.92rem;
-            outline: none;
+            width: 100%; padding: 12px; border-radius: 8px;
+            background: #0f172a; border: 1px solid #334155; color: #fff; font-size: 0.9rem; outline: none;
         }
-        input:focus, select:focus { border-color: var(--cyan); }
+        input:focus, select:focus { border-color: #38bdf8; }
 
-        .inline-row { display: flex; gap: 10px; }
-        .btn-verify {
-            padding: 0 16px;
-            border-radius: 8px;
-            border: 1px solid var(--cyan);
-            background: rgba(56,189,248,0.14);
-            color: var(--cyan);
-            font-weight: 700;
-            cursor: pointer;
-            white-space: nowrap;
-        }
-        .customer-banner {
-            display: none;
-            margin-top: 8px;
-            padding: 10px 12px;
-            border-radius: 8px;
-            background: rgba(16,185,129,0.12);
-            border: 1px solid var(--emerald);
-            color: #d1fae5;
-            font-size: 0.84rem;
-        }
+        .verify-row { display: flex; gap: 8px; }
+        .btn-verify { padding: 0 14px; background: #0284c7; color: #fff; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 0.82rem; white-space: nowrap; }
+        .btn-verify:hover { background: #0369a1; }
 
-        .summary-box {
-            background: var(--bg-main);
-            border: 1px dashed var(--cyan);
-            border-radius: 10px;
-            padding: 12px 14px;
-            margin-bottom: 16px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            font-size: 0.88rem;
+        .quick-amounts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
+        .chip {
+            padding: 9px 8px; border-radius: 8px; background: #0f172a;
+            border: 1px solid #334155; color: #e2e8f0; font-weight: 700; font-size: 0.85rem; cursor: pointer;
         }
+        .chip:hover, .chip.active { border-color: #38bdf8; color: #38bdf8; background: rgba(56,189,248,0.14); }
 
-        .btn-submit {
-            width: 100%;
-            padding: 14px;
-            border: none;
-            border-radius: 8px;
-            background: var(--emerald);
-            color: #fff;
-            font-weight: 800;
-            font-size: 1rem;
-            cursor: pointer;
-        }
+        .price-tag { font-size: 0.8rem; color: #10b981; font-weight: 700; margin-top: 5px; display: block; line-height: 1.35; }
+        .verify-status { font-size: 0.8rem; margin-top: 6px; display: block; font-weight: 600; }
+
+        .payment-options { display: flex; gap: 10px; margin: 12px 0; }
+        .pay-option { flex: 1; padding: 10px; background: #0f172a; border: 1px solid #38bdf8; border-radius: 8px; text-align: center; font-size: 0.84rem; font-weight: 700; color: #38bdf8; }
+
+        .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; margin-top: 8px; }
         .btn-submit:hover { background: #059669; }
         .btn-submit:disabled { opacity: 0.55; cursor: not-allowed; }
 
-        .corp-card {
-            margin-top: 18px;
-            background: var(--bg-main);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            padding: 14px;
-            font-size: 0.84rem;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 12px;
-            flex-wrap: wrap;
-        }
-        .btn-mini { padding: 6px 12px; border: none; border-radius: 6px; background: #0284c7; color: #fff; font-weight: 700; font-size: 0.78rem; cursor: pointer; }
+        .back-link { display: block; text-align: center; margin-top: 14px; font-size: 0.84rem; color: #38bdf8; text-decoration: none; font-weight: 600; }
 
-        .footer { border-top: 1px solid var(--border); padding: 16px 24px; text-align: center; color: var(--text-muted); font-size: 0.82rem; }
-
-        /* Receipt Modal */
         .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.85); align-items: center; justify-content: center; z-index: 1000; padding: 16px; }
-        .modal-box { background: var(--bg-card); border: 1px solid var(--cyan); border-radius: 16px; padding: 24px; width: 100%; max-width: 460px; }
-        .modal-actions { display: flex; gap: 8px; margin-top: 14px; }
-        .btn-action { flex: 1; padding: 10px; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; }
-
-        @media (max-width: 900px) {
-            .sidebar { transform: translateX(-100%); }
-            .sidebar.open { transform: translateX(0); }
-            .main-shell { margin-left: 0; }
-            .mobile-toggle { display: inline-flex; }
-        }
+        .modal-box { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 24px; width: 100%; max-width: 440px; text-align: center; }
     </style>
 </head>
 <body>
 
-<aside class="sidebar" id="sidebar">
-    <div class="brand-box">
-        <div class="tag">@BL SOVEREIGN GATEWAY</div>
-        <div class="welcome">Welcome Back,</div>
-        <div class="merchant-name" id="sidebarMerchantName">Ogegbo Tope</div>
-    </div>
+<header class="gw-topbar">
+    <a class="gw-brand" href="/dashboard">@BL SOVEREIGN <span>GATEWAY</span></a>
+    <nav class="gw-nav">
+        <a href="/dashboard">Dashboard Desk</a>
+        <a href="/vtu-support">Buy Airtime &amp; Data</a>
+        <a class="active" href="/bill-payments">Cable TV &amp; Electricity</a>
+        <a href="/education-support">Education Support</a>
+        <a href="/betting-topup">Betting Topup</a>
+        <a href="/dashboard#newsletter">Newsletter</a>
+        <button type="button" class="gw-pin" onclick="openResetPinModal?.()">Reset PIN</button>
+        <button type="button" class="gw-out" onclick="signOutMerchant()">Sign Out</button>
+    </nav>
+</header>
 
-    <div>
-        <div class="nav-section-title">GENERAL</div>
-        <ul class="nav-list">
-            <li><a class="nav-link" href="/dashboard">Dashboard</a></li>
-            <li><a class="nav-link" href="/dashboard#profile">My Profile</a></li>
-            <li>
-                <button type="button" class="nav-group-btn" onclick="toggleBillSubmenu()">
-                    <span>Bill Payment</span>
-                    <span id="billCaret">▾</span>
-                </button>
-                <ul class="sub-nav" id="billSubmenu">
-                    <li><a class="nav-link" href="/vtu-support?tab=data">Buy Data</a></li>
-                    <li><a class="nav-link" href="/vtu-support?tab=airtime">Buy Airtime</a></li>
-                    <li><a class="nav-link" href="/betting-topup">Bet Funding</a></li>
-                    <li><a class="nav-link" href="/education-support">Exam Checker Pins</a></li>
-                    <li><a class="nav-link active" href="/bill-payments">Cable / Tv Bills</a></li>
-                    <li><a class="nav-link" href="/bill-payments?tab=electricity">Electricity Bills</a></li>
-                </ul>
-            </li>
-            <li><a class="nav-link" href="/dashboard#bulk">Bulk Purchase</a></li>
-            <li><a class="nav-link" href="/education-support">Recharge Cards</a></li>
-            <li><a class="nav-link" href="/dashboard#history">Transaction History</a></li>
-            <li><a class="nav-link" href="/dashboard#commissions">View Commissions</a></li>
-            <li><a class="nav-link" href="/sail">Upgrade Account</a></li>
-            <li><a class="nav-link" href="/dashboard#developers">Developers</a></li>
-            <li><a class="nav-link" href="/dashboard#support">Support</a></li>
-        </ul>
-    </div>
-
-    <button type="button" class="nav-link signout-btn" onclick="signOutMerchant()">Sign Out</button>
-</aside>
-
-<div class="main-shell">
-    <header class="topbar">
-        <div style="display:flex; align-items:center; gap:10px;">
-            <button type="button" class="mobile-toggle" onclick="toggleSidebar()">☰</button>
-            <strong style="font-size:0.95rem;">ALL TIME BUSINESS LTD</strong>
-        </div>
-        <div class="wallet-pill">
-            <span style="color:var(--text-muted);">Wallet Balance:</span>
-            <strong id="walletBalanceTop" style="color:var(--emerald);">₦0.00</strong>
-        </div>
-    </header>
-
-    <main class="content">
-        <div class="page-head">
-            <h1>Cable Subscription</h1>
-            <p>Reliable access to premium entertainment and live channels</p>
+<div class="page-wrap">
+    <div class="card">
+        <div class="brand-header">
+            <h2 id="pageHeading">UTILITY &amp; CABLE TV BILL PAYMENTS</h2>
+            <p id="pageSubheading">ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY</p>
         </div>
 
-        <div class="card">
-            <form id="cableForm">
-                <div class="form-group">
-                    <label for="tvProvider">Select TV Provider *</label>
-                    <select id="tvProvider" onchange="handleProviderChange()" required>
-                        <option value="">-- Select TV Provider --</option>
-                        <option value="showmax">Showmax</option>
-                        <option value="gotv">GOtv</option>
-                        <option value="dstv">DStv</option>
-                        <option value="startimes">StarTimes</option>
-                    </select>
-                </div>
+        <div class="wallet-badge">
+            <div>
+                <span>Gateway Wallet:</span>
+                <strong id="walletBalanceDisplay" style="color:#10b981; margin-left:6px;">₦0.00</strong>
+            </div>
+            <button type="button" class="btn-mini" onclick="refreshWalletIndicator()">Refresh</button>
+        </div>
 
-                <div class="form-group">
-                    <label for="cablePackage">Package *</label>
-                    <select id="cablePackage" onchange="handlePackageChange()" required disabled>
-                        <option value="">-- Select Package --</option>
-                    </select>
-                </div>
+        <form id="billForm">
+            <div class="form-group">
+                <label for="billCategory">Select Bill Category *</label>
+                <select id="billCategory" onchange="handleCategoryChange()" required>
+                    <option value="CABLE">Cable TV Subscriptions (GOtv, DStv, StarTimes, Showmax)</option>
+                    <option value="ELECTRICITY">Electricity Payment (All DisCos)</option>
+                </select>
+            </div>
 
-                <div class="form-group">
-                    <label for="smartCardInput">Smartcard / IUC Number *</label>
-                    <div class="inline-row">
-                        <input type="text" id="smartCardInput" placeholder="Enter Smartcard / IUC number" required>
-                        <button type="button" class="btn-verify" id="verifyBtn" onclick="verifySmartCard()">Verify</button>
-                    </div>
-                    <div class="customer-banner" id="customerBanner"></div>
-                </div>
+            <div class="form-group">
+                <label id="providerLabel" for="providerSelect">Select Cable TV Provider *</label>
+                <select id="providerSelect" onchange="handleProviderChange()" required></select>
+            </div>
 
-                <div class="summary-box">
-                    <span style="color:var(--text-muted);">Total Debit (Bouquet + ₦50 Fee):</span>
-                    <strong id="totalDebitDisplay" style="color:var(--cyan);">₦0.00</strong>
-                </div>
+            <div class="form-group" id="bouquetGroup">
+                <label for="bouquetSelect">Select Package Bouquet *</label>
+                <select id="bouquetSelect" onchange="fetchLiveBouquetPrice()"></select>
+                <span class="price-tag" id="priceNotice">Select a bouquet to load live pricing.</span>
+            </div>
 
-                <button type="submit" class="btn-submit" id="payCableBtn" disabled>Pay Cable Subscription</button>
-            </form>
+            <div class="form-group" id="meterTypeGroup" style="display:none;">
+                <label for="meterTypeSelect">Meter Type *</label>
+                <select id="meterTypeSelect">
+                    <option value="">-- Select Meter Type --</option>
+                    <option value="prepaid">Prepaid</option>
+                    <option value="postpaid">Postpaid</option>
+                </select>
+            </div>
 
-            <div class="corp-card">
-                <div>
-                    <div style="color:var(--cyan); font-weight:700;">Corporate Settlement Account</div>
-                    <div style="color:#e2e8f0; margin-top:2px;">All Time Business Ltd — <strong>GTBank</strong> — <code>3006003043</code></div>
+            <div class="form-group">
+                <label id="targetLabel" for="targetInput">Smartcard / IUC Number *</label>
+                <div class="verify-row">
+                    <input type="text" id="targetInput" placeholder="Enter Smartcard / IUC Number" required>
+                    <button type="button" class="btn-verify" id="verifyBtn" onclick="verifyCustomer()">Verify ID</button>
                 </div>
-                <div style="display:flex; gap:8px;">
-                    <button type="button" class="btn-mini" onclick="syncWalletBalance()">Refresh</button>
-                    <button type="button" class="btn-mini" id="copyCorpBtn" onclick="copyCorporateAccount()">Copy Acct</button>
+                <span class="verify-status" id="verifyStatus"></span>
+            </div>
+
+            <div class="form-group" id="electricityAmountGroup" style="display:none;">
+                <label>Select Amount *</label>
+                <div class="quick-amounts">
+                    <button type="button" class="chip" onclick="selectPresetAmount(1000, this)">₦1,000</button>
+                    <button type="button" class="chip" onclick="selectPresetAmount(1500, this)">₦1,500</button>
+                    <button type="button" class="chip" onclick="selectPresetAmount(2000, this)">₦2,000</button>
+                    <button type="button" class="chip" onclick="selectPresetAmount(5000, this)">₦5,000</button>
+                    <button type="button" class="chip" onclick="selectPresetAmount(10000, this)">₦10,000</button>
+                    <button type="button" class="chip" onclick="selectPresetAmount(20000, this)">₦20,000</button>
                 </div>
             </div>
-        </div>
-    </main>
 
-    <footer class="footer">
-        Copyright © Pairgate 2026. All rights Reserved.
-    </footer>
+            <div class="form-group">
+                <label id="amountLabel" for="amount">Checkout Amount (₦) [Bouquet/Meter Rate + ₦50 Gateway Fee] *</label>
+                <input type="number" id="amount" value="0" min="100" readonly required>
+                <span class="price-tag" id="meterFeeNotice" style="display:none;">Flat ₦50 Gateway Fee applies on Electricity bills.</span>
+            </div>
+
+            <label>Payment Method (Wallet Only)</label>
+            <div class="payment-options">
+                <div class="pay-option active">Gateway Wallet</div>
+            </div>
+
+            <button type="submit" class="btn-submit" id="submitBtn" disabled>Pay Bill</button>
+            <a href="/dashboard" class="back-link">← Back to Dashboard Desk</a>
+        </form>
+    </div>
 </div>
 
-<div class="modal-overlay" id="receiptModal">
+<div class="modal-overlay" id="customModal">
     <div class="modal-box">
-        <h3 style="color:var(--cyan); text-align:center; margin-bottom:12px;">CABLE RECEIPT</h3>
-        <div id="receiptBody" style="font-size:0.88rem; color:#cbd5e1; line-height:1.6;"></div>
-        <div class="modal-actions">
-            <button type="button" class="btn-action" style="background:var(--emerald); color:#fff;" onclick="window.print()">Print</button>
-            <button type="button" class="btn-action" style="background:#334155; color:#fff;" onclick="closeReceipt()">Done</button>
-        </div>
+        <h3 style="color:#38bdf8; margin-bottom:12px;">@BL SOVEREIGN GATEWAY</h3>
+        <div id="modalBody" style="font-size:0.9rem; color:#cbd5e1; line-height:1.5; margin-bottom:12px; text-align:left;"></div>
+        <button type="button" onclick="document.getElementById('customModal').style.display='none'" style="margin-top:8px; padding:8px 22px; background:#0ea5e9; color:#fff; border:none; border-radius:6px; cursor:pointer; font-weight:700;">Close</button>
     </div>
 </div>
 
 <script>
-const FALLBACK_CATALOG = {
-    showmax: [
-        { code: 'showmax-ent-mobile', name: 'Entertainment Mobile 1 Month Voucher', price: 2000 },
-        { code: 'showmax-epl-mobile', name: 'Premier League Mobile 1 Month Voucher', price: 3600 },
-        { code: 'showmax-ent-all', name: 'Entertainment (all Devices) 1 Month Voucher', price: 4500 },
-        { code: 'showmax-ent-epl-mobile', name: 'Entertainment Mobile + Premier League Mobile 1 Month Voucher', price: 6500 },
-        { code: 'showmax-ent-epl-all', name: 'Entertainment (all Devices) + Premier League Mobile - 1 Month Voucher', price: 6500 }
+const PROVIDERS_BY_CATEGORY = {
+    CABLE: [
+        { code: 'dstv', name: 'DStv Subscription' },
+        { code: 'gotv', name: 'GOtv Subscription' },
+        { code: 'startimes', name: 'StarTimes Subscription' },
+        { code: 'showmax', name: 'Showmax Subscription' }
     ],
-    gotv: [
-        { code: 'gotv-smallie-monthly', name: 'Gotv Smallie Monthly', price: 1900 },
-        { code: 'gotv-jinja', name: 'Gotv Jinja Bouquet Month 1', price: 3900 },
-        { code: 'gotv-smallie-quarterly', name: 'Gotv Smallie Quarterly', price: 5100 },
-        { code: 'gotv-jolli', name: 'Gotv Jolli Bouquet Month 1', price: 5800 },
-        { code: 'gotv-max', name: 'Gotv Max Month 1', price: 8500 },
-        { code: 'gotv-supa', name: 'Gotv Supa', price: 11400 },
-        { code: 'gotv-smallie-yearly', name: 'Gotv Smallie Yearly', price: 15000 },
-        { code: 'gotv-supa-plus', name: 'Gotv Supa Plus', price: 16800 }
+    ELECTRICITY: [
+        { code: 'aba', name: 'Aba Electricity - ABA' },
+        { code: 'aedc', name: 'Abuja electricity - AEDC' },
+        { code: 'bedc', name: 'Benin Electricity - BEDC' },
+        { code: 'ekedc', name: 'Eko Electricity - EKEDC (PHCN)' },
+        { code: 'eedc', name: 'Enugu Electricity - EEDC' },
+        { code: 'ibedc', name: 'Ibadan Electricity - IBEDC' },
+        { code: 'ikedc', name: 'Ikeja Electricity - IKEDC (PHCN)' },
+        { code: 'jedc', name: 'Jos Electricity - JEDC' },
+        { code: 'kaedc', name: 'Kaduna Electricity - KAEDC' },
+        { code: 'kedco', name: 'Kano Electricity - KEDCO' },
+        { code: 'phedc', name: 'PortHarcourt Electricity - PHEDC' },
+        { code: 'yedc', name: 'Yola Electricity - YEDC' }
     ]
 };
 
-let loadedPackages = [];
-let selectedPackage = null;
-let verifiedCustomer = '';
-
-function toggleSidebar() {
-    document.getElementById('sidebar').classList.toggle('open');
-}
-
-function toggleBillSubmenu() {
-    const sub = document.getElementById('billSubmenu');
-    const caret = document.getElementById('billCaret');
-    const hidden = sub.style.display === 'none';
-    sub.style.display = hidden ? 'flex' : 'none';
-    caret.textContent = hidden ? '▾' : '▸';
-}
-
-function getMerchant() {
-    try {
-        return JSON.parse(localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession') || '{}');
-    } catch (_) {
-        return {};
-    }
-}
-
-function renderMerchant() {
-    const m = getMerchant();
-    if (m.fullName || m.name) {
-        document.getElementById('sidebarMerchantName').textContent = m.fullName || m.name;
-    }
-    const bal = Number(m.balance ?? 490);
-    document.getElementById('walletBalanceTop').textContent =
-        `₦${bal.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
-}
-
-async function syncWalletBalance() {
-    const m = getMerchant();
-    if (m.phone) {
-        try {
-            const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(m.phone)}?_t=${Date.now()}`, {
-                cache: 'no-store',
-                credentials: 'include'
-            });
-            if (res.ok) {
-                const data = await res.json().catch(() => ({}));
-                if (typeof data.balance !== 'undefined') {
-                    m.balance = Number(data.balance);
-                    localStorage.setItem('activeMerchant', JSON.stringify(m));
-                    localStorage.setItem('merchantSession', JSON.stringify(m));
-                }
-            }
-        } catch (_) {}
-    }
-    renderMerchant();
-}
-
-function copyCorporateAccount() {
-    navigator.clipboard.writeText('3006003043').then(() => {
-        const btn = document.getElementById('copyCorpBtn');
-        btn.textContent = 'Copied';
-        setTimeout(() => { btn.textContent = 'Copy Acct'; }, 1600);
-    });
-}
+const GATEWAY_BILL_FEE = 50;
+let verifiedCustomerName = '';
+let priceHandshakeToken = 0;
 
 function signOutMerchant() {
     localStorage.removeItem('activeMerchant');
@@ -403,179 +216,390 @@ function signOutMerchant() {
     window.location.href = '/login';
 }
 
-async function handleProviderChange() {
-    const provider = document.getElementById('tvProvider').value;
-    const pkgSelect = document.getElementById('cablePackage');
-    selectedPackage = null;
-    verifiedCustomer = '';
-    document.getElementById('customerBanner').style.display = 'none';
-    updateTotalDisplay();
+function getActiveMerchant() {
+    const raw = localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession') || '{}';
+    try { return JSON.parse(raw); } catch (_) { return {}; }
+}
 
-    if (!provider) {
-        pkgSelect.innerHTML = '<option value="">-- Select Package --</option>';
-        pkgSelect.disabled = true;
+function persistMerchantSession(merchant) {
+    const serialized = JSON.stringify(merchant);
+    localStorage.setItem('activeMerchant', serialized);
+    localStorage.setItem('merchantSession', serialized);
+}
+
+function renderWalletBalance(bal) {
+    const el = document.getElementById('walletBalanceDisplay');
+    const num = Number(bal || 0);
+    const fmt = `₦${num.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
+    el.textContent = num <= 0 ? `${fmt} (Empty)` : fmt;
+    el.style.color = num <= 0 ? '#ef4444' : '#10b981';
+}
+
+async function hydrateSessionMerchant() {
+    let merchant = getActiveMerchant();
+    if (merchant.phone) return merchant;
+    try {
+        const res = await fetch('/api/v1/auth/session', { cache: 'no-store', credentials: 'include' });
+        const data = await res.json().catch(() => null);
+        const srv = data?.merchant || data?.user || null;
+        if (res.ok && (data?.status === 'success' || data?.authenticated) && srv?.phone) {
+            merchant = { ...merchant, ...srv };
+            persistMerchantSession(merchant);
+        }
+    } catch (_) {}
+    return merchant;
+}
+
+async function refreshWalletIndicator() {
+    const merchant = await hydrateSessionMerchant();
+    const el = document.getElementById('walletBalanceDisplay');
+    if (!merchant.phone) {
+        el.textContent = 'Not Signed In';
+        el.style.color = '#f59e0b';
         return;
     }
+    renderWalletBalance(merchant.balance || 0);
+    try {
+        const res = await fetch(`/api/v1/merchant/balance/${encodeURIComponent(merchant.phone)}?_t=${Date.now()}`, {
+            cache: 'no-store', credentials: 'include'
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.status === 'success' && data.balance !== undefined) {
+            merchant.balance = data.balance;
+            persistMerchantSession(merchant);
+            renderWalletBalance(data.balance);
+        }
+    } catch (_) {}
+}
 
-    pkgSelect.disabled = true;
-    pkgSelect.innerHTML = '<option value="">Loading packages...</option>';
+function selectPresetAmount(amount, el) {
+    document.querySelectorAll('.chip').forEach((c) => c.classList.remove('active'));
+    if (el) el.classList.add('active');
+    const input = document.getElementById('amount');
+    input.value = Number(amount) + GATEWAY_BILL_FEE;
+    document.getElementById('submitBtn').disabled = !(Number(amount) >= 100);
+}
+
+function stripPriceTagLabel(label) {
+    const raw = String(label || '').trim();
+    return raw.replace(/\s*[-—]\s*[₦N]?\s*[\d,]+(?:\.\d{1,2})?/gi, '').trim() || raw;
+}
+
+function extractPkgPrice(pkg) {
+    const raw = pkg?.price ?? pkg?.amount ?? pkg?.tariff ?? pkg?.rate ?? 0;
+    const num = Number(String(raw).replace(/,/g, ''));
+    return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+function resetBouquetPriceState(message = 'Select a bouquet to load live pricing.') {
+    document.getElementById('amount').value = '0';
+    document.getElementById('priceNotice').textContent = message;
+    if (document.getElementById('billCategory').value === 'CABLE') {
+        document.getElementById('submitBtn').disabled = true;
+    }
+}
+
+async function loadCableBouquets() {
+    const provider = String(document.getElementById('providerSelect').value || 'dstv').trim().toLowerCase();
+    const targetSelect = document.getElementById('bouquetSelect');
+    priceHandshakeToken += 1;
+    resetBouquetPriceState(`Loading ${provider.toUpperCase()} bouquets...`);
+    targetSelect.innerHTML = '<option value="">Loading packages...</option>';
 
     const endpoints = [
         `/api/v1/bills/cabletv/packages?provider=${encodeURIComponent(provider)}&provider_id=${encodeURIComponent(provider)}&_t=${Date.now()}`,
+        `/api/gateway/bills/cabletv/packages?provider_id=${encodeURIComponent(provider)}&provider=${encodeURIComponent(provider)}&_t=${Date.now()}`,
         `/api/v1/bills/cable-packages?provider=${encodeURIComponent(provider)}&provider_id=${encodeURIComponent(provider)}&_t=${Date.now()}`
     ];
 
-    let packages = [];
+    let lastError = 'Bouquet catalog endpoint unavailable.';
     for (const url of endpoints) {
         try {
             const res = await fetch(url, { cache: 'no-store', credentials: 'include' });
-            if (!res.ok) continue;
             const data = await res.json().catch(() => ({}));
-            const list = data.packages || data.data?.packages || data.data || [];
-            if (Array.isArray(list) && list.length) {
-                packages = list;
-                break;
+            if (!res.ok) {
+                lastError = data.message || data.error || `HTTP ${res.status}`;
+                continue;
             }
-        } catch (_) {}
+            const rawList = data.packages || data.data?.packages || data.data || [];
+            if (!Array.isArray(rawList) || !rawList.length) {
+                lastError = data.message || `No active ${provider.toUpperCase()} bouquets returned.`;
+                continue;
+            }
+            targetSelect.innerHTML = '<option value="">-- Select Package --</option>';
+            rawList.forEach((pkg) => {
+                const code = String(pkg.code ?? pkg.package_code ?? pkg.id ?? '').trim();
+                const cleanName = stripPriceTagLabel(pkg.name ?? pkg.label ?? code);
+                const price = extractPkgPrice(pkg);
+                const opt = document.createElement('option');
+                opt.value = code;
+                opt.setAttribute('data-name', cleanName);
+                if (price > 0) opt.setAttribute('data-price', String(price));
+                opt.textContent = price > 0 ? `${cleanName} — ₦${price.toLocaleString('en-NG')}` : cleanName;
+                targetSelect.appendChild(opt);
+            });
+            resetBouquetPriceState('Select a bouquet to load live pricing.');
+            return;
+        } catch (_) {
+            lastError = 'Network error while loading cable bouquets.';
+        }
     }
-
-    if (!packages.length && FALLBACK_CATALOG[provider]) {
-        packages = FALLBACK_CATALOG[provider];
-    }
-
-    loadedPackages = packages.map((item, idx) => ({
-        code: String(item.code ?? item.package_code ?? item.id ?? `pkg-${idx}`),
-        name: String(item.name ?? item.package_name ?? item.title ?? `Package ${idx + 1}`),
-        price: Number(item.price ?? item.amount ?? 0)
-    }));
-
-    pkgSelect.innerHTML = '<option value="">-- Select Package --</option>' +
-        loadedPackages.map((p, idx) =>
-            `<option value="${idx}">${p.name} - ₦${p.price.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</option>`
-        ).join('');
-    pkgSelect.disabled = false;
+    targetSelect.innerHTML = '<option value="">Unable to load packages</option>';
+    resetBouquetPriceState(lastError);
 }
 
-function handlePackageChange() {
-    const idx = document.getElementById('cablePackage').value;
-    selectedPackage = idx !== '' ? loadedPackages[Number(idx)] || null : null;
-    updateTotalDisplay();
-}
+async function fetchLiveBouquetPrice() {
+    const provider = document.getElementById('providerSelect').value || 'dstv';
+    const bouquetSelect = document.getElementById('bouquetSelect');
+    const selected = bouquetSelect.options[bouquetSelect.selectedIndex];
+    const packageCode = selected ? selected.value : '';
+    const token = ++priceHandshakeToken;
 
-function updateTotalDisplay() {
-    const btn = document.getElementById('payCableBtn');
-    const totalEl = document.getElementById('totalDebitDisplay');
-    if (!selectedPackage || !(selectedPackage.price > 0)) {
-        totalEl.textContent = '₦0.00';
-        btn.disabled = true;
-        return;
-    }
-    const total = selectedPackage.price + 50;
-    totalEl.textContent = `₦${total.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
-    btn.disabled = false;
-}
-
-async function verifySmartCard() {
-    const provider = document.getElementById('tvProvider').value;
-    const smartCard = document.getElementById('smartCardInput').value.trim();
-    const banner = document.getElementById('customerBanner');
-    if (!provider || !smartCard) {
-        alert('Select a TV provider and enter a Smartcard / IUC number.');
+    if (!packageCode) {
+        resetBouquetPriceState('Select a bouquet to load live pricing.');
         return;
     }
 
-    const btn = document.getElementById('verifyBtn');
-    btn.disabled = true;
-    btn.textContent = 'Checking...';
+    const cachedPrice = Number(selected.getAttribute('data-price') || 0);
+    if (cachedPrice > 0) {
+        const total = Math.ceil(cachedPrice + GATEWAY_BILL_FEE);
+        document.getElementById('amount').value = total;
+        document.getElementById('priceNotice').textContent =
+            `Bouquet Rate: ₦${cachedPrice.toLocaleString('en-NG')} + ₦${GATEWAY_BILL_FEE} Fee = ₦${total.toLocaleString('en-NG')}`;
+        document.getElementById('submitBtn').disabled = false;
+        return;
+    }
+
+    document.getElementById('submitBtn').disabled = true;
+    document.getElementById('priceNotice').textContent = 'Syncing live bouquet price...';
     try {
-        const res = await fetch('/api/gateway/bills/cabletv/verify', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({ provider_id: provider, smart_card_number: smartCard })
+        const res = await fetch(
+            `/api/v1/bills/cable-package-price?provider=${encodeURIComponent(provider)}&packageCode=${encodeURIComponent(packageCode)}&_t=${Date.now()}`,
+            { cache: 'no-store', credentials: 'include' }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (token !== priceHandshakeToken) return;
+        const basePrice = Number(data.amount || data.price || 0);
+        if (!res.ok || !(basePrice > 0)) {
+            document.getElementById('submitBtn').disabled = true;
+            document.getElementById('priceNotice').textContent = data.message || 'Live price unavailable.';
+            return;
+        }
+        const total = Math.ceil(basePrice + GATEWAY_BILL_FEE);
+        selected.setAttribute('data-price', String(basePrice));
+        document.getElementById('amount').value = total;
+        document.getElementById('submitBtn').disabled = false;
+        document.getElementById('priceNotice').textContent =
+            `Live Bouquet Rate: ₦${basePrice.toLocaleString('en-NG')} + ₦${GATEWAY_BILL_FEE} Fee = ₦${total.toLocaleString('en-NG')}`;
+    } catch (_) {
+        if (token !== priceHandshakeToken) return;
+        document.getElementById('priceNotice').textContent = 'Network error while checking live price.';
+    }
+}
+
+function handleCategoryChange() {
+    const cat = document.getElementById('billCategory').value;
+    const providerSelect = document.getElementById('providerSelect');
+    const bouquetSelect = document.getElementById('bouquetSelect');
+    const meterTypeSelect = document.getElementById('meterTypeSelect');
+    const amountInput = document.getElementById('amount');
+
+    verifiedCustomerName = '';
+    document.getElementById('verifyStatus').textContent = '';
+    providerSelect.innerHTML = '<option value="">-- Select --</option>';
+
+    (PROVIDERS_BY_CATEGORY[cat] || PROVIDERS_BY_CATEGORY.CABLE).forEach((item) => {
+        const opt = document.createElement('option');
+        opt.value = item.code;
+        opt.textContent = item.name;
+        providerSelect.appendChild(opt);
+    });
+
+    if (cat === 'CABLE') {
+        document.getElementById('pageHeading').textContent = 'CABLE SUBSCRIPTION';
+        document.getElementById('pageSubheading').textContent = 'RELIABLE ACCESS TO PREMIUM ENTERTAINMENT AND LIVE CHANNELS';
+        document.getElementById('providerLabel').textContent = 'Select TV Provider *';
+        document.getElementById('bouquetGroup').style.display = 'block';
+        bouquetSelect.required = true;
+        document.getElementById('meterTypeGroup').style.display = 'none';
+        meterTypeSelect.required = false;
+        document.getElementById('electricityAmountGroup').style.display = 'none';
+        document.getElementById('meterFeeNotice').style.display = 'none';
+        document.getElementById('targetLabel').textContent = 'Smartcard / IUC Number *';
+        document.getElementById('targetInput').placeholder = 'Enter Smartcard / IUC number';
+        amountInput.readOnly = true;
+        amountInput.value = '0';
+        document.getElementById('submitBtn').textContent = 'Pay Cable Subscription';
+        document.getElementById('submitBtn').disabled = true;
+    } else {
+        document.getElementById('pageHeading').textContent = 'ELECTRICITY PAYMENT';
+        document.getElementById('pageSubheading').textContent = 'INSTANT, SECURE PAYMENTS FOR UNINTERRUPTED POWER SUPPLY';
+        document.getElementById('providerLabel').textContent = 'Disco Company *';
+        document.getElementById('bouquetGroup').style.display = 'none';
+        bouquetSelect.required = false;
+        document.getElementById('meterTypeGroup').style.display = 'block';
+        meterTypeSelect.required = true;
+        document.getElementById('electricityAmountGroup').style.display = 'block';
+        document.getElementById('meterFeeNotice').style.display = 'block';
+        document.getElementById('targetLabel').textContent = 'Meter Number *';
+        document.getElementById('targetInput').placeholder = 'Enter 11 or 13-digit Meter Number';
+        amountInput.readOnly = false;
+        amountInput.value = '1050';
+        document.querySelectorAll('.chip').forEach((c, i) => c.classList.toggle('active', i === 0));
+        document.getElementById('submitBtn').textContent = 'Pay Electricity Bill';
+        document.getElementById('submitBtn').disabled = false;
+    }
+}
+
+function handleProviderChange() {
+    verifiedCustomerName = '';
+    document.getElementById('verifyStatus').textContent = '';
+    if (document.getElementById('billCategory').value === 'CABLE' && document.getElementById('providerSelect').value) {
+        loadCableBouquets();
+    }
+}
+
+async function verifyCustomer() {
+    const category = document.getElementById('billCategory').value;
+    const providerCode = document.getElementById('providerSelect').value;
+    const targetInput = document.getElementById('targetInput').value.trim();
+    const meterType = document.getElementById('meterTypeSelect').value === 'postpaid' ? 'postpaid' : 'prepaid';
+    const statusEl = document.getElementById('verifyStatus');
+    const btn = document.getElementById('verifyBtn');
+
+    if (!providerCode || !targetInput) {
+        statusEl.style.color = '#ef4444';
+        statusEl.textContent = 'Select a provider and enter an ID/Meter number first.';
+        return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = 'Verifying...';
+    statusEl.style.color = '#38bdf8';
+    statusEl.textContent = 'Checking customer record...';
+
+    const url = category === 'CABLE'
+        ? '/api/gateway/bills/cabletv/verify'
+        : '/api/gateway/bills/electricity/verify';
+    const body = category === 'CABLE'
+        ? { provider_id: providerCode, smart_card_number: targetInput }
+        : { provider_id: providerCode, meter_number: targetInput, meter_type: meterType };
+
+    try {
+        const res = await fetch(url, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            credentials: 'include', body: JSON.stringify(body)
         });
         const data = await res.json().catch(() => ({}));
-        verifiedCustomer = data.customerName || data.customer_name || data.name || 'Verified Subscriber';
-        banner.textContent = `Verified: ${verifiedCustomer} (${smartCard})`;
-        banner.style.display = 'block';
+        const v = data.verification || data.data || data;
+        const name = v.customerName || v.customer_name || v.accountName || v.name || '';
+        if (res.ok && name) {
+            verifiedCustomerName = name;
+            statusEl.style.color = '#10b981';
+            statusEl.textContent = `Verified: ${name}`;
+        } else {
+            verifiedCustomerName = '';
+            statusEl.style.color = '#ef4444';
+            statusEl.textContent = data.message || data.error || 'Verification failed.';
+        }
     } catch (_) {
-        banner.textContent = 'Could not verify smartcard right now.';
-        banner.style.display = 'block';
+        statusEl.style.color = '#ef4444';
+        statusEl.textContent = 'Verification network error.';
     } finally {
         btn.disabled = false;
-        btn.textContent = 'Verify';
+        btn.textContent = 'Verify ID';
     }
 }
 
-document.getElementById('cableForm').addEventListener('submit', async (e) => {
+function showModal(html) {
+    document.getElementById('modalBody').innerHTML = html;
+    document.getElementById('customModal').style.display = 'flex';
+}
+
+document.getElementById('billForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const provider = document.getElementById('tvProvider').value;
-    const smartCard = document.getElementById('smartCardInput').value.trim();
-    const merchant = getMerchant();
+    const category = document.getElementById('billCategory').value;
+    const providerSelect = document.getElementById('providerSelect');
+    const providerCode = providerSelect.value;
+    const providerName = providerSelect.options[providerSelect.selectedIndex]?.text || providerCode;
+    const targetInput = document.getElementById('targetInput').value.trim();
+    const totalAmount = Number(document.getElementById('amount').value || 0);
+    const providerAmount = Math.max(0, totalAmount - GATEWAY_BILL_FEE);
+    const merchant = await hydrateSessionMerchant();
 
     if (!merchant.phone) {
-        alert('Please sign in first to pay from your wallet.');
+        showModal('<p style="color:#ef4444;font-weight:700;">Please sign in to pay from your Gateway Wallet.</p>');
         return;
     }
-    if (!provider || !selectedPackage || !smartCard) return;
+    if (!providerCode || !targetInput || !(providerAmount > 0)) return;
 
-    const btn = document.getElementById('payCableBtn');
+    const btn = document.getElementById('submitBtn');
+    const origText = btn.textContent;
     btn.disabled = true;
     btn.textContent = 'Processing...';
 
-    const reference = `BLSG-CBL-${Date.now()}`;
+    const reference = `BLSG-BILL-${Date.now()}`;
+    const meterType = document.getElementById('meterTypeSelect').value === 'postpaid' ? 'postpaid' : 'prepaid';
+    const bouquetSelect = document.getElementById('bouquetSelect');
+    const packageCode = bouquetSelect.value;
+    const serviceTitle = category === 'CABLE'
+        ? (bouquetSelect.options[bouquetSelect.selectedIndex]?.getAttribute('data-name') || providerName)
+        : `${providerName} (${meterType})`;
+
+    const url = category === 'CABLE'
+        ? '/api/gateway/bills/cabletv/pay'
+        : '/api/gateway/bills/electricity/pay';
+    const payload = category === 'CABLE'
+        ? { payerPhone: merchant.phone, merchantPhone: merchant.phone, reference, provider_id: providerCode, package_code: packageCode, smart_card_number: targetInput, amount: providerAmount }
+        : { payerPhone: merchant.phone, merchantPhone: merchant.phone, reference, provider_id: providerCode, meter_number: targetInput, meter_type: meterType, amount: providerAmount };
+
     try {
-        const res = await fetch('/api/gateway/bills/cabletv/pay', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({
-                payerPhone: merchant.phone,
-                merchantPhone: merchant.phone,
-                reference,
-                provider_id: provider,
-                package_code: selectedPackage.code,
-                smart_card_number: smartCard,
-                amount: selectedPackage.price
-            })
+        const res = await fetch(url, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            credentials: 'include', body: JSON.stringify(payload)
         });
         const data = await res.json().catch(() => ({}));
+        const tx = data.transaction || {};
+
+        if (data.newBalance !== undefined) {
+            merchant.balance = Number(data.newBalance);
+            persistMerchantSession(merchant);
+            renderWalletBalance(data.newBalance);
+        } else {
+            await refreshWalletIndicator();
+        }
 
         if (res.ok && data.status === 'success') {
-            if (typeof data.newBalance !== 'undefined') {
-                merchant.balance = Number(data.newBalance);
-                localStorage.setItem('activeMerchant', JSON.stringify(merchant));
-                localStorage.setItem('merchantSession', JSON.stringify(merchant));
-                renderMerchant();
-            }
-            document.getElementById('receiptBody').innerHTML = `
-                <p><strong>Status:</strong> <span style="color:#10b981;">SUCCESS</span></p>
-                <p><strong>Provider:</strong> ${provider.toUpperCase()}</p>
-                <p><strong>Package:</strong> ${selectedPackage.name}</p>
-                <p><strong>Smartcard / IUC:</strong> ${smartCard}</p>
-                <p><strong>Amount:</strong> ₦${Number(selectedPackage.price).toLocaleString('en-NG', { minimumFractionDigits: 2 })} (+₦50 fee)</p>
-                <p><strong>Reference:</strong> ${data.orderRef || reference}</p>
-            `;
-            document.getElementById('receiptModal').style.display = 'flex';
+            const token = tx.token || data.token || '';
+            showModal(`
+                <div style="background:#0f172a;padding:14px;border-radius:10px;border:1px solid #10b981;">
+                    <p style="color:#10b981;font-weight:800;margin-bottom:6px;">PAYMENT SUCCESSFUL</p>
+                    <p><strong>Service:</strong> ${serviceTitle}</p>
+                    <p><strong>Account / Meter:</strong> ${targetInput}</p>
+                    ${verifiedCustomerName ? `<p><strong>Customer:</strong> ${verifiedCustomerName}</p>` : ''}
+                    ${token ? `<p style="color:#38bdf8;font-weight:700;margin:6px 0;">Token: <code>${token}</code></p>` : ''}
+                    <p><strong>Debited from Wallet:</strong> ₦${totalAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
+                    <p style="font-size:0.78rem;color:#94a3b8;">Ref: ${tx.reference || data.orderRef || reference}</p>
+                </div>
+            `);
         } else {
-            alert(data.message || 'Cable payment failed.');
+            const refunded = tx.refunded ? ' (Wallet auto-refunded)' : '';
+            showModal(`<p style="color:#ef4444;font-weight:700;">${data.message || 'Bill payment failed.'}${refunded}</p>`);
         }
     } catch (_) {
-        alert('Network error completing cable payment.');
+        showModal('<p style="color:#ef4444;font-weight:700;">Network error completing bill payment.</p>');
     } finally {
         btn.disabled = false;
-        btn.textContent = 'Pay Cable Subscription';
-        updateTotalDisplay();
+        btn.textContent = origText;
     }
 });
 
-function closeReceipt() {
-    document.getElementById('receiptModal').style.display = 'none';
-}
-
 window.addEventListener('DOMContentLoaded', async () => {
-    renderMerchant();
-    await syncWalletBalance();
+    const params = new URLSearchParams(window.location.search);
+    const catSelect = document.getElementById('billCategory');
+    catSelect.value = params.get('tab') === 'electricity' ? 'ELECTRICITY' : 'CABLE';
+    handleCategoryChange();
+    await refreshWalletIndicator();
 });
 </script>
 </body>
