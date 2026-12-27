@@ -104,7 +104,7 @@
                 <span>Gateway Wallet:</span>
                 <strong id="walletBalanceDisplay" style="color:#10b981; margin-left:6px;">₦0.00</strong>
             </div>
-            <button type="button" class="btn-mini" onclick="refreshWalletIndicator()">Refresh</button>
+            <button type="button" class="btn-mini" onclick="refreshCorporateVaAndBalance()">Refresh</button>
         </div>
 
         <form id="billForm">
@@ -272,6 +272,10 @@ async function refreshWalletIndicator() {
     } catch (_) {}
 }
 
+async function refreshCorporateVaAndBalance() {
+    await refreshWalletIndicator();
+}
+
 function selectPresetAmount(amount, el) {
     document.querySelectorAll('.chip').forEach((c) => c.classList.remove('active'));
     if (el) el.classList.add('active');
@@ -307,9 +311,9 @@ async function loadCableBouquets() {
     targetSelect.innerHTML = '<option value="">Loading packages...</option>';
 
     const endpoints = [
-        `/api/v1/bills/cabletv/packages?provider=${encodeURIComponent(provider)}&provider_id=${encodeURIComponent(provider)}&_t=${Date.now()}`,
         `/api/gateway/bills/cabletv/packages?provider_id=${encodeURIComponent(provider)}&provider=${encodeURIComponent(provider)}&_t=${Date.now()}`,
-        `/api/v1/bills/cable-packages?provider=${encodeURIComponent(provider)}&provider_id=${encodeURIComponent(provider)}&_t=${Date.now()}`
+        `/api/v1/bills/cable-packages?provider=${encodeURIComponent(provider)}&provider_id=${encodeURIComponent(provider)}&_t=${Date.now()}`,
+        `/api/v1/bills/cabletv/packages?provider=${encodeURIComponent(provider)}&provider_id=${encodeURIComponent(provider)}&_t=${Date.now()}`
     ];
 
     let lastError = 'Bouquet catalog endpoint unavailable.';
@@ -317,11 +321,11 @@ async function loadCableBouquets() {
         try {
             const res = await fetch(url, { cache: 'no-store', credentials: 'include' });
             const data = await res.json().catch(() => ({}));
+            const rawList = data.packages || data.data?.packages || data.data || [];
             if (!res.ok) {
                 lastError = data.message || data.error || `HTTP ${res.status}`;
                 continue;
             }
-            const rawList = data.packages || data.data?.packages || data.data || [];
             if (!Array.isArray(rawList) || !rawList.length) {
                 lastError = data.message || `No active ${provider.toUpperCase()} bouquets returned.`;
                 continue;
@@ -560,16 +564,14 @@ document.getElementById('billForm').addEventListener('submit', async (e) => {
         });
         const data = await res.json().catch(() => ({}));
         const tx = data.transaction || {};
-
-        if (data.newBalance !== undefined) {
-            merchant.balance = Number(data.newBalance);
-            persistMerchantSession(merchant);
-            renderWalletBalance(data.newBalance);
-        } else {
-            await refreshWalletIndicator();
-        }
+        await refreshCorporateVaAndBalance();
 
         if (res.ok && data.status === 'success') {
+            if (data.newBalance !== undefined) {
+                merchant.balance = Number(data.newBalance);
+                persistMerchantSession(merchant);
+                renderWalletBalance(data.newBalance);
+            }
             const token = tx.token || data.token || '';
             showModal(`
                 <div style="background:#0f172a;padding:14px;border-radius:10px;border:1px solid #10b981;">
