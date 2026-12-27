@@ -6709,9 +6709,15 @@ function registerPairgateRoutes(app, ledgerStore) {
 }
 
 // =========================================================================
+// REGISTER PAIRGATE RAIL ROUTES (MUST COME BEFORE 404 CATCH-ALL)
+// =========================================================================
+if (typeof registerPairgateRoutes === 'function') {
+    registerPairgateRoutes(app, typeof ledgerStore !== 'undefined' ? ledgerStore : global.ledgerStore);
+}
+
+// =========================================================================
 // PAGE ROUTES, HEALTH CHECK, 404 & ERROR MIDDLEWARE + SERVER STARTUP
 // =========================================================================
-
 app.get(['/private', '/private.html'], serveModuleFile('private.html'));
 app.get(['/login', '/login.html', '/signin', '/signin.html'], serveModuleFile('login.html', 'index.html'));
 app.get(['/credit-support', '/credit-support.html'], serveModuleFile('credit-support.html', 'index.html'));
@@ -6759,6 +6765,7 @@ app.get(['/health', '/api/health', '/api/v1/health'], (req, res) => {
     });
 });
 
+// Single 404 Catch-All (must stay last before error middleware)
 app.use((req, res) => {
     return res.status(404).json({
         status: 'error',
@@ -6766,22 +6773,7 @@ app.use((req, res) => {
     });
 });
 
-app.use((err, req, res, next) => {
-    console.error('❌ Unhandled Server Error:', err.message || err);
-    if (res.headersSent) return next(err);
-    return res.status(500).json({
-        status: 'error',
-        message: 'Internal server error.'
-    });
-});
-
-app.use((req, res) => {
-    return res.status(404).json({
-        status: 'error',
-        message: `Route ${req.method} ${req.originalUrl} not found.`
-    });
-});
-
+// Single 500 Error Handler
 app.use((err, req, res, next) => {
     console.error('❌ Unhandled Server Error:', err.message || err);
     if (res.headersSent) return next(err);
