@@ -6758,67 +6758,95 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 // REGISTER PAIRGATE RAIL ROUTES (MUST COME BEFORE 404 CATCH-ALL)
 // =========================================================================
 (() => {
-  const rawStore =
-    typeof ledgerStore !== 'undefined' ? ledgerStore : global.ledgerStore;
+  const expressApp = typeof app !== 'undefined' ? app : globalThis.app;
+  if (!expressApp || typeof expressApp.get !== 'function') {
+    console.warn('⚠️ PairGate rail routes NOT registered: Express app unavailable');
+    return;
+  }
 
-  const fallbackLedger = createTreasuryLedgerBridge(app) || {
-    getWallet: async (phone) => {
-      if (typeof rawStore?.getWallet === 'function') return rawStore.getWallet(phone);
-      if (typeof getWallet === 'function') return getWallet(phone);
-      if (typeof global?.getWallet === 'function') return global.getWallet(phone);
-      return null;
-    },
-    debitWallet: async (phone, amount, reference, meta) => {
-      if (typeof rawStore?.debitWallet === 'function') return rawStore.debitWallet(phone, amount, reference, meta);
-      if (typeof debitWallet === 'function') return debitWallet(phone, amount, reference, meta);
-      if (typeof global?.debitWallet === 'function') return global.debitWallet(phone, amount, reference, meta);
-      return { ok: false, error: 'Ledger wallet store not initialized' };
-    },
-    creditWallet: async (phone, amount, reference, meta) => {
-      if (typeof rawStore?.creditWallet === 'function') return rawStore.creditWallet(phone, amount, reference, meta);
-      if (typeof creditWallet === 'function') return creditWallet(phone, amount, reference, meta);
-      if (typeof global?.creditWallet === 'function') return global.creditWallet(phone, amount, reference, meta);
-      return { ok: false, error: 'Ledger credit helper unavailable' };
-    },
-    getVirtualAccount: (phone) =>
-      rawStore?.getVirtualAccount?.(phone) ??
-      (typeof getVirtualAccount === 'function' ? getVirtualAccount(phone) : null),
-    getTransaction: (reference) =>
-      rawStore?.getTransaction?.(reference) ??
-      (typeof getTransaction === 'function' ? getTransaction(reference) : null),
-    reconcileReversal: (reference, event) =>
-      rawStore?.reconcileReversal?.(reference, event) ??
-      (typeof reconcileReversal === 'function' ? reconcileReversal(reference, event) : null),
-    reconcileSuccess: (reference, event) =>
-      rawStore?.reconcileSuccess?.(reference, event) ??
-      (typeof reconcileSuccess === 'function' ? reconcileSuccess(reference, event) : null)
+  const rail = globalThis.__BLSG_PAIRGATE_RAIL__ || {};
+  const registerFn =
+    typeof registerPairgateRoutes === 'function'
+      ? registerPairgateRoutes
+      : rail.registerPairgateRoutes;
+  const bridgeFn =
+    typeof createTreasuryLedgerBridge === 'function'
+      ? createTreasuryLedgerBridge
+      : rail.createTreasuryLedgerBridge;
+
+  if (typeof registerFn !== 'function') {
+    console.warn('⚠️ PairGate rail routes NOT registered: registerPairgateRoutes missing');
+    return;
+  }
+
+  const rawStore =
+    (typeof ledgerStore !== 'undefined' && ledgerStore) ||
+    globalThis.ledgerStore ||
+    expressApp.locals?.ledgerStore ||
+    null;
+
+  const treasuryBridge = typeof bridgeFn === 'function' ? bridgeFn(expressApp) : null;
+
+  const pickStoreMethod = (store, globalName, name) => {
+    if (typeof store?.[name] === 'function') return store[name].bind(store);
+    if (typeof treasuryBridge?.[name] === 'function') return treasuryBridge[name].bind(treasuryBridge);
+    if (typeof globalThis[globalName] === 'function') return globalThis[globalName];
+    return null;
   };
 
-  if (typeof registerPairgateRoutes === 'function' && typeof app !== 'undefined' && app && typeof app.get === 'function') {
-    const effectiveStore = rawStore || fallbackLedger;
-    global.ledgerStore = effectiveStore;
-    if (app.locals) app.locals.ledgerStore = effectiveStore;
-    registerPairgateRoutes(app, effectiveStore);
-    console.log('✅ PairGate rail routes registered', {
-      hasStoreGetWallet: typeof effectiveStore?.getWallet === 'function',
-      hasStoreDebitWallet: typeof effectiveStore?.debitWallet === 'function',
-      treasuryBridgeActive: Boolean(app.locals?.treasuryLedgerStore)
-    });
+  const fallbackLedger = treasuryBridge || {
+    getWallet: async (phone) => {
+      const fn = pickStoreMethod(rawStore, 'getWallet', 'getWallet');
+      return fn ? fn(phone) : null;
+    },
+    debitWallet: async (phone, amount, reference, meta) => {
+      const fn = pickStoreMethod(rawStore, 'debitWallet', 'debitWallet');
+      return fn ? fn(phone, amount, reference, meta) : { ok: false, error: 'Ledger wallet store not initialized' };
+    },
+    creditWallet: async (phone, amount, reference, meta) => {
+      const fn = pickStoreMethod(rawStore, 'creditWallet', 'creditWallet');
+      return fn ? fn(phone, amount, reference, meta) : { ok: false, error: 'Ledger credit helper unavailable' };
+    },
+    getVirtualAccount: (phone) => pickStoreMethod(rawStore, 'getVirtualAccount', 'getVirtualAccount')?.(phone) ?? null,
+    getTransaction: (reference) => pickStoreMethod(rawStore, 'getTransaction', 'getTransaction')?.(reference) ?? null,
+    reconcileReversal: (reference, event) =>
+      pickStoreMethod(rawStore, 'reconcileReversal', 'reconcileReversal')?.(reference, event) ?? null,
+    reconcileSuccess: (reference, event) =>
+      pickStoreMethod(rawStore, 'reconcileSuccess', 'reconcileSuccess')?.(reference, event) ?? null
+  };
+
+  const hasWalletMethods =
+    typeof rawStore?.getWallet === 'function' && typeof rawStore?.debitWallet === 'function';
+  const effectiveStore = hasWalletMethods ? rawStore : fallbackLedger;
+
+  globalThis.ledgerStore = effectiveStore;
+  if (expressApp.locals) {
+    expressApp.locals.ledgerStore = effectiveStore;
   }
+
+  registerFn(expressApp, effectiveStore);
+
+  console.log('✅ PairGate rail routes registered', {
+    hasStoreGetWallet: typeof effectiveStore?.getWallet === 'function',
+    hasStoreDebitWallet: typeof effectiveStore?.debitWallet === 'function',
+    treasuryBridgeActive: Boolean(expressApp.locals?.treasuryLedgerStore)
+  });
 })();
 
 // =========================================================================
 // PAIRGATE RAIL + TREASURY BRIDGE (SINGLE IDEMPOTENT BLOCK)
 // =========================================================================
 (() => {
+  const expressApp = typeof app !== 'undefined' ? app : globalThis.app;
+
   if (globalThis.__BLSG_PAIRGATE_RAIL__) {
     const existing = globalThis.__BLSG_PAIRGATE_RAIL__;
-    if (typeof app !== 'undefined' && app && typeof app.get === 'function') {
+    if (expressApp && typeof expressApp.get === 'function') {
       const store =
         (typeof ledgerStore !== 'undefined' && ledgerStore) ||
-        global.ledgerStore ||
-        app.locals?.ledgerStore;
-      existing.registerPairgateRoutes(app, store);
+        globalThis.ledgerStore ||
+        expressApp.locals?.ledgerStore;
+      existing.registerPairgateRoutes(expressApp, store);
     }
     return;
   }
@@ -6946,7 +6974,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     return map[key] || key;
   };
 
-  const createTreasuryLedgerBridge = (expressApp) => {
+  const createTreasuryLedgerBridge = (targetApp) => {
     const canUseTreasury =
       typeof treasuryReadJsonSafe === 'function' &&
       typeof treasuryWriteJsonAtomic === 'function' &&
@@ -7061,25 +7089,25 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
       }
     };
 
-    if (expressApp?.locals) expressApp.locals.treasuryLedgerStore = bridge;
-    if (!global.ledgerStore) global.ledgerStore = bridge;
+    if (targetApp?.locals) targetApp.locals.treasuryLedgerStore = bridge;
+    if (!globalThis.ledgerStore) globalThis.ledgerStore = bridge;
     return bridge;
   };
 
-  const getLedgerAdapter = (ledgerStore, expressApp) => {
-    const bridge = expressApp?.locals?.treasuryLedgerStore || createTreasuryLedgerBridge(expressApp);
+  const getLedgerAdapter = (ledgerStore, targetApp) => {
+    const bridge = targetApp?.locals?.treasuryLedgerStore || createTreasuryLedgerBridge(targetApp);
     const candidate =
       ledgerStore ||
-      expressApp?.locals?.ledgerStore ||
-      global.ledgerStore ||
-      expressApp?.__pairgateStore ||
+      targetApp?.locals?.ledgerStore ||
+      globalThis.ledgerStore ||
+      targetApp?.__pairgateStore ||
       bridge ||
       {};
     const pickFn = (name) => {
       if (typeof candidate?.[name] === 'function') return candidate[name].bind(candidate);
       if (typeof bridge?.[name] === 'function') return bridge[name].bind(bridge);
-      if (typeof expressApp?.locals?.[name] === 'function') return expressApp.locals[name].bind(expressApp.locals);
-      if (typeof global?.[name] === 'function') return global[name];
+      if (typeof targetApp?.locals?.[name] === 'function') return targetApp.locals[name].bind(targetApp.locals);
+      if (typeof globalThis[name] === 'function') return globalThis[name];
       return null;
     };
 
@@ -7175,9 +7203,9 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     feeAmount,
     dispatchFn,
     ledgerStore,
-    app: expressApp
+    app: targetApp
   }) => {
-    const store = getLedgerAdapter(ledgerStore, expressApp);
+    const store = getLedgerAdapter(ledgerStore, targetApp);
     const totalDebit = Number(debitAmount) + Number(feeAmount || 0);
     if (!merchantPhone || !(Number(debitAmount) > 0) || !(totalDebit > 0)) {
       return { ok: false, status: 400, error: 'Invalid merchant or debit amount' };
@@ -7254,23 +7282,23 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     }
   };
 
-  const registerPairgateRoutes = (expressApp, ledgerStore) => {
-    if (!expressApp) return;
+  const registerPairgateRoutes = (targetApp, ledgerStore) => {
+    if (!targetApp || typeof targetApp.get !== 'function') return;
 
-    const bridge = createTreasuryLedgerBridge(expressApp);
-    const incoming = getLedgerAdapter(ledgerStore || bridge, expressApp);
-    expressApp.__pairgateStore = Object.assign(expressApp.__pairgateStore || {}, incoming);
+    const bridge = createTreasuryLedgerBridge(targetApp);
+    const incoming = getLedgerAdapter(ledgerStore || bridge, targetApp);
+    targetApp.__pairgateStore = Object.assign(targetApp.__pairgateStore || {}, incoming);
     if (ledgerStore) {
-      global.ledgerStore = ledgerStore;
-      if (expressApp.locals) expressApp.locals.ledgerStore = ledgerStore;
+      globalThis.ledgerStore = ledgerStore;
+      if (targetApp.locals) targetApp.locals.ledgerStore = ledgerStore;
     }
 
-    if (expressApp.__pairgateRoutesRegistered) return;
-    expressApp.__pairgateRoutesRegistered = true;
+    if (targetApp.__pairgateRoutesRegistered) return;
+    targetApp.__pairgateRoutesRegistered = true;
 
-    const getStore = () => getLedgerAdapter(expressApp.__pairgateStore, expressApp);
+    const getStore = () => getLedgerAdapter(targetApp.__pairgateStore, targetApp);
 
-    expressApp.get('/api/v1/merchant/corporate-va', async (req, res) => {
+    targetApp.get('/api/v1/merchant/corporate-va', async (req, res) => {
       const store = getStore();
       const phone = resolveMerchantPhone(req, req.query || {});
       const merchantVa = phone ? await store.getVirtualAccount?.(phone) : null;
@@ -7284,7 +7312,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
       });
     });
 
-    expressApp.get('/api/v1/epin/price', async (req, res) => {
+    targetApp.get('/api/v1/epin/price', async (req, res) => {
       const board = String(req.query.board || req.query.examType || '').trim().toUpperCase();
       const pkg = String(req.query.package || req.query.packageCode || '').trim().toLowerCase();
       if (board === 'JAMB') return res.status(422).json({ status: 'error', message: 'This e-PIN option is currently unavailable' });
@@ -7300,7 +7328,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
       return res.json({ status: 'success', board, package: pkg, price, fee: PAIRGATE_CONFIG.epinFeeNgn });
     });
 
-    expressApp.post('/api/v1/epin/verify-jamb', (_req, res) =>
+    targetApp.post('/api/v1/epin/verify-jamb', (_req, res) =>
       res.status(422).json({ status: 'error', message: 'JAMB verification is currently unavailable' })
     );
 
@@ -7324,7 +7352,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
           debitAmount: amount,
           feeAmount,
           ledgerStore: store,
-          app: expressApp,
+          app: targetApp,
           dispatchFn: async () => ({ ok: true, data: { mode: 'LOCAL_LEDGER', note: body.note || '', phone: body.phone || '' } })
         });
         return res.status(result.status).json({
@@ -7352,7 +7380,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         debitAmount: livePrice,
         feeAmount: PAIRGATE_CONFIG.epinFeeNgn,
         ledgerStore: store,
-        app: expressApp,
+        app: targetApp,
         dispatchFn: async () => {
           const vend = await pairgateRequest('/epin/vend', {
             method: 'POST',
@@ -7376,8 +7404,8 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
       });
     };
 
-    expressApp.post('/api/gateway/education/epin', handleEpinVend);
-    expressApp.post('/api/v1/education/purchase', handleEpinVend);
+    targetApp.post('/api/gateway/education/epin', handleEpinVend);
+    targetApp.post('/api/v1/education/purchase', handleEpinVend);
 
     const handleCablePackages = async (req, res) => {
       const providerId = normalizeCableProvider(req.query.provider_id || req.query.provider || 'dstv');
@@ -7386,12 +7414,12 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
       return res.json({ status: 'success', provider_id: providerId, packages: result.packages, fallback: result.fallback });
     };
 
-    expressApp.get('/api/gateway/bills/cabletv/packages', handleCablePackages);
-    expressApp.get('/api/gateway/bills/cable-packages', handleCablePackages);
-    expressApp.get('/api/v1/bills/cabletv/packages', handleCablePackages);
-    expressApp.get('/api/v1/bills/cable-packages', handleCablePackages);
+    targetApp.get('/api/gateway/bills/cabletv/packages', handleCablePackages);
+    targetApp.get('/api/gateway/bills/cable-packages', handleCablePackages);
+    targetApp.get('/api/v1/bills/cabletv/packages', handleCablePackages);
+    targetApp.get('/api/v1/bills/cable-packages', handleCablePackages);
 
-    expressApp.get('/api/v1/bills/cable-package-price', async (req, res) => {
+    targetApp.get('/api/v1/bills/cable-package-price', async (req, res) => {
       const providerId = normalizeCableProvider(req.query.provider || req.query.provider_id || 'dstv');
       const packageCode = String(req.query.packageCode || req.query.package_code || '').trim();
       const result = await fetchCablePackagesUpstream(providerId);
@@ -7422,9 +7450,9 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
       return res.status(upstream.ok ? 200 : upstream.status || 502).json({ ...upstream.data, verified: Boolean(upstream.ok && customerName), customerName });
     };
 
-    expressApp.post('/api/gateway/bills/cabletv/verify', handleCableVerify);
-    expressApp.post('/api/gateway/bills/electricity/verify', handleElectricityVerify);
-    expressApp.post('/api/v1/bills/verify', async (req, res) =>
+    targetApp.post('/api/gateway/bills/cabletv/verify', handleCableVerify);
+    targetApp.post('/api/gateway/bills/electricity/verify', handleElectricityVerify);
+    targetApp.post('/api/v1/bills/verify', async (req, res) =>
       String(req.body?.category || '').toUpperCase() === 'ELECTRICITY' ? handleElectricityVerify(req, res) : handleCableVerify(req, res)
     );
 
@@ -7446,7 +7474,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         debitAmount: amount,
         feeAmount: PAIRGATE_CONFIG.billFeeNgn,
         ledgerStore: store,
-        app: expressApp,
+        app: targetApp,
         dispatchFn: async () => {
           const pay = await pairgateRequest('/bills/cabletv/pay', { method: 'POST', body: { reference, provider_id: providerId, package_code: packageCode, smart_card_number: smartCard, amount } });
           return { ok: pay.ok, data: pay.data, error: pay.data?.message };
@@ -7473,7 +7501,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         debitAmount: amount,
         feeAmount: PAIRGATE_CONFIG.billFeeNgn,
         ledgerStore: store,
-        app: expressApp,
+        app: targetApp,
         dispatchFn: async () => {
           const pay = await pairgateRequest('/bills/electricity/pay', { method: 'POST', body: { reference, provider_id: providerId, meter_number: meterNumber, meter_type: meterType, amount } });
           return { ok: pay.ok, data: pay.data, token: pay.data?.token || pay.data?.data?.token || pay.data?.data?.metertoken || '', error: pay.data?.message };
@@ -7503,7 +7531,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         debitAmount: amount,
         feeAmount: resolveTieredFee(amount),
         ledgerStore: store,
-        app: expressApp,
+        app: targetApp,
         dispatchFn: async () => {
           const endpoint = serviceType === 'data' ? '/bills/data/pay' : '/bills/airtime/pay';
           const vend = await pairgateRequest(endpoint, { method: 'POST', body: { reference, network, phone, amount, ...(planCode ? { plan_code: planCode, variation_code: planCode } : {}) } });
@@ -7534,7 +7562,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         debitAmount: amount,
         feeAmount: resolveTieredFee(amount),
         ledgerStore: store,
-        app: expressApp,
+        app: targetApp,
         dispatchFn: async () => {
           const topup = await pairgateRequest('/bills/betting/pay', { method: 'POST', body: { reference, provider_id: providerId, customer_id: customerId, amount } });
           return { ok: topup.ok, data: topup.data, error: topup.data?.message };
@@ -7543,21 +7571,21 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
       return res.status(result.status).json({ status: result.ok ? 'success' : 'error', orderRef: reference, newBalance: result.newBalance, transaction: result.transaction, message: result.error });
     };
 
-    expressApp.post('/api/gateway/bills/cabletv/pay', handleCablePay);
-    expressApp.post('/api/gateway/bills/electricity/pay', handleElectricityPay);
-    expressApp.post('/api/v1/bills/purchase', async (req, res) =>
+    targetApp.post('/api/gateway/bills/cabletv/pay', handleCablePay);
+    targetApp.post('/api/gateway/bills/electricity/pay', handleElectricityPay);
+    targetApp.post('/api/v1/bills/purchase', async (req, res) =>
       String(req.body?.billCategory || req.body?.category || '').toUpperCase() === 'ELECTRICITY' ? handleElectricityPay(req, res) : handleCablePay(req, res)
     );
-    expressApp.post('/api/v1/vtu/purchase', handleVtuPurchase);
-    expressApp.post('/api/gateway/vtu/purchase', handleVtuPurchase);
-    expressApp.post('/api/gateway/airtime', handleVtuPurchase);
-    expressApp.get('/api/gateway/betting/providers', handleBettingProviders);
-    expressApp.post('/api/v1/betting/topup', handleBettingTopup);
-    expressApp.post('/api/gateway/betting/topup', handleBettingTopup);
-    expressApp.post('/api/gateway/betting/fund', handleBettingTopup);
-    expressApp.post('/api/v1/betting/purchase', handleBettingTopup);
+    targetApp.post('/api/v1/vtu/purchase', handleVtuPurchase);
+    targetApp.post('/api/gateway/vtu/purchase', handleVtuPurchase);
+    targetApp.post('/api/gateway/airtime', handleVtuPurchase);
+    targetApp.get('/api/gateway/betting/providers', handleBettingProviders);
+    targetApp.post('/api/v1/betting/topup', handleBettingTopup);
+    targetApp.post('/api/gateway/betting/topup', handleBettingTopup);
+    targetApp.post('/api/gateway/betting/fund', handleBettingTopup);
+    targetApp.post('/api/v1/betting/purchase', handleBettingTopup);
 
-    expressApp.post('/api/webhooks/pairgate', async (req, res) => {
+    targetApp.post('/api/webhooks/pairgate', async (req, res) => {
       const store = getStore();
       if (!isValidPairgateSignature(req)) return res.status(401).json({ ok: false, error: 'Invalid webhook signature' });
       const event = req.body || {};
@@ -7592,16 +7620,16 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     module.exports = Object.assign(module.exports || {}, api);
   }
 
-  if (typeof app !== 'undefined' && app && typeof app.get === 'function') {
-    const rawStore = (typeof ledgerStore !== 'undefined' && ledgerStore) || global.ledgerStore;
-    const effectiveStore = rawStore || createTreasuryLedgerBridge(app);
-    global.ledgerStore = effectiveStore;
-    if (app.locals) app.locals.ledgerStore = effectiveStore;
-    registerPairgateRoutes(app, effectiveStore);
+  if (expressApp && typeof expressApp.get === 'function') {
+    const rawStore = (typeof ledgerStore !== 'undefined' && ledgerStore) || globalThis.ledgerStore;
+    const effectiveStore = rawStore || createTreasuryLedgerBridge(expressApp);
+    globalThis.ledgerStore = effectiveStore;
+    if (expressApp.locals) expressApp.locals.ledgerStore = effectiveStore;
+    registerPairgateRoutes(expressApp, effectiveStore);
     console.log('✅ PairGate rail routes registered', {
       hasStoreGetWallet: typeof effectiveStore?.getWallet === 'function',
       hasStoreDebitWallet: typeof effectiveStore?.debitWallet === 'function',
-      treasuryBridgeActive: Boolean(app.locals?.treasuryLedgerStore)
+      treasuryBridgeActive: Boolean(expressApp.locals?.treasuryLedgerStore)
     });
   }
 })();
@@ -7609,75 +7637,124 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 // =========================================================================
 // REGISTER PAIRGATE RAIL ROUTES (MUST COME BEFORE 404 CATCH-ALL)
 // =========================================================================
-const rawPairgateStore =
-  typeof ledgerStore !== 'undefined' ? ledgerStore : global.ledgerStore;
+(() => {
+  const expressApp = typeof app !== 'undefined' ? app : globalThis.app;
+  const rail = globalThis.__BLSG_PAIRGATE_RAIL__ || {};
 
-const pairgateLedger = {
-  getWallet: async (phone) => {
-    if (typeof rawPairgateStore?.getWallet === 'function') return rawPairgateStore.getWallet(phone);
-    if (typeof getWallet === 'function') return getWallet(phone);
-    if (typeof global?.getWallet === 'function') return global.getWallet(phone);
+  const registerFn =
+    typeof registerPairgateRoutes === 'function'
+      ? registerPairgateRoutes
+      : rail.registerPairgateRoutes;
+
+  const bridgeFn =
+    typeof createTreasuryLedgerBridge === 'function'
+      ? createTreasuryLedgerBridge
+      : rail.createTreasuryLedgerBridge;
+
+  const rawStore =
+    (typeof ledgerStore !== 'undefined' && ledgerStore) ||
+    globalThis.ledgerStore ||
+    expressApp?.locals?.ledgerStore ||
+    null;
+
+  const treasuryBridge =
+    expressApp && typeof bridgeFn === 'function' ? bridgeFn(expressApp) : null;
+
+  const pickFn = (name) => {
+    if (typeof rawStore?.[name] === 'function') return rawStore[name].bind(rawStore);
+    if (typeof treasuryBridge?.[name] === 'function') return treasuryBridge[name].bind(treasuryBridge);
+    if (typeof globalThis[name] === 'function') return globalThis[name];
     return null;
-  },
-  debitWallet: async (phone, amount, reference, meta) => {
-    if (typeof rawPairgateStore?.debitWallet === 'function') return rawPairgateStore.debitWallet(phone, amount, reference, meta);
-    if (typeof debitWallet === 'function') return debitWallet(phone, amount, reference, meta);
-    if (typeof global?.debitWallet === 'function') return global.debitWallet(phone, amount, reference, meta);
-    return { ok: false, error: 'Ledger wallet store not initialized' };
-  },
-  creditWallet: async (phone, amount, reference, meta) => {
-    if (typeof rawPairgateStore?.creditWallet === 'function') return rawPairgateStore.creditWallet(phone, amount, reference, meta);
-    if (typeof creditWallet === 'function') return creditWallet(phone, amount, reference, meta);
-    if (typeof global?.creditWallet === 'function') return global.creditWallet(phone, amount, reference, meta);
-    return { ok: false, error: 'Ledger credit helper unavailable' };
-  },
-  getVirtualAccount: (phone) =>
-    rawPairgateStore?.getVirtualAccount?.(phone) ??
-    (typeof getVirtualAccount === 'function' ? getVirtualAccount(phone) : null),
-  getTransaction: (reference) =>
-    rawPairgateStore?.getTransaction?.(reference) ??
-    (typeof getTransaction === 'function' ? getTransaction(reference) : null),
-  reconcileReversal: (reference, event) =>
-    rawPairgateStore?.reconcileReversal?.(reference, event) ??
-    (typeof reconcileReversal === 'function' ? reconcileReversal(reference, event) : null),
-  reconcileSuccess: (reference, event) =>
-    rawPairgateStore?.reconcileSuccess?.(reference, event) ??
-    (typeof reconcileSuccess === 'function' ? reconcileSuccess(reference, event) : null)
-};
+  };
 
-if (typeof registerPairgateRoutes === 'function' && app && typeof app.get === 'function') {
-  if (rawPairgateStore) {
-    global.ledgerStore = rawPairgateStore;
-    app.locals.ledgerStore = rawPairgateStore;
+  const pairgateLedger = {
+    getWallet: async (phone) => {
+      const fn = pickFn('getWallet');
+      if (fn) return fn(phone);
+      if (typeof getWallet === 'function') return getWallet(phone);
+      return null;
+    },
+    debitWallet: async (phone, amount, reference, meta) => {
+      const fn = pickFn('debitWallet');
+      if (fn) return fn(phone, amount, reference, meta);
+      if (typeof debitWallet === 'function') return debitWallet(phone, amount, reference, meta);
+      return { ok: false, error: 'Ledger wallet store not initialized' };
+    },
+    creditWallet: async (phone, amount, reference, meta) => {
+      const fn = pickFn('creditWallet');
+      if (fn) return fn(phone, amount, reference, meta);
+      if (typeof creditWallet === 'function') return creditWallet(phone, amount, reference, meta);
+      return { ok: false, error: 'Ledger credit helper unavailable' };
+    },
+    getVirtualAccount: (phone) =>
+      pickFn('getVirtualAccount')?.(phone) ??
+      (typeof getVirtualAccount === 'function' ? getVirtualAccount(phone) : null),
+    getTransaction: (reference) =>
+      pickFn('getTransaction')?.(reference) ??
+      (typeof getTransaction === 'function' ? getTransaction(reference) : null),
+    reconcileReversal: (reference, event) =>
+      pickFn('reconcileReversal')?.(reference, event) ??
+      (typeof reconcileReversal === 'function' ? reconcileReversal(reference, event) : null),
+    reconcileSuccess: (reference, event) =>
+      pickFn('reconcileSuccess')?.(reference, event) ??
+      (typeof reconcileSuccess === 'function' ? reconcileSuccess(reference, event) : null)
+  };
+
+  if (typeof registerFn === 'function' && expressApp && typeof expressApp.get === 'function') {
+    const hasWalletStore =
+      typeof rawStore?.getWallet === 'function' && typeof rawStore?.debitWallet === 'function';
+    const effectiveStore = hasWalletStore ? rawStore : treasuryBridge || pairgateLedger;
+
+    globalThis.ledgerStore = effectiveStore;
+    if (expressApp.locals) expressApp.locals.ledgerStore = effectiveStore;
+
+    registerFn(expressApp, effectiveStore);
+
+    console.log('✅ PairGate rail routes registered', {
+      hasStoreGetWallet: typeof effectiveStore?.getWallet === 'function',
+      hasStoreDebitWallet: typeof effectiveStore?.debitWallet === 'function',
+      hasGlobalGetWallet: typeof globalThis.getWallet === 'function' || typeof pairgateLedger.getWallet === 'function',
+      hasGlobalDebitWallet: typeof globalThis.debitWallet === 'function' || typeof pairgateLedger.debitWallet === 'function',
+      treasuryBridgeActive: Boolean(expressApp.locals?.treasuryLedgerStore)
+    });
+  } else {
+    console.warn('⚠️ PairGate rail routes NOT registered:', {
+      hasFn: typeof registerFn === 'function',
+      hasApp: Boolean(expressApp && typeof expressApp.get === 'function')
+    });
   }
-  registerPairgateRoutes(app, pairgateLedger);
-  console.log('✅ PairGate rail routes registered', {
-    hasStoreGetWallet: typeof rawPairgateStore?.getWallet === 'function',
-    hasStoreDebitWallet: typeof rawPairgateStore?.debitWallet === 'function',
-    hasGlobalGetWallet: typeof global?.getWallet === 'function' || typeof getWallet === 'function',
-    hasGlobalDebitWallet: typeof global?.debitWallet === 'function' || typeof debitWallet === 'function'
-  });
-} else {
-  console.warn('⚠️ PairGate rail routes NOT registered:', {
-    hasFn: typeof registerPairgateRoutes === 'function',
-    hasApp: Boolean(app && typeof app.get === 'function')
-  });
-}
 
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = Object.assign(module.exports || {}, {
-    PAIRGATE_CONFIG,
-    PAIRGATE_FALLBACK_CABLE_PACKAGES,
-    PAIRGATE_BETTING_PROVIDERS,
-    resolveTieredFee,
-    parseNgnAmount,
-    normalizePhone,
-    normalizeCableProvider,
-    normalizeDiscoProvider,
-    settleWithLedgerAndReversal,
-    registerPairgateRoutes
-  });
-}
+  if (typeof module !== 'undefined' && module.exports) {
+    const exportsMap = {
+      PAIRGATE_CONFIG: typeof PAIRGATE_CONFIG !== 'undefined' ? PAIRGATE_CONFIG : rail.PAIRGATE_CONFIG,
+      PAIRGATE_FALLBACK_CABLE_PACKAGES:
+        typeof PAIRGATE_FALLBACK_CABLE_PACKAGES !== 'undefined'
+          ? PAIRGATE_FALLBACK_CABLE_PACKAGES
+          : rail.PAIRGATE_FALLBACK_CABLE_PACKAGES,
+      PAIRGATE_BETTING_PROVIDERS:
+        typeof PAIRGATE_BETTING_PROVIDERS !== 'undefined'
+          ? PAIRGATE_BETTING_PROVIDERS
+          : rail.PAIRGATE_BETTING_PROVIDERS,
+      resolveTieredFee: typeof resolveTieredFee === 'function' ? resolveTieredFee : rail.resolveTieredFee,
+      parseNgnAmount: typeof parseNgnAmount === 'function' ? parseNgnAmount : rail.parseNgnAmount,
+      normalizePhone: typeof normalizePhone === 'function' ? normalizePhone : rail.normalizePhone,
+      normalizeCableProvider:
+        typeof normalizeCableProvider === 'function' ? normalizeCableProvider : rail.normalizeCableProvider,
+      normalizeDiscoProvider:
+        typeof normalizeDiscoProvider === 'function' ? normalizeDiscoProvider : rail.normalizeDiscoProvider,
+      settleWithLedgerAndReversal:
+        typeof settleWithLedgerAndReversal === 'function'
+          ? settleWithLedgerAndReversal
+          : rail.settleWithLedgerAndReversal,
+      registerPairgateRoutes: registerFn
+    };
+
+    const cleanExports = Object.fromEntries(
+      Object.entries(exportsMap).filter(([, v]) => v !== undefined)
+    );
+    module.exports = Object.assign(module.exports || {}, cleanExports);
+  }
+})();
 
 // =========================================================================
 // PAGE ROUTES, HEALTH CHECK, 404 & ERROR MIDDLEWARE + SERVER STARTUP
