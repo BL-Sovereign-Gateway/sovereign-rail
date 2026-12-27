@@ -6241,9 +6241,6 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 // =========================================================================
 // PAIRGATE RAIL INTEGRATION (ONE-FIT-FOR-ALL: FEES, LEDGER, REVERSALS & WEBHOOKS)
 // =========================================================================
-// Uses existing `crypto` declaration in server.js (falls back only if absent).
-const pairgateCrypto = typeof crypto !== 'undefined' ? crypto : require('crypto');
-
 const PAIRGATE_CONFIG = Object.freeze({
   baseUrl: (process.env.PAIRGATE_BASE_URL || 'https://api.pairgate.com').replace(/\/+$/, ''),
   apiKey: process.env.PAIRGATE_API_KEY || '',
@@ -6259,6 +6256,11 @@ const PAIRGATE_CONFIG = Object.freeze({
     accountName: process.env.CORPORATE_VA_ACCOUNT_NAME || 'All Time Business Ltd'
   })
 });
+
+function getNodeCrypto() {
+  if (typeof crypto !== 'undefined' && crypto?.createHmac) return crypto;
+  return require('crypto');
+}
 
 function resolveTieredFee(amount) {
   const amt = Number(amount || 0);
@@ -6343,6 +6345,9 @@ async function settleWithLedgerAndReversal({
   if (!merchantPhone || !(totalDebit > 0)) {
     return { ok: false, status: 400, error: 'Invalid merchant or debit amount' };
   }
+  if (typeof ledgerStore?.getWallet !== 'function' || typeof ledgerStore?.debitWallet !== 'function') {
+    return { ok: false, status: 500, error: 'Ledger wallet store not initialized' };
+  }
 
   const wallet = await ledgerStore.getWallet(merchantPhone);
   if (!wallet || Number(wallet.balance || 0) < totalDebit) {
@@ -6361,7 +6366,7 @@ async function settleWithLedgerAndReversal({
   try {
     const dispatch = await dispatchFn();
     if (!dispatch?.ok) {
-      await ledgerStore.creditWallet(merchantPhone, totalDebit, `REV-${reference}`, {
+      await ledgerStore.creditWallet?.(merchantPhone, totalDebit, `REV-${reference}`, {
         category,
         reason: dispatch?.error || 'Upstream dispatch failed'
       });
@@ -6390,7 +6395,7 @@ async function settleWithLedgerAndReversal({
       }
     };
   } catch (err) {
-    await ledgerStore.creditWallet(merchantPhone, totalDebit, `REV-${reference}`, {
+    await ledgerStore.creditWallet?.(merchantPhone, totalDebit, `REV-${reference}`, {
       category,
       reason: err?.message || 'Dispatch exception'
     });
@@ -6406,14 +6411,15 @@ async function settleWithLedgerAndReversal({
 
 function isValidPairgateSignature(req) {
   if (!PAIRGATE_CONFIG.webhookSecret) return true;
+  const nodeCrypto = getNodeCrypto();
   const sig = String(req.headers['x-pairgate-signature'] || req.headers['x-signature'] || '');
   const rawBody = req.rawBody || JSON.stringify(req.body || {});
-  const expected = pairgateCrypto
+  const expected = nodeCrypto
     .createHmac('sha256', PAIRGATE_CONFIG.webhookSecret)
     .update(rawBody)
     .digest('hex');
   try {
-    return pairgateCrypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+    return nodeCrypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
   } catch (_) {
     return false;
   }
@@ -6423,7 +6429,7 @@ function registerPairgateRoutes(app, ledgerStore) {
   // Corporate VA for live receipt/deposit panel (All Time Business Ltd, GTBank, 3006003043)
   app.get('/api/v1/merchant/corporate-va', async (req, res) => {
     const phone = req.query.phone || req.session?.merchant?.phone || '';
-    const merchantVa = phone ? await ledgerStore.getVirtualAccount?.(phone) : null;
+    const merchantVa = phone ? await ledgerStore?.getVirtualAccount?.(phone) : null;
     const va = {
       bankName: merchantVa?.bankName || PAIRGATE_CONFIG.corporateVa.bankName,
       accountNumber: merchantVa?.accountNumber || PAIRGATE_CONFIG.corporateVa.accountNumber,
@@ -6569,7 +6575,10 @@ function registerPairgateRoutes(app, ledgerStore) {
       : null;
     const price = Number(match?.price ?? match?.amount ?? 0);
     if (!upstream.ok || !(price > 0)) {
-      return res.status(404).json({ status: 'error', message: 'Live bouquet price unavailable' });
+      return res.status(upstream.ok ? 404 : upstream.status || 502).json({
+        status: 'error',
+        message: upstream.data?.message || 'Live bouquet price unavailable'
+      });
     }
     return res.json({ status: 'success', packageCode, packageName: match.name || packageCode, price });
   });
@@ -6684,15 +6693,15 @@ function registerPairgateRoutes(app, ledgerStore) {
     const status = String(event.status || '').toUpperCase();
     if (!reference) return res.status(400).json({ ok: false, error: 'Missing reference' });
 
-    const existing = await ledgerStore.getTransaction?.(reference);
+    const existing = await ledgerStore?.getTransaction?.(reference);
     if (existing?.reconciled) {
       return res.json({ ok: true, idempotent: true });
     }
 
     if (status === 'FAILED' || status === 'REVERSED') {
-      await ledgerStore.reconcileReversal?.(reference, event);
+      await ledgerStore?.reconcileReversal?.(reference, event);
     } else if (status === 'SUCCESS' || status === 'COMPLETED') {
-      await ledgerStore.reconcileSuccess?.(reference, event);
+      await ledgerStore?.reconcileSuccess?.(reference, event);
     }
 
     return res.json({ ok: true });
