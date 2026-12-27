@@ -6472,7 +6472,7 @@ async function settleWithLedgerAndReversal({
 }) {
   const store = getLedgerAdapter(ledgerStore);
   const totalDebit = Number(debitAmount) + Number(feeAmount || 0);
-  if (!merchantPhone || !(totalDebit > 0)) {
+  if (!merchantPhone || !(Number(debitAmount) > 0) || !(totalDebit > 0)) {
     return { ok: false, status: 400, error: 'Invalid merchant or debit amount' };
   }
   if (typeof store.getWallet !== 'function' || typeof store.debitWallet !== 'function') {
@@ -6611,7 +6611,7 @@ function registerPairgateRoutes(app, ledgerStore) {
     return res.status(422).json({ status: 'error', message: 'JAMB verification is currently unavailable' });
   });
 
-  // e-PIN vending only (DONATION stays local on frontend; returns LOCAL_LEDGER if called)
+  // e-PIN vending + wallet-backed local-ledger DONATION settlement
   const handleEpinVend = async (req, res) => {
     const body = req.body || {};
     const board = String(body.board || body.examType || body.provider_id || '').trim().toUpperCase();
@@ -6622,15 +6622,33 @@ function registerPairgateRoutes(app, ledgerStore) {
     if (board === 'JAMB') {
       return res.status(422).json({ status: 'error', message: 'This e-PIN option is currently unavailable' });
     }
+
     if (board === 'DONATION' || body.mode === 'DONATION') {
       const amount = Number(body.amount || 0);
-      return res.json({
-        status: 'success',
+      const feeAmount = resolveTieredFee(amount);
+
+      const result = await settleWithLedgerAndReversal({
+        merchantPhone,
+        reference,
+        category: 'EDUCATION_DONATION',
+        debitAmount: amount,
+        feeAmount,
+        ledgerStore: store,
+        dispatchFn: async () => ({
+          ok: true,
+          data: { mode: 'LOCAL_LEDGER', note: body.note || '', phone: body.phone || '' }
+        })
+      });
+
+      return res.status(result.status).json({
+        status: result.ok ? 'success' : 'error',
         mode: 'LOCAL_LEDGER',
         orderRef: reference,
         receiptCode: reference,
-        fee: resolveTieredFee(amount),
-        message: 'Education contribution uses local ledger settlement; no external API call made.'
+        fee: feeAmount,
+        newBalance: result.newBalance,
+        transaction: result.transaction,
+        message: result.error
       });
     }
 
@@ -6876,7 +6894,21 @@ function registerPairgateRoutes(app, ledgerStore) {
 
 // Auto-mount if `app` already exists at this point in server.js (idempotent).
 if (typeof app !== 'undefined' && app && typeof app.get === 'function') {
-  registerPairgateRoutes(app, typeof ledgerStore !== 'undefined' ? ledgerStore : undefined);
+  const pairgateLedger =
+    typeof ledgerStore !== 'undefined' ? ledgerStore : global.ledgerStore;
+  registerPairgateRoutes(app, pairgateLedger);
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = Object.assign(module.exports || {}, {
+    PAIRGATE_CONFIG,
+    PAIRGATE_FALLBACK_CABLE_PACKAGES,
+    resolveTieredFee,
+    normalizeCableProvider,
+    normalizeDiscoProvider,
+    settleWithLedgerAndReversal,
+    registerPairgateRoutes
+  });
 }
 
 // =========================================================================
