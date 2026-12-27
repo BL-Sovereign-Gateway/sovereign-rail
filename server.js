@@ -6055,6 +6055,8 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
   };
 
   globalThis.__BLSG_PAIRGATE_RAIL__ = api;
+  globalThis.createTreasuryLedgerBridge = createTreasuryLedgerBridge;
+  globalThis.registerPairgateRoutes = registerPairgateRoutes;
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Object.assign(module.exports || {}, api);
   }
