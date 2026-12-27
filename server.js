@@ -6357,18 +6357,22 @@ function normalizeDiscoProvider(raw) {
   return map[key] || key;
 }
 
-function getLedgerAdapter(ledgerStore) {
-  if (ledgerStore && typeof ledgerStore.getWallet === 'function' && typeof ledgerStore.debitWallet === 'function') {
-    return ledgerStore;
-  }
+function getLedgerAdapter(ledgerStore, app) {
+  const candidate = ledgerStore || global.ledgerStore || app?.__pairgateStore || {};
+  const pickFn = (name) => {
+    if (typeof candidate?.[name] === 'function') return candidate[name].bind(candidate);
+    if (typeof global?.[name] === 'function') return global[name];
+    return null;
+  };
+
   return {
-    getWallet: typeof getWallet === 'function' ? getWallet : null,
-    debitWallet: typeof debitWallet === 'function' ? debitWallet : null,
-    creditWallet: typeof creditWallet === 'function' ? creditWallet : null,
-    getVirtualAccount: typeof getVirtualAccount === 'function' ? getVirtualAccount : null,
-    getTransaction: typeof getTransaction === 'function' ? getTransaction : null,
-    reconcileReversal: typeof reconcileReversal === 'function' ? reconcileReversal : null,
-    reconcileSuccess: typeof reconcileSuccess === 'function' ? reconcileSuccess : null
+    getWallet: pickFn('getWallet'),
+    debitWallet: pickFn('debitWallet'),
+    creditWallet: pickFn('creditWallet'),
+    getVirtualAccount: pickFn('getVirtualAccount'),
+    getTransaction: pickFn('getTransaction'),
+    reconcileReversal: pickFn('reconcileReversal'),
+    reconcileSuccess: pickFn('reconcileSuccess')
   };
 }
 
@@ -6468,9 +6472,10 @@ async function settleWithLedgerAndReversal({
   debitAmount,
   feeAmount,
   dispatchFn,
-  ledgerStore
+  ledgerStore,
+  app
 }) {
-  const store = getLedgerAdapter(ledgerStore);
+  const store = getLedgerAdapter(ledgerStore, app);
   const totalDebit = Number(debitAmount) + Number(feeAmount || 0);
   if (!merchantPhone || !(Number(debitAmount) > 0) || !(totalDebit > 0)) {
     return { ok: false, status: 400, error: 'Invalid merchant or debit amount' };
@@ -6556,13 +6561,19 @@ function isValidPairgateSignature(req) {
 }
 
 function registerPairgateRoutes(app, ledgerStore) {
-  if (!app || app.__pairgateRoutesRegistered) return;
+  if (!app) return;
+
+  const incoming = getLedgerAdapter(ledgerStore, app);
+  app.__pairgateStore = Object.assign(app.__pairgateStore || {}, incoming);
+  if (ledgerStore) global.ledgerStore = ledgerStore;
+
+  if (app.__pairgateRoutesRegistered) return;
   app.__pairgateRoutesRegistered = true;
 
-  const store = getLedgerAdapter(ledgerStore);
+  const getStore = () => getLedgerAdapter(app.__pairgateStore, app);
 
-  // Corporate VA for treasury/deposit panels (never shown on bill debit checkout)
   app.get('/api/v1/merchant/corporate-va', async (req, res) => {
+    const store = getStore();
     const phone = req.query.phone || req.session?.merchant?.phone || '';
     const merchantVa = phone ? await store.getVirtualAccount?.(phone) : null;
     return res.json({
@@ -6575,7 +6586,6 @@ function registerPairgateRoutes(app, ledgerStore) {
     });
   });
 
-  // Education tariff lookup (JAMB blocked; DONATION handled locally with no external API)
   app.get('/api/v1/epin/price', async (req, res) => {
     const board = String(req.query.board || req.query.examType || '').trim().toUpperCase();
     const pkg = String(req.query.package || req.query.packageCode || '').trim().toLowerCase();
@@ -6611,8 +6621,8 @@ function registerPairgateRoutes(app, ledgerStore) {
     return res.status(422).json({ status: 'error', message: 'JAMB verification is currently unavailable' });
   });
 
-  // e-PIN vending + wallet-backed local-ledger DONATION settlement
   const handleEpinVend = async (req, res) => {
+    const store = getStore();
     const body = req.body || {};
     const board = String(body.board || body.examType || body.provider_id || '').trim().toUpperCase();
     const pkg = String(body.package || body.packageCode || body.plan_id || '').trim().toLowerCase();
@@ -6634,6 +6644,7 @@ function registerPairgateRoutes(app, ledgerStore) {
         debitAmount: amount,
         feeAmount,
         ledgerStore: store,
+        app,
         dispatchFn: async () => ({
           ok: true,
           data: { mode: 'LOCAL_LEDGER', note: body.note || '', phone: body.phone || '' }
@@ -6668,6 +6679,7 @@ function registerPairgateRoutes(app, ledgerStore) {
       debitAmount: livePrice,
       feeAmount: PAIRGATE_CONFIG.epinFeeNgn,
       ledgerStore: store,
+      app,
       dispatchFn: async () => {
         const vend = await pairgateRequest('/epin/vend', {
           method: 'POST',
@@ -6698,7 +6710,6 @@ function registerPairgateRoutes(app, ledgerStore) {
   app.post('/api/gateway/education/epin', handleEpinVend);
   app.post('/api/v1/education/purchase', handleEpinVend);
 
-  // Cable TV packages (all gateway + v1 aliases) & live price
   const handleCablePackages = async (req, res) => {
     const providerId = normalizeCableProvider(req.query.provider_id || req.query.provider || 'dstv');
     const result = await fetchCablePackagesUpstream(providerId);
@@ -6739,7 +6750,6 @@ function registerPairgateRoutes(app, ledgerStore) {
     return res.json({ status: 'success', packageCode, packageName: match.name || packageCode, price });
   });
 
-  // Verification routes (gateway + v1 unified alias)
   const handleCableVerify = async (req, res) => {
     const providerId = normalizeCableProvider(req.body?.provider_id || req.body?.providerCode);
     const smartCard = String(req.body?.smart_card_number || req.body?.targetInput || '').trim();
@@ -6781,8 +6791,8 @@ function registerPairgateRoutes(app, ledgerStore) {
     return handleCableVerify(req, res);
   });
 
-  // Cable TV & Electricity payments (debit provider amount + ₦50 fee, reverse on failure)
   const handleCablePay = async (req, res) => {
+    const store = getStore();
     const body = req.body || {};
     const merchantPhone = String(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '').trim();
     const reference = String(body.reference || `BLSG-BILL-${Date.now()}`).trim();
@@ -6802,6 +6812,7 @@ function registerPairgateRoutes(app, ledgerStore) {
       debitAmount: amount,
       feeAmount: PAIRGATE_CONFIG.billFeeNgn,
       ledgerStore: store,
+      app,
       dispatchFn: async () => {
         const pay = await pairgateRequest('/bills/cabletv/pay', {
           method: 'POST',
@@ -6821,6 +6832,7 @@ function registerPairgateRoutes(app, ledgerStore) {
   };
 
   const handleElectricityPay = async (req, res) => {
+    const store = getStore();
     const body = req.body || {};
     const merchantPhone = String(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '').trim();
     const reference = String(body.reference || `BLSG-BILL-${Date.now()}`).trim();
@@ -6840,6 +6852,7 @@ function registerPairgateRoutes(app, ledgerStore) {
       debitAmount: amount,
       feeAmount: PAIRGATE_CONFIG.billFeeNgn,
       ledgerStore: store,
+      app,
       dispatchFn: async () => {
         const pay = await pairgateRequest('/bills/electricity/pay', {
           method: 'POST',
@@ -6867,8 +6880,8 @@ function registerPairgateRoutes(app, ledgerStore) {
     return handleCablePay(req, res);
   });
 
-  // Idempotent PairGate webhook reconciliation
   app.post('/api/webhooks/pairgate', async (req, res) => {
+    const store = getStore();
     if (!isValidPairgateSignature(req)) {
       return res.status(401).json({ ok: false, error: 'Invalid webhook signature' });
     }
@@ -6892,10 +6905,8 @@ function registerPairgateRoutes(app, ledgerStore) {
   });
 }
 
-// Auto-mount if `app` already exists at this point in server.js (idempotent).
 if (typeof app !== 'undefined' && app && typeof app.get === 'function') {
-  const pairgateLedger =
-    typeof ledgerStore !== 'undefined' ? ledgerStore : global.ledgerStore;
+  const pairgateLedger = typeof ledgerStore !== 'undefined' ? ledgerStore : global.ledgerStore;
   registerPairgateRoutes(app, pairgateLedger);
 }
 
