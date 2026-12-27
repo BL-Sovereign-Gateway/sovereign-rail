@@ -160,7 +160,25 @@ const FALLBACK_BOOKMAKERS = [
     { code: 'zebet', name: 'ZEbet' }
 ];
 
+const PLACEHOLDER_CUSTOMER_NAMES = new Set([
+    'unknown customer',
+    'unknown',
+    'n/a',
+    'na',
+    'none',
+    'null',
+    'undefined',
+    'customer',
+    'verified account'
+]);
+
 let verifiedCustomerName = '';
+
+function sanitizeCustomerName(raw) {
+    const cleaned = String(raw || '').trim();
+    if (!cleaned) return '';
+    return PLACEHOLDER_CUSTOMER_NAMES.has(cleaned.toLowerCase()) ? '' : cleaned;
+}
 
 function getActiveMerchant() {
     const raw = localStorage.getItem('activeMerchant') || localStorage.getItem('merchantSession') || '{}';
@@ -229,7 +247,7 @@ function renderBookmakers(list) {
 }
 
 async function loadBookmakers() {
-    const endpoints = ['/api/gateway/betting/providers', '/api/v1/betting/providers'];
+    const endpoints = ['/api/v1/betting/providers', '/api/gateway/betting/providers'];
     for (const url of endpoints) {
         try {
             const res = await fetch(url, { cache: 'no-store', credentials: 'include' });
@@ -297,9 +315,13 @@ async function verifyBettingAccount() {
         const v = data.verification || data.data || data;
 
         if (res.ok && (data.status === 'success' || data.success || data.ok)) {
-            verifiedCustomerName = v.customerName || v.accountName || v.customer_name || v.name || 'Verified Account';
+            verifiedCustomerName = sanitizeCustomerName(
+                v.customerName || v.accountName || v.customer_name || v.name || ''
+            );
             banner.className = 'verify-banner ok';
-            banner.innerHTML = `✅ <strong>Verified:</strong> ${verifiedCustomerName} (${customerId})`;
+            banner.innerHTML = verifiedCustomerName
+                ? `✅ <strong>Verified:</strong> ${verifiedCustomerName} (${customerId})`
+                : `✅ <strong>Customer ID accepted:</strong> ${customerId}`;
         } else {
             verifiedCustomerName = '';
             banner.className = 'verify-banner err';
@@ -323,6 +345,10 @@ function openModal(html) {
 function closeModal() {
     document.getElementById('receiptModal').style.display = 'none';
 }
+
+document.getElementById('customerId').addEventListener('input', () => {
+    verifiedCustomerName = '';
+});
 
 document.getElementById('bettingForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -366,7 +392,7 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
     };
 
     try {
-        let res = await fetch('/api/gateway/betting/fund', {
+        let res = await fetch('/api/v1/betting/purchase', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-merchant-phone': merchantPhone },
             credentials: 'include',
@@ -374,7 +400,7 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
         });
 
         if (res.status === 404) {
-            res = await fetch('/api/v1/betting/purchase', {
+            res = await fetch('/api/v1/betting/topup', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'x-merchant-phone': merchantPhone },
                 credentials: 'include',
@@ -383,7 +409,7 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
         }
 
         if (res.status === 404) {
-            res = await fetch('/api/v1/betting/topup', {
+            res = await fetch('/api/gateway/betting/fund', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'x-merchant-phone': merchantPhone },
                 credentials: 'include',
@@ -411,13 +437,16 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
                 ? '⚠️ TOP-UP FAILED (AUTO-REFUNDED)'
                 : '✅ BETTING TOP-UP SUCCESSFUL';
             const borderColor = tx.status === 'FAILED' && tx.refunded ? '#f59e0b' : '#10b981';
+            const receiptName = sanitizeCustomerName(
+                data.customerName || data.accountName || tx.customerName || tx.accountName || verifiedCustomerName
+            );
 
             openModal(`
                 <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid ${borderColor};">
                     <p style="color:${borderColor}; font-weight:800; margin-bottom:6px;">${statusLabel}</p>
                     <p><strong>Bookmaker:</strong> ${bookmakerLabel}</p>
                     <p><strong>Customer ID:</strong> ${customerId}</p>
-                    ${verifiedCustomerName ? `<p><strong>Account Name:</strong> ${verifiedCustomerName}</p>` : ''}
+                    ${receiptName ? `<p><strong>Account Name:</strong> ${receiptName}</p>` : ''}
                     <p><strong>Amount:</strong> ₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>
                     <p style="font-size:0.78rem; color:#94a3b8; margin-top:6px;">Ref: ${tx.reference || data.orderRef || data.reference || reference}</p>
                 </div>
