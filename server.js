@@ -6931,6 +6931,98 @@ function registerPairgateRoutes(app, ledgerStore) {
     });
   };
 
+  const handleVtuPurchase = async (req, res) => {
+    const store = getStore();
+    const body = req.body || {};
+    const merchantPhone = String(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '').trim();
+    const reference = String(body.reference || `BLSG-VTU-${Date.now()}`).trim();
+    const network = String(body.network || body.provider_id || body.providerCode || '').trim().toLowerCase();
+    const serviceType = String(body.type || body.serviceType || 'airtime').trim().toLowerCase();
+    const phone = String(body.phone || body.recipient || body.targetInput || '').trim();
+    const planCode = String(body.plan_id || body.planCode || body.variation_code || '').trim();
+    const amount = Number(body.amount || 0);
+
+    if (!network || !phone || !(amount > 0)) {
+      return res.status(400).json({ status: 'error', message: 'Missing VTU network, phone, or amount' });
+    }
+
+    const result = await settleWithLedgerAndReversal({
+      merchantPhone,
+      reference,
+      category: serviceType === 'data' ? 'DATA_VTU' : 'AIRTIME_VTU',
+      debitAmount: amount,
+      feeAmount: 0,
+      ledgerStore: store,
+      app,
+      dispatchFn: async () => {
+        const endpoint = serviceType === 'data' ? '/bills/data/pay' : '/bills/airtime/pay';
+        const vend = await pairgateRequest(endpoint, {
+          method: 'POST',
+          body: {
+            reference,
+            network,
+            phone,
+            amount,
+            ...(planCode ? { plan_code: planCode, variation_code: planCode } : {})
+          }
+        });
+        return { ok: vend.ok, data: vend.data, error: vend.data?.message };
+      }
+    });
+
+    return res.status(result.status).json({
+      status: result.ok ? 'success' : 'error',
+      orderRef: reference,
+      newBalance: result.newBalance,
+      transaction: result.transaction,
+      message: result.error
+    });
+  };
+
+  const handleBettingTopup = async (req, res) => {
+    const store = getStore();
+    const body = req.body || {};
+    const merchantPhone = String(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '').trim();
+    const reference = String(body.reference || `BLSG-BET-${Date.now()}`).trim();
+    const providerId = String(body.provider_id || body.providerCode || body.bookmaker || '').trim().toLowerCase();
+    const customerId = String(body.customer_id || body.customerId || body.userId || body.targetInput || '').trim();
+    const amount = Number(body.amount || 0);
+
+    if (!providerId || !customerId || !(amount > 0)) {
+      return res.status(400).json({ status: 'error', message: 'Missing betting provider, customer ID, or amount' });
+    }
+
+    const result = await settleWithLedgerAndReversal({
+      merchantPhone,
+      reference,
+      category: 'BETTING_TOPUP',
+      debitAmount: amount,
+      feeAmount: PAIRGATE_CONFIG.billFeeNgn,
+      ledgerStore: store,
+      app,
+      dispatchFn: async () => {
+        const topup = await pairgateRequest('/bills/betting/pay', {
+          method: 'POST',
+          body: {
+            reference,
+            provider_id: providerId,
+            customer_id: customerId,
+            amount
+          }
+        });
+        return { ok: topup.ok, data: topup.data, error: topup.data?.message };
+      }
+    });
+
+    return res.status(result.status).json({
+      status: result.ok ? 'success' : 'error',
+      orderRef: reference,
+      newBalance: result.newBalance,
+      transaction: result.transaction,
+      message: result.error
+    });
+  };
+
   app.post('/api/gateway/bills/cabletv/pay', handleCablePay);
   app.post('/api/gateway/bills/electricity/pay', handleElectricityPay);
   app.post('/api/v1/bills/purchase', async (req, res) => {
@@ -6938,6 +7030,12 @@ function registerPairgateRoutes(app, ledgerStore) {
     if (category === 'ELECTRICITY') return handleElectricityPay(req, res);
     return handleCablePay(req, res);
   });
+
+  app.post('/api/v1/vtu/purchase', handleVtuPurchase);
+  app.post('/api/gateway/vtu/purchase', handleVtuPurchase);
+
+  app.post('/api/v1/betting/topup', handleBettingTopup);
+  app.post('/api/gateway/betting/topup', handleBettingTopup);
 
   app.post('/api/webhooks/pairgate', async (req, res) => {
     const store = getStore();
