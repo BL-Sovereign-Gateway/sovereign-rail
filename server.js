@@ -6262,7 +6262,7 @@ const PAIRGATE_CONFIG = Object.freeze({
   apiKey: process.env.PAIRGATE_API_KEY || '',
   secretKey: process.env.PAIRGATE_SECRET_KEY || '',
   webhookSecret: process.env.PAIRGATE_WEBHOOK_SECRET || '',
-  allowCatalogFallback: String(process.env.PAIRGATE_ALLOW_CATALOG_FALLBACK || 'false').toLowerCase() === 'true',
+  allowCatalogFallback: String(process.env.PAIRGATE_ALLOW_CATALOG_FALLBACK || 'true').toLowerCase() === 'true',
   billFeeNgn: Number(process.env.PAIRGATE_BILL_FEE_NGN || 50),
   epinFeeNgn: Number(process.env.PAIRGATE_EPIN_FEE_NGN || 50),
   waecMinPriceNgn: Number(process.env.WAEC_MIN_PRICE_NGN || 4500),
@@ -6290,6 +6290,23 @@ const PAIRGATE_FALLBACK_CABLE_PACKAGES = Object.freeze({
     { code: 'gotv-supa', name: 'Gotv Supa', price: 11400 },
     { code: 'gotv-smallie-yearly', name: 'Gotv Smallie Yearly', price: 15000 },
     { code: 'gotv-supa-plus', name: 'Gotv Supa Plus', price: 16800 }
+  ],
+  dstv: [
+    { code: 'dstv-padi', name: 'DStv Padi Monthly', price: 3600 },
+    { code: 'dstv-yanga', name: 'DStv Yanga Monthly', price: 5100 },
+    { code: 'dstv-confam', name: 'DStv Confam Monthly', price: 9300 },
+    { code: 'dstv-compact', name: 'DStv Compact Monthly', price: 15700 },
+    { code: 'dstv-compact-plus', name: 'DStv Compact Plus Monthly', price: 25000 },
+    { code: 'dstv-premium', name: 'DStv Premium Monthly', price: 37000 }
+  ],
+  startimes: [
+    { code: 'startimes-nova-weekly', name: 'Nova Weekly', price: 1200 },
+    { code: 'startimes-basic-weekly', name: 'Basic Weekly', price: 1700 },
+    { code: 'startimes-nova-monthly', name: 'Nova Monthly', price: 3500 },
+    { code: 'startimes-basic-monthly', name: 'Basic Monthly', price: 5100 },
+    { code: 'startimes-smart-monthly', name: 'Smart Monthly', price: 7000 },
+    { code: 'startimes-classic-monthly', name: 'Classic Monthly', price: 7400 },
+    { code: 'startimes-super-monthly', name: 'Super Monthly', price: 11500 }
   ]
 });
 
@@ -6375,9 +6392,51 @@ async function pairgateRequest(path, { method = 'GET', body } = {}) {
     });
     const data = await res.json().catch(() => ({}));
     return { ok: res.ok, status: res.status, data };
+  } catch (err) {
+    return { ok: false, status: 502, data: { message: err?.message || 'Upstream request failed' } };
   } finally {
     clearTimeout(timeout);
   }
+}
+
+function extractPackageList(payload) {
+  const list = payload?.packages || payload?.data?.packages || payload?.data?.items || payload?.data || [];
+  return Array.isArray(list) ? list : [];
+}
+
+async function fetchCablePackagesUpstream(providerId) {
+  const paths = [
+    `/bills/cabletv/packages?provider_id=${encodeURIComponent(providerId)}`,
+    `/bills/cabletv/packages?provider=${encodeURIComponent(providerId)}`,
+    `/bills/cable-packages?provider=${encodeURIComponent(providerId)}`,
+    `/bills/cable-packages?provider_id=${encodeURIComponent(providerId)}`
+  ];
+
+  let last = { ok: false, status: 502, packages: [], message: 'Unable to load cable bouquets' };
+  for (const path of paths) {
+    const upstream = await pairgateRequest(path);
+    const packages = extractPackageList(upstream.data);
+    if (upstream.ok && packages.length) {
+      return { ok: true, status: 200, packages, fallback: false };
+    }
+    last = {
+      ok: false,
+      status: upstream.status || 502,
+      packages: [],
+      message: upstream.data?.message || upstream.data?.error || 'Unable to load cable bouquets'
+    };
+  }
+
+  if (PAIRGATE_CONFIG.allowCatalogFallback && PAIRGATE_FALLBACK_CABLE_PACKAGES[providerId]?.length) {
+    return {
+      ok: true,
+      status: 200,
+      packages: PAIRGATE_FALLBACK_CABLE_PACKAGES[providerId],
+      fallback: true
+    };
+  }
+
+  return last;
 }
 
 async function fetchPairgateEpinCatalog() {
@@ -6624,24 +6683,20 @@ function registerPairgateRoutes(app, ledgerStore) {
   // Cable TV packages (all gateway + v1 aliases) & live price
   const handleCablePackages = async (req, res) => {
     const providerId = normalizeCableProvider(req.query.provider_id || req.query.provider || 'dstv');
-    const upstream = await pairgateRequest(`/bills/cabletv/packages?provider_id=${encodeURIComponent(providerId)}`);
-    let packages = upstream.data?.packages || upstream.data?.data?.packages || upstream.data?.data || [];
-
-    if ((!upstream.ok || !Array.isArray(packages) || !packages.length) && PAIRGATE_CONFIG.allowCatalogFallback) {
-      const fallback = PAIRGATE_FALLBACK_CABLE_PACKAGES[providerId];
-      if (fallback?.length) {
-        return res.json({ status: 'success', provider_id: providerId, packages: fallback, fallback: true });
-      }
-    }
-
-    if (!upstream.ok) {
-      return res.status(upstream.status || 502).json({
+    const result = await fetchCablePackagesUpstream(providerId);
+    if (!result.ok) {
+      return res.status(result.status || 502).json({
         status: 'error',
         packages: [],
-        message: upstream.data?.message || 'Unable to load cable bouquets'
+        message: result.message
       });
     }
-    return res.json({ status: 'success', provider_id: providerId, packages: Array.isArray(packages) ? packages : [] });
+    return res.json({
+      status: 'success',
+      provider_id: providerId,
+      packages: result.packages,
+      fallback: result.fallback
+    });
   };
 
   app.get('/api/gateway/bills/cabletv/packages', handleCablePackages);
@@ -6652,19 +6707,15 @@ function registerPairgateRoutes(app, ledgerStore) {
   app.get('/api/v1/bills/cable-package-price', async (req, res) => {
     const providerId = normalizeCableProvider(req.query.provider || req.query.provider_id || 'dstv');
     const packageCode = String(req.query.packageCode || req.query.package_code || '').trim();
-    const upstream = await pairgateRequest(`/bills/cabletv/packages?provider_id=${encodeURIComponent(providerId)}`);
-    let list = upstream.data?.packages || upstream.data?.data?.packages || upstream.data?.data || [];
-    if ((!Array.isArray(list) || !list.length) && PAIRGATE_CONFIG.allowCatalogFallback) {
-      list = PAIRGATE_FALLBACK_CABLE_PACKAGES[providerId] || [];
-    }
-    const match = Array.isArray(list)
-      ? list.find((p) => String(p.code ?? p.package_code ?? p.id ?? '').toLowerCase() === packageCode.toLowerCase())
-      : null;
+    const result = await fetchCablePackagesUpstream(providerId);
+    const match = result.packages.find(
+      (p) => String(p.code ?? p.package_code ?? p.id ?? '').toLowerCase() === packageCode.toLowerCase()
+    );
     const price = Number(match?.price ?? match?.amount ?? 0);
-    if (!(price > 0)) {
-      return res.status(upstream.ok ? 404 : upstream.status || 502).json({
+    if (!result.ok || !(price > 0)) {
+      return res.status(result.ok ? 404 : result.status || 502).json({
         status: 'error',
-        message: upstream.data?.message || 'Live bouquet price unavailable'
+        message: result.message || 'Live bouquet price unavailable'
       });
     }
     return res.json({ status: 'success', packageCode, packageName: match.name || packageCode, price });
