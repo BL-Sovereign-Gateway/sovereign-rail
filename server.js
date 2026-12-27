@@ -6757,77 +6757,55 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 // =========================================================================
 // REGISTER PAIRGATE RAIL ROUTES (MUST COME BEFORE 404 CATCH-ALL)
 // =========================================================================
-const rawPairgateStore =
+(() => {
+  const rawStore =
     typeof ledgerStore !== 'undefined' ? ledgerStore : global.ledgerStore;
 
-const pairgateLedger = {
+  const fallbackLedger = createTreasuryLedgerBridge(app) || {
     getWallet: async (phone) => {
-        if (typeof rawPairgateStore?.getWallet === 'function') {
-            return rawPairgateStore.getWallet(phone);
-        }
-        if (typeof getWallet === 'function') {
-            return getWallet(phone);
-        }
-        if (typeof global?.getWallet === 'function') {
-            return global.getWallet(phone);
-        }
-        return null;
+      if (typeof rawStore?.getWallet === 'function') return rawStore.getWallet(phone);
+      if (typeof getWallet === 'function') return getWallet(phone);
+      if (typeof global?.getWallet === 'function') return global.getWallet(phone);
+      return null;
     },
     debitWallet: async (phone, amount, reference, meta) => {
-        if (typeof rawPairgateStore?.debitWallet === 'function') {
-            return rawPairgateStore.debitWallet(phone, amount, reference, meta);
-        }
-        if (typeof debitWallet === 'function') {
-            return debitWallet(phone, amount, reference, meta);
-        }
-        if (typeof global?.debitWallet === 'function') {
-            return global.debitWallet(phone, amount, reference, meta);
-        }
-        return { ok: false, error: 'Ledger wallet store not initialized' };
+      if (typeof rawStore?.debitWallet === 'function') return rawStore.debitWallet(phone, amount, reference, meta);
+      if (typeof debitWallet === 'function') return debitWallet(phone, amount, reference, meta);
+      if (typeof global?.debitWallet === 'function') return global.debitWallet(phone, amount, reference, meta);
+      return { ok: false, error: 'Ledger wallet store not initialized' };
     },
     creditWallet: async (phone, amount, reference, meta) => {
-        if (typeof rawPairgateStore?.creditWallet === 'function') {
-            return rawPairgateStore.creditWallet(phone, amount, reference, meta);
-        }
-        if (typeof creditWallet === 'function') {
-            return creditWallet(phone, amount, reference, meta);
-        }
-        if (typeof global?.creditWallet === 'function') {
-            return global.creditWallet(phone, amount, reference, meta);
-        }
-        return { ok: false, error: 'Ledger credit helper unavailable' };
+      if (typeof rawStore?.creditWallet === 'function') return rawStore.creditWallet(phone, amount, reference, meta);
+      if (typeof creditWallet === 'function') return creditWallet(phone, amount, reference, meta);
+      if (typeof global?.creditWallet === 'function') return global.creditWallet(phone, amount, reference, meta);
+      return { ok: false, error: 'Ledger credit helper unavailable' };
     },
     getVirtualAccount: (phone) =>
-        rawPairgateStore?.getVirtualAccount?.(phone) ??
-        (typeof getVirtualAccount === 'function' ? getVirtualAccount(phone) : null),
+      rawStore?.getVirtualAccount?.(phone) ??
+      (typeof getVirtualAccount === 'function' ? getVirtualAccount(phone) : null),
     getTransaction: (reference) =>
-        rawPairgateStore?.getTransaction?.(reference) ??
-        (typeof getTransaction === 'function' ? getTransaction(reference) : null),
+      rawStore?.getTransaction?.(reference) ??
+      (typeof getTransaction === 'function' ? getTransaction(reference) : null),
     reconcileReversal: (reference, event) =>
-        rawPairgateStore?.reconcileReversal?.(reference, event) ??
-        (typeof reconcileReversal === 'function' ? reconcileReversal(reference, event) : null),
+      rawStore?.reconcileReversal?.(reference, event) ??
+      (typeof reconcileReversal === 'function' ? reconcileReversal(reference, event) : null),
     reconcileSuccess: (reference, event) =>
-        rawPairgateStore?.reconcileSuccess?.(reference, event) ??
-        (typeof reconcileSuccess === 'function' ? reconcileSuccess(reference, event) : null)
-};
+      rawStore?.reconcileSuccess?.(reference, event) ??
+      (typeof reconcileSuccess === 'function' ? reconcileSuccess(reference, event) : null)
+  };
 
-if (typeof registerPairgateRoutes === 'function' && app && typeof app.get === 'function') {
-    if (rawPairgateStore) {
-        global.ledgerStore = rawPairgateStore;
-    }
-    registerPairgateRoutes(app, pairgateLedger);
+  if (typeof registerPairgateRoutes === 'function' && typeof app !== 'undefined' && app && typeof app.get === 'function') {
+    const effectiveStore = rawStore || fallbackLedger;
+    global.ledgerStore = effectiveStore;
+    if (app.locals) app.locals.ledgerStore = effectiveStore;
+    registerPairgateRoutes(app, effectiveStore);
     console.log('✅ PairGate rail routes registered', {
-        hasStoreGetWallet: typeof rawPairgateStore?.getWallet === 'function',
-        hasStoreDebitWallet: typeof rawPairgateStore?.debitWallet === 'function',
-        hasGlobalGetWallet: typeof global?.getWallet === 'function' || typeof getWallet === 'function',
-        hasGlobalDebitWallet: typeof global?.debitWallet === 'function' || typeof debitWallet === 'function'
+      hasStoreGetWallet: typeof effectiveStore?.getWallet === 'function',
+      hasStoreDebitWallet: typeof effectiveStore?.debitWallet === 'function',
+      treasuryBridgeActive: Boolean(app.locals?.treasuryLedgerStore)
     });
-} else {
-    console.warn('⚠️ PairGate rail routes NOT registered:', {
-        hasFn: typeof registerPairgateRoutes === 'function',
-        hasApp: Boolean(app && typeof app.get === 'function')
-    });
-}
+  }
+})();
 
 // =========================================================================
 // PAIRGATE RAIL INTEGRATION (ONE-FIT-FOR-ALL: FEES, LEDGER, REVERSALS & WEBHOOKS)
