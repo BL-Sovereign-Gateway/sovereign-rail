@@ -354,13 +354,13 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
         paymentMethod: 'WALLET',
         payerPhone: merchantPhone,
         merchantPhone,
-        phone: merchantPhone,
         provider_id: provider,
         provider,
         bookmaker: provider,
         customer_id: customerId,
         customerId,
         accountId: customerId,
+        recipientCustomerId: customerId,
         amount,
         reference
     };
@@ -368,7 +368,7 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
     try {
         let res = await fetch('/api/gateway/betting/fund', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'x-merchant-phone': merchantPhone },
             credentials: 'include',
             body: JSON.stringify(payload)
         });
@@ -376,7 +376,7 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
         if (res.status === 404) {
             res = await fetch('/api/v1/betting/purchase', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'x-merchant-phone': merchantPhone },
                 credentials: 'include',
                 body: JSON.stringify(payload)
             });
@@ -385,7 +385,7 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
         if (res.status === 404) {
             res = await fetch('/api/v1/betting/topup', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'x-merchant-phone': merchantPhone },
                 credentials: 'include',
                 body: JSON.stringify(payload)
             });
@@ -426,7 +426,7 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
             await hydrateSessionAndWallet();
             openModal(`
                 <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #ef4444; text-align:center;">
-                    <p style="color:#ef4444; font-weight:800; margin-bottom:6px;">❌ TOP-UP DECLINED</p>
+                    <p style="color:#ef4444; font-weight:800; margin-bottom:6px;">❌ TOP-UP DECLINED (${res.status})</p>
                     <p>${data.message || data.error || 'Unable to complete wallet betting top-up.'}</p>
                 </div>
             `);
