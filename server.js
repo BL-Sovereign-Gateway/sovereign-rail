@@ -5225,7 +5225,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
 });
 
 // =========================================================================
-// PAIRGATE RAIL + TREASURY BRIDGE (SINGLE NON-DESTRUCTIVE BLOCK)
+// PAIRGATE RAIL + TREASURY BRIDGE (ALIGNED TREASURY & DIAGNOSTICS BLOCK)
 // =========================================================================
 (() => {
   const expressApp = typeof app !== 'undefined' ? app : globalThis.app;
@@ -5234,6 +5234,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     const existing = globalThis.__BLSG_PAIRGATE_RAIL__;
     if (expressApp && typeof expressApp.get === 'function') {
       const store =
+        expressApp.locals?.treasuryLedgerStore ||
         (typeof ledgerStore !== 'undefined' && ledgerStore) ||
         globalThis.ledgerStore ||
         expressApp.locals?.ledgerStore;
@@ -5344,6 +5345,17 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     return digits;
   };
 
+  const phoneVariants = (raw) => {
+    const clean = normalizePhone(raw);
+    const digits = String(raw || '').replace(/\D+/g, '');
+    const set = new Set([clean, digits, raw].filter(Boolean));
+    if (clean.startsWith('0') && clean.length === 11) {
+      set.add(`234${clean.slice(1)}`);
+      set.add(`+234${clean.slice(1)}`);
+    }
+    return Array.from(set);
+  };
+
   const resolveMerchantPhone = (req, body = {}) =>
     normalizePhone(
       body.payerPhone ||
@@ -5384,19 +5396,33 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
     return map[key] || key;
   };
 
+  // Unifies nested database.json maps (merchants / wallets / accounts / users)
+  // with 234... <-> 0... normalization so getWallet matches /api/v1/merchant/balance/:phone.
   const pickAccount = (rawAccounts, phone) => {
-    const clean = normalizePhone(phone);
+    const variants = phoneVariants(phone);
+    if (!variants.length || !rawAccounts || typeof rawAccounts !== 'object') return null;
+
     const pools = [
       rawAccounts,
-      rawAccounts?.merchants,
-      rawAccounts?.wallets,
-      rawAccounts?.users,
-      rawAccounts?.accounts
+      rawAccounts.merchants,
+      rawAccounts.wallets,
+      rawAccounts.accounts,
+      rawAccounts.users
     ].filter((p) => p && typeof p === 'object');
 
     for (const pool of pools) {
-      if (pool[clean] && typeof pool[clean] === 'object') return { pool, key: clean, acct: pool[clean] };
-      if (pool[phone] && typeof pool[phone] === 'object') return { pool, key: phone, acct: pool[phone] };
+      for (const key of variants) {
+        if (pool[key] && typeof pool[key] === 'object') {
+          return { pool, key, acct: pool[key] };
+        }
+      }
+      for (const [entryKey, entryVal] of Object.entries(pool)) {
+        if (!entryVal || typeof entryVal !== 'object') continue;
+        const entryPhone = normalizePhone(entryVal.phone || entryKey);
+        if (entryPhone && variants.includes(entryPhone)) {
+          return { pool, key: entryKey, acct: entryVal };
+        }
+      }
     }
     return null;
   };
@@ -5410,9 +5436,17 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
 
     const bridge = {
       async getWallet(phone) {
+        const clean = normalizePhone(phone);
         const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
         const hit = pickAccount(accounts, phone);
-        return hit ? { phone: normalizePhone(phone), balance: Number(hit.acct.balance || 0) } : null;
+        if (!hit) return null;
+        const rawBal =
+          hit.acct.balance ??
+          hit.acct.walletBalance ??
+          hit.acct.ledgerBalance ??
+          hit.acct.availableBalance ??
+          0;
+        return { phone: clean, balance: parseNgnAmount(rawBal) };
       },
       async debitWallet(phone, amount, reference, meta = {}) {
         const clean = normalizePhone(phone);
@@ -5423,7 +5457,13 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         const hit = pickAccount(accounts, clean);
         if (!hit) return { ok: false, error: 'Merchant wallet not found' };
 
-        const current = Number(hit.acct.balance || 0);
+        const current = parseNgnAmount(
+          hit.acct.balance ??
+            hit.acct.walletBalance ??
+            hit.acct.ledgerBalance ??
+            hit.acct.availableBalance ??
+            0
+        );
         if (current < debit) return { ok: false, error: 'Insufficient Gateway Wallet balance' };
 
         hit.acct.balance = Number((current - debit).toFixed(2));
@@ -5431,6 +5471,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         if (!hit.acct.transactions.some((t) => t.reference === reference)) {
           hit.acct.transactions.unshift({
             reference,
+            phone: clean,
             type: 'DEBIT',
             category: meta.category || 'PAIRGATE',
             amount: -debit,
@@ -5466,11 +5507,13 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
         const key = hit ? hit.key : clean;
         const acct = hit ? hit.acct : { phone: clean, balance: 0, transactions: [] };
 
-        acct.balance = Number((Number(acct.balance || 0) + credit).toFixed(2));
+        const current = parseNgnAmount(acct.balance ?? 0);
+        acct.balance = Number((current + credit).toFixed(2));
         acct.transactions = Array.isArray(acct.transactions) ? acct.transactions : [];
         if (!acct.transactions.some((t) => t.reference === reference)) {
           acct.transactions.unshift({
             reference,
+            phone: clean,
             type: 'CREDIT',
             category: meta.category || 'REVERSAL',
             amount: credit,
@@ -5504,6 +5547,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
           scanPool(accounts) ||
           scanPool(accounts?.merchants) ||
           scanPool(accounts?.wallets) ||
+          scanPool(accounts?.accounts) ||
           scanPool(accounts?.users) ||
           null
         );
@@ -5655,6 +5699,7 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
 
     const wallet = await store.getWallet(merchantPhone);
     if (!wallet || Number(wallet.balance || 0) < totalDebit) {
+      console.warn('⚠️ PairGate 402 diagnostic:', { merchantPhone, wallet, totalDebit, bridgeActive: Boolean(targetApp?.locals?.treasuryLedgerStore) });
       return { ok: false, status: 402, error: 'Insufficient Gateway Wallet balance' };
     }
 
@@ -5991,8 +6036,11 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
       const customerId = String(body.customer_id || body.customerId || body.userId || body.account_number || body.bet_id || body.betId || body.targetInput || body.accountId || body.username || '').trim();
       const amount = parseNgnAmount(body.amount ?? body.value ?? body.stake ?? body.fundAmount ?? body.topupAmount ?? body.debitAmount);
 
-      if (!merchantPhone) return res.status(400).json({ status: 'error', message: 'Missing merchant phone for wallet debit' });
-      if (!providerId || !customerId || !(amount > 0)) return res.status(400).json({ status: 'error', message: 'Missing betting provider, customer ID, or amount' });
+      if (!merchantPhone || !providerId || !customerId || !(amount > 0)) {
+        console.warn('⚠️ PairGate betting 400 diagnostic:', { keys: Object.keys(body), headerPhone: req.headers?.['x-merchant-phone'], sessionPhone: req.session?.merchant?.phone });
+        const message = !merchantPhone ? 'Missing merchant phone for wallet debit' : 'Missing betting provider, customer ID, or amount';
+        return res.status(400).json({ status: 'error', message });
+      }
 
       const result = await settleWithLedgerAndReversal({
         merchantPhone,
