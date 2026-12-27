@@ -5225,515 +5225,1031 @@ app.get(['/api/v1/debug/ledger', '/api/debug/ledger'], (req, res) => {
 });
 
 // =========================================================================
-// TREASURY POOLING & CORPORATE VA SETTLEMENT (SERVER.JS STANDALONE BLOCK)
+// TREASURY BRIDGE + PAIRGATE RAIL INTEGRATION (SINGLE-FILE ALIGNED BLOCK)
 // =========================================================================
-const __treasuryFs = require('fs');
-const __treasuryPath = require('path');
-const __treasuryCrypto = require('crypto');
-const __treasuryExpress = require('express');
+function createTreasuryLedgerBridge(app) {
+  const canUseTreasury =
+    typeof treasuryReadJsonSafe === 'function' &&
+    typeof treasuryWriteJsonAtomic === 'function' &&
+    typeof TREASURY_FILES?.accounts === 'function';
 
-const TREASURY_CONFIG = {
-    dataDir: process.env.DATA_DIR || __treasuryPath.join(process.cwd(), 'data'),
-    corporatePoolVa: process.env.CORPORATE_POOL_VA || '5000759098',
-    gtbSettlementAccount: process.env.CORPORATE_BENEFICIARY_ACCOUNT || '3006003043',
-    adminApiKey: process.env.ADMIN_API_KEY || ''
-};
+  if (!canUseTreasury) return null;
 
-function treasuryEnsureDir(dir = TREASURY_CONFIG.dataDir) {
-    if (!__treasuryFs.existsSync(dir)) {
-        __treasuryFs.mkdirSync(dir, { recursive: true });
-    }
-}
+  const bridge = {
+    async getWallet(phone) {
+      const clean = normalizePhone(phone);
+      const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
+      const acct = accounts[clean] || accounts[phone];
+      return acct ? { phone: clean, balance: Number(acct.balance || 0) } : null;
+    },
 
-function treasuryReadJsonSafe(filePath, fallback) {
-    try {
-        if (!__treasuryFs.existsSync(filePath)) return fallback;
-        const raw = __treasuryFs.readFileSync(filePath, 'utf8');
-        return raw.trim() ? JSON.parse(raw) : fallback;
-    } catch (err) {
-        console.error(`[TreasuryPool] Failed reading ${filePath}:`, err.message);
-        return fallback;
-    }
-}
+    async debitWallet(phone, amount, reference, meta = {}) {
+      const clean = normalizePhone(phone);
+      const debit = Number(amount || 0);
+      if (!clean || !(debit > 0)) {
+        return { ok: false, error: 'Invalid merchant or debit amount' };
+      }
 
-function treasuryWriteJsonAtomic(filePath, data) {
-    treasuryEnsureDir(__treasuryPath.dirname(filePath));
-    const tmpPath = `${filePath}.${__treasuryCrypto.randomBytes(4).toString('hex')}.tmp`;
-    __treasuryFs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-    __treasuryFs.renameSync(tmpPath, filePath);
-}
+      const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
+      const acct = accounts[clean];
+      if (!acct) {
+        return { ok: false, error: 'Merchant wallet not found' };
+      }
 
-const TREASURY_FILES = {
-    float: () => __treasuryPath.join(TREASURY_CONFIG.dataDir, 'corporate_float.json'),
-    fees: () => __treasuryPath.join(TREASURY_CONFIG.dataDir, 'corporate_fees.json'),
-    accounts: () => __treasuryPath.join(TREASURY_CONFIG.dataDir, 'database.json'),
-    audit: () => __treasuryPath.join(TREASURY_CONFIG.dataDir, 'audit_events.json')
-};
+      const current = Number(acct.balance || 0);
+      if (current < debit) {
+        return { ok: false, error: 'Insufficient Gateway Wallet balance' };
+      }
 
-function getTreasuryFeeSchedule() {
-    return {
-        standardTierServices: ['airtime', 'data', 'betting', 'donation'],
-        bands: [
-            { range: '< 1,000', fee: 10 },
-            { range: '1,000 - 20,000', fee: 20 },
-            { range: '21,000 - 50,000', fee: 25 },
-            { range: '>= 51,000', fee: 30 }
-        ],
-        essentialServices: {
-            electricity: Number(process.env.PAIRGATE_FEE_ELECTRICITY ?? 50),
-            cable: Number(process.env.PAIRGATE_FEE_CABLE ?? 50),
-            epin: Number(process.env.PAIRGATE_FEE_EPIN ?? 50),
-            education: Number(process.env.PAIRGATE_FEE_EDUCATION ?? 50)
-        },
-        sweepFullCharge: String(process.env.PAIRGATE_SWEEP_FULL_CHARGE || 'true').toLowerCase() === 'true',
-        destinationAccount: TREASURY_CONFIG.gtbSettlementAccount,
-        corporatePoolVa: TREASURY_CONFIG.corporatePoolVa
-    };
-}
+      acct.balance = Number((current - debit).toFixed(2));
+      acct.transactions = Array.isArray(acct.transactions) ? acct.transactions : [];
+      if (!acct.transactions.some((t) => t.reference === reference)) {
+        acct.transactions.unshift({
+          reference,
+          type: 'DEBIT',
+          category: meta.category || 'PAIRGATE',
+          amount: -debit,
+          status: 'SUCCESS',
+          timestamp: new Date().toISOString()
+        });
+      }
+      accounts[clean] = acct;
+      treasuryWriteJsonAtomic(TREASURY_FILES.accounts(), accounts);
 
-function getCorporateFeeState() {
-    return treasuryReadJsonSafe(TREASURY_FILES.fees(), {
-        corporateAccount: TREASURY_CONFIG.gtbSettlementAccount,
-        corporatePoolVa: TREASURY_CONFIG.corporatePoolVa,
-        accruedFees: 0,
-        sweptFees: 0,
-        entries: []
-    });
-}
-
-function appendTreasuryAuditEvent(type, payload = {}) {
-    const events = treasuryReadJsonSafe(TREASURY_FILES.audit(), []);
-    const entry = {
-        id: `AUD-${Date.now()}-${__treasuryCrypto.randomBytes(2).toString('hex')}`,
-        type,
-        timestamp: new Date().toISOString(),
-        ...payload
-    };
-    events.unshift(entry);
-    treasuryWriteJsonAtomic(TREASURY_FILES.audit(), events.slice(0, 5000));
-    return entry;
-}
-
-function recordTreasuryCorporateFee({
-    reference,
-    service,
-    providerAmount = 0,
-    feeAmount = 0,
-    tierFeeAmount = null,
-    totalCharged = null,
-    sweepMode = 'FULL_TOTAL_CHARGE',
-    phone = null,
-    recipient = null
-}) {
-    const fee = Number(feeAmount || 0);
-    if (!Number.isFinite(fee) || fee <= 0) {
-        return { recorded: false, feeAmount: 0 };
-    }
-
-    const state = getCorporateFeeState();
-    state.entries = Array.isArray(state.entries) ? state.entries : [];
-
-    if (state.entries.some((e) => e.reference === reference && e.type === 'FEE_ACCRUED')) {
-        return { recorded: true, duplicate: true, feeAmount: fee, accruedFees: state.accruedFees };
-    }
-
-    state.corporateAccount = TREASURY_CONFIG.gtbSettlementAccount;
-    state.corporatePoolVa = TREASURY_CONFIG.corporatePoolVa;
-    state.accruedFees = Number((Number(state.accruedFees || 0) + fee).toFixed(2));
-    state.entries.unshift({
-        reference,
-        type: 'FEE_ACCRUED',
-        service,
-        providerAmount: Number(providerAmount || 0),
-        feeAmount: fee,
-        tierFeeAmount: tierFeeAmount !== null ? Number(tierFeeAmount) : fee,
-        totalCharged: totalCharged !== null ? Number(totalCharged) : fee,
-        sweepMode,
-        phone,
-        recipient,
-        destinationAccount: TREASURY_CONFIG.gtbSettlementAccount,
-        corporatePoolVa: TREASURY_CONFIG.corporatePoolVa,
-        timestamp: new Date().toISOString()
-    });
-    treasuryWriteJsonAtomic(TREASURY_FILES.fees(), state);
-
-    appendTreasuryAuditEvent('CORPORATE_FEE_ACCRUED', {
-        reference,
-        service,
-        feeAmount: fee,
-        sweepMode,
-        destinationAccount: TREASURY_CONFIG.gtbSettlementAccount
-    });
-
-    return { recorded: true, feeAmount: fee, accruedFees: state.accruedFees };
-}
-
-function reverseTreasuryCorporateFee(reference, reason = 'ORDER_FAILED') {
-    if (!reference) return { reversed: false };
-    const state = getCorporateFeeState();
-    state.entries = Array.isArray(state.entries) ? state.entries : [];
-
-    const accruedEntry = state.entries.find(
-        (e) => e.reference === reference && e.type === 'FEE_ACCRUED'
-    );
-    if (!accruedEntry) return { reversed: false };
-    if (state.entries.some((e) => e.reference === `${reference}-FEE-REV`)) {
-        return { reversed: true, duplicate: true };
-    }
-
-    const fee = Number(accruedEntry.feeAmount || 0);
-    state.accruedFees = Number(Math.max(0, Number(state.accruedFees || 0) - fee).toFixed(2));
-    state.entries.unshift({
-        reference: `${reference}-FEE-REV`,
-        type: 'FEE_REVERSED',
-        originalReference: reference,
-        feeAmount: -fee,
-        reason,
-        timestamp: new Date().toISOString()
-    });
-    treasuryWriteJsonAtomic(TREASURY_FILES.fees(), state);
-
-    appendTreasuryAuditEvent('CORPORATE_FEE_REVERSED', {
-        reference,
-        reason,
-        feeAmount: fee,
-        remainingAccruedFees: state.accruedFees
-    });
-
-    return { reversed: true, feeAmount: fee, accruedFees: state.accruedFees };
-}
-
-function getTreasurySnapshot() {
-    const floatState = treasuryReadJsonSafe(TREASURY_FILES.float(), {
-        corporateVa: TREASURY_CONFIG.corporatePoolVa,
-        settlementAccount: TREASURY_CONFIG.gtbSettlementAccount,
-        balance: 0,
-        entries: []
-    });
-    const feeState = getCorporateFeeState();
-    const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
-    const totalMerchantLiability = Object.values(accounts).reduce(
-        (sum, acct) => sum + Number(acct?.balance || 0),
-        0
-    );
-    const pooledBalance = Number(floatState.balance || 0);
-    const accruedFees = Number(feeState.accruedFees || 0);
-
-    return {
-        corporateVa: TREASURY_CONFIG.corporatePoolVa,
-        settlementAccount: TREASURY_CONFIG.gtbSettlementAccount,
-        pooledFloatBalance: pooledBalance,
-        totalMerchantLiability: Number(totalMerchantLiability.toFixed(2)),
-        availableExcessForSweep: Number(
-            Math.max(0, pooledBalance - totalMerchantLiability).toFixed(2)
-        ),
-        accruedGatewayFees: accruedFees,
-        sweptGatewayFees: Number(feeState.sweptFees || 0),
-        feeSchedule: getTreasuryFeeSchedule(),
-        recentEntries: (floatState.entries || []).slice(0, 20),
-        recentFeeEntries: (feeState.entries || []).slice(0, 20)
-    };
-}
-
-function creditPooledCorporateVA({ reference, merchantPhone, grossAmount, fee = 0, vaNumber, meta = {} }) {
-    if (!reference) throw new Error('Transaction reference is required');
-
-    const gross = Number(grossAmount);
-    const feeAmt = Number(fee || 0);
-    if (!Number.isFinite(gross) || gross <= 0) {
-        throw new Error('Invalid grossAmount');
-    }
-
-    const netAmount = Number(Math.max(0, gross - feeAmt).toFixed(2));
-    const floatState = treasuryReadJsonSafe(TREASURY_FILES.float(), {
-        corporateVa: TREASURY_CONFIG.corporatePoolVa,
-        settlementAccount: TREASURY_CONFIG.gtbSettlementAccount,
-        balance: 0,
-        entries: []
-    });
-
-    const duplicate = (floatState.entries || []).some((e) => e.reference === reference);
-    if (duplicate) {
-        return { status: 'duplicate', reference, pooledBalance: floatState.balance };
-    }
-
-    floatState.corporateVa = TREASURY_CONFIG.corporatePoolVa;
-    floatState.settlementAccount = TREASURY_CONFIG.gtbSettlementAccount;
-    floatState.balance = Number((Number(floatState.balance || 0) + netAmount).toFixed(2));
-    floatState.entries.unshift({
-        reference,
-        type: 'INFLOW_POOLED',
-        sourceVa: vaNumber || TREASURY_CONFIG.corporatePoolVa,
-        pooledIntoVa: TREASURY_CONFIG.corporatePoolVa,
-        merchantPhone: merchantPhone || null,
-        grossAmount: gross,
-        fee: feeAmt,
-        netAmount,
-        meta,
-        timestamp: new Date().toISOString()
-    });
-    treasuryWriteJsonAtomic(TREASURY_FILES.float(), floatState);
-
-    if (feeAmt > 0) {
+      if (Number(meta.feeAmount || 0) > 0 && typeof recordTreasuryCorporateFee === 'function') {
         recordTreasuryCorporateFee({
-            reference: `${reference}-VA-FEE`,
-            service: 'SQUAD_VA_FEE',
-            providerAmount: netAmount,
-            feeAmount: feeAmt,
-            tierFeeAmount: feeAmt,
-            totalCharged: gross,
-            sweepMode: 'VA_COLLECTION_FEE',
-            phone: merchantPhone || null,
-            recipient: vaNumber || TREASURY_CONFIG.corporatePoolVa
+          reference,
+          service: meta.category || 'PAIRGATE',
+          providerAmount: Number(meta.debitAmount ?? debit),
+          feeAmount: Number(meta.feeAmount),
+          tierFeeAmount: Number(meta.feeAmount),
+          totalCharged: debit,
+          sweepMode: meta.category === 'EDUCATION_DONATION' ? 'LOCAL_LEDGER_TIERED' : 'FULL_TOTAL_CHARGE',
+          phone: clean
         });
+      }
+
+      return { ok: true, balance: acct.balance };
+    },
+
+    async creditWallet(phone, amount, reference, meta = {}) {
+      const clean = normalizePhone(phone);
+      const credit = Number(amount || 0);
+      if (!clean || !(credit > 0)) {
+        return { ok: false, error: 'Invalid credit amount' };
+      }
+
+      const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
+      const acct = accounts[clean] || { phone: clean, balance: 0, transactions: [] };
+      acct.balance = Number((Number(acct.balance || 0) + credit).toFixed(2));
+      acct.transactions = Array.isArray(acct.transactions) ? acct.transactions : [];
+      if (!acct.transactions.some((t) => t.reference === reference)) {
+        acct.transactions.unshift({
+          reference,
+          type: 'CREDIT',
+          category: meta.category || 'REVERSAL',
+          amount: credit,
+          status: 'REVERSED',
+          timestamp: new Date().toISOString()
+        });
+      }
+      accounts[clean] = acct;
+      treasuryWriteJsonAtomic(TREASURY_FILES.accounts(), accounts);
+
+      if (meta.originalReference && typeof reverseTreasuryCorporateFee === 'function') {
+        reverseTreasuryCorporateFee(meta.originalReference, meta.reason || 'REVERSAL');
+      }
+
+      return { ok: true, balance: acct.balance };
+    },
+
+    async getVirtualAccount(phone) {
+      const clean = normalizePhone(phone);
+      const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
+      const acct = accounts[clean] || accounts[phone];
+      return acct?.virtualAccount || null;
+    },
+
+    async getTransaction(reference) {
+      const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
+      for (const acct of Object.values(accounts)) {
+        const hit = (acct?.transactions || []).find((t) => t.reference === reference);
+        if (hit) return hit;
+      }
+      return null;
+    },
+
+    async reconcileReversal(reference, event = {}) {
+      const tx = await bridge.getTransaction(reference);
+      if (!tx || tx.status === 'REVERSED') return { ok: true, idempotent: true };
+      const refundAmt = Math.abs(Number(event.amount ?? tx.amount ?? 0));
+      if (!(refundAmt > 0)) return { ok: false };
+      const phone = event.phone || event.merchantPhone || tx.phone || '08022552528';
+      return bridge.creditWallet(phone, refundAmt, `REV-${reference}`, {
+        category: 'WEBHOOK_REVERSAL',
+        originalReference: reference,
+        reason: event.reason || 'WEBHOOK_REVERSED'
+      });
+    },
+
+    async reconcileSuccess(reference) {
+      const tx = await bridge.getTransaction(reference);
+      if (!tx) return { ok: false };
+      tx.reconciled = true;
+      return { ok: true, reconciled: true };
     }
+  };
 
-    let merchantBalance = null;
-    if (merchantPhone) {
-        const cleanPhone = String(merchantPhone).trim();
-        const accounts = treasuryReadJsonSafe(TREASURY_FILES.accounts(), {});
-        const acct = accounts[cleanPhone] || { phone: cleanPhone, balance: 0, transactions: [] };
-        acct.transactions = Array.isArray(acct.transactions) ? acct.transactions : [];
+  if (app?.locals) app.locals.treasuryLedgerStore = bridge;
+  if (!global.ledgerStore) global.ledgerStore = bridge;
+  return bridge;
+}
 
-        if (!acct.transactions.some((t) => t.reference === reference)) {
-            acct.balance = Number((Number(acct.balance || 0) + netAmount).toFixed(2));
-            acct.transactions.unshift({
-                reference,
-                type: 'CREDIT',
-                category: 'POOLED_COLLECTION',
-                description: `Pooled via ${TREASURY_CONFIG.corporatePoolVa} (VA ${vaNumber || TREASURY_CONFIG.corporatePoolVa})`,
-                amount: netAmount,
-                status: 'SUCCESS',
-                timestamp: new Date().toISOString()
-            });
-            accounts[cleanPhone] = acct;
-            treasuryWriteJsonAtomic(TREASURY_FILES.accounts(), accounts);
-        }
-        merchantBalance = acct.balance;
-    }
+const PAIRGATE_CONFIG = Object.freeze({
+  baseUrl: (process.env.PAIRGATE_BASE_URL || 'https://api.pairgate.com').replace(/\/+$/, ''),
+  apiKey: process.env.PAIRGATE_API_KEY || '',
+  secretKey: process.env.PAIRGATE_SECRET_KEY || '',
+  webhookSecret: process.env.PAIRGATE_WEBHOOK_SECRET || '',
+  allowCatalogFallback: String(process.env.PAIRGATE_ALLOW_CATALOG_FALLBACK || 'true').toLowerCase() === 'true',
+  billFeeNgn: Number(process.env.PAIRGATE_BILL_FEE_NGN || 50),
+  epinFeeNgn: Number(process.env.PAIRGATE_EPIN_FEE_NGN || 50),
+  waecMinPriceNgn: Number(process.env.WAEC_MIN_PRICE_NGN || 4500),
+  corporateVa: Object.freeze({
+    bankName: process.env.CORPORATE_VA_BANK_NAME || 'GTBank',
+    accountNumber: process.env.CORPORATE_VA_ACCOUNT_NUMBER || '3006003043',
+    accountName: process.env.CORPORATE_VA_ACCOUNT_NAME || 'All Time Business Ltd'
+  })
+});
 
-    appendTreasuryAuditEvent('POOLED_VA_CREDITED', {
-        reference,
-        sourceVa: vaNumber || TREASURY_CONFIG.corporatePoolVa,
-        pooledIntoVa: TREASURY_CONFIG.corporatePoolVa,
-        merchantPhone: merchantPhone || null,
-        netAmount
+const PAIRGATE_FALLBACK_CABLE_PACKAGES = Object.freeze({
+  showmax: [
+    { code: 'showmax-ent-mobile', name: 'Entertainment Mobile 1 Month Voucher', price: 2000 },
+    { code: 'showmax-epl-mobile', name: 'Premier League Mobile 1 Month Voucher', price: 3600 },
+    { code: 'showmax-ent-all', name: 'Entertainment (all Devices) 1 Month Voucher', price: 4500 },
+    { code: 'showmax-ent-epl-mobile', name: 'Entertainment Mobile + Premier League Mobile 1 Month Voucher', price: 6500 },
+    { code: 'showmax-ent-epl-all', name: 'Entertainment (all Devices) + Premier League Mobile - 1 Month Voucher', price: 6500 }
+  ],
+  gotv: [
+    { code: 'gotv-smallie-monthly', name: 'Gotv Smallie Monthly', price: 1900 },
+    { code: 'gotv-jinja', name: 'Gotv Jinja Bouquet Month 1', price: 3900 },
+    { code: 'gotv-smallie-quarterly', name: 'Gotv Smallie Quarterly', price: 5100 },
+    { code: 'gotv-jolli', name: 'Gotv Jolli Bouquet Month 1', price: 5800 },
+    { code: 'gotv-max', name: 'Gotv Max Month 1', price: 8500 },
+    { code: 'gotv-supa', name: 'Gotv Supa', price: 11400 },
+    { code: 'gotv-smallie-yearly', name: 'Gotv Smallie Yearly', price: 15000 },
+    { code: 'gotv-supa-plus', name: 'Gotv Supa Plus', price: 16800 }
+  ],
+  dstv: [
+    { code: 'dstv-padi', name: 'DStv Padi Monthly', price: 3600 },
+    { code: 'dstv-yanga', name: 'DStv Yanga Monthly', price: 5100 },
+    { code: 'dstv-confam', name: 'DStv Confam Monthly', price: 9300 },
+    { code: 'dstv-compact', name: 'DStv Compact Monthly', price: 15700 },
+    { code: 'dstv-compact-plus', name: 'DStv Compact Plus Monthly', price: 25000 },
+    { code: 'dstv-premium', name: 'DStv Premium Monthly', price: 37000 }
+  ],
+  startimes: [
+    { code: 'startimes-nova-weekly', name: 'Nova Weekly', price: 1200 },
+    { code: 'startimes-basic-weekly', name: 'Basic Weekly', price: 1700 },
+    { code: 'startimes-nova-monthly', name: 'Nova Monthly', price: 3500 },
+    { code: 'startimes-basic-monthly', name: 'Basic Monthly', price: 5100 },
+    { code: 'startimes-smart-monthly', name: 'Smart Monthly', price: 7000 },
+    { code: 'startimes-classic-monthly', name: 'Classic Monthly', price: 7400 },
+    { code: 'startimes-super-monthly', name: 'Super Monthly', price: 11500 }
+  ]
+});
+
+const PAIRGATE_BETTING_PROVIDERS = Object.freeze([
+  { id: 'bet9ja', code: 'bet9ja', name: 'Bet9ja' },
+  { id: 'sportybet', code: 'sportybet', name: 'SportyBet' },
+  { id: 'betking', code: 'betking', name: 'BetKing' },
+  { id: '1xbet', code: '1xbet', name: '1xBet' },
+  { id: 'nairabet', code: 'nairabet', name: 'NairaBet' },
+  { id: 'msport', code: 'msport', name: 'MSport' }
+]);
+
+function getNodeCrypto() {
+  if (typeof crypto !== 'undefined' && crypto?.createHmac) return crypto;
+  return require('crypto');
+}
+
+function resolveTieredFee(amount) {
+  const amt = Number(amount || 0);
+  if (amt < 1000) return 10;
+  if (amt <= 20000) return 20;
+  if (amt <= 50000) return 25;
+  return 30;
+}
+
+function parseNgnAmount(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  const cleaned = String(raw ?? '').replace(/[₦,\s]/g, '');
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function normalizePhone(raw) {
+  const digits = String(raw || '').replace(/\D+/g, '');
+  if (digits.startsWith('234') && digits.length === 13) return `0${digits.slice(3)}`;
+  return digits;
+}
+
+function resolveMerchantPhone(req, body = {}) {
+  return normalizePhone(
+    body.payerPhone ||
+      body.merchantPhone ||
+      body.phone ||
+      req.session?.merchant?.phone ||
+      req.headers?.['x-merchant-phone'] ||
+      ''
+  );
+}
+
+function normalizeCableProvider(raw) {
+  const key = String(raw || '').trim().toLowerCase();
+  const map = {
+    dstv: 'dstv',
+    'dstv subscription': 'dstv',
+    gotv: 'gotv',
+    'gotv subscription': 'gotv',
+    startimes: 'startimes',
+    'startimes subscription': 'startimes',
+    showmax: 'showmax',
+    'showmax subscription': 'showmax'
+  };
+  return map[key] || key.split(/\s+/)[0];
+}
+
+function normalizeDiscoProvider(raw) {
+  const key = String(raw || '').trim().toLowerCase();
+  const map = {
+    '01': 'ekedc',
+    '02': 'ikedc',
+    '03': 'aedc',
+    '04': 'kedco',
+    '05': 'phedc',
+    '06': 'jedc',
+    '07': 'ibedc',
+    '08': 'kaedc',
+    '09': 'eedc',
+    '10': 'bedc',
+    '11': 'yedc',
+    '12': 'aba'
+  };
+  return map[key] || key;
+}
+
+function getLedgerAdapter(ledgerStore, app) {
+  const bridge = app?.locals?.treasuryLedgerStore || createTreasuryLedgerBridge(app);
+  const candidate = ledgerStore || app?.locals?.ledgerStore || global.ledgerStore || app?.__pairgateStore || bridge || {};
+  const pickFn = (name) => {
+    if (typeof candidate?.[name] === 'function') return candidate[name].bind(candidate);
+    if (typeof bridge?.[name] === 'function') return bridge[name].bind(bridge);
+    if (typeof app?.locals?.[name] === 'function') return app.locals[name].bind(app.locals);
+    if (typeof global?.[name] === 'function') return global[name];
+    return null;
+  };
+
+  return {
+    getWallet: pickFn('getWallet'),
+    debitWallet: pickFn('debitWallet'),
+    creditWallet: pickFn('creditWallet'),
+    getVirtualAccount: pickFn('getVirtualAccount'),
+    getTransaction: pickFn('getTransaction'),
+    reconcileReversal: pickFn('reconcileReversal'),
+    reconcileSuccess: pickFn('reconcileSuccess')
+  };
+}
+
+async function pairgateRequest(path, { method = 'GET', body } = {}) {
+  const headers = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json'
+  };
+  if (PAIRGATE_CONFIG.apiKey) headers.Authorization = `Bearer ${PAIRGATE_CONFIG.apiKey}`;
+  if (PAIRGATE_CONFIG.secretKey) headers['x-pairgate-secret'] = PAIRGATE_CONFIG.secretKey;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const res = await fetch(`${PAIRGATE_CONFIG.baseUrl}${path}`, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal
     });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  } catch (err) {
+    return { ok: false, status: 502, data: { message: err?.message || 'Upstream request failed' } };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
-    return {
-        status: 'credited',
-        reference,
-        netAmount,
-        pooledBalance: floatState.balance,
-        merchantBalance
+function extractPackageList(payload) {
+  const list = payload?.packages || payload?.data?.packages || payload?.data?.items || payload?.data || [];
+  return Array.isArray(list) ? list : [];
+}
+
+async function fetchCablePackagesUpstream(providerId) {
+  const paths = [
+    `/bills/cabletv/packages?provider_id=${encodeURIComponent(providerId)}`,
+    `/bills/cabletv/packages?provider=${encodeURIComponent(providerId)}`,
+    `/bills/cable-packages?provider=${encodeURIComponent(providerId)}`,
+    `/bills/cable-packages?provider_id=${encodeURIComponent(providerId)}`
+  ];
+
+  let last = { ok: false, status: 502, packages: [], message: 'Unable to load cable bouquets' };
+  for (const path of paths) {
+    const upstream = await pairgateRequest(path);
+    const packages = extractPackageList(upstream.data);
+    if (upstream.ok && packages.length) {
+      return { ok: true, status: 200, packages, fallback: false };
+    }
+    last = {
+      ok: false,
+      status: upstream.status || 502,
+      packages: [],
+      message: upstream.data?.message || upstream.data?.error || 'Unable to load cable bouquets'
     };
+  }
+
+  if (PAIRGATE_CONFIG.allowCatalogFallback && PAIRGATE_FALLBACK_CABLE_PACKAGES[providerId]?.length) {
+    return {
+      ok: true,
+      status: 200,
+      packages: PAIRGATE_FALLBACK_CABLE_PACKAGES[providerId],
+      fallback: true
+    };
+  }
+
+  return last;
 }
 
-function poolSquadPayload(payload = {}) {
-    return creditPooledCorporateVA({
-        reference: payload.transaction_ref || payload.reference,
-        merchantPhone: payload.merchantPhone || '08022552528',
-        grossAmount: Number(payload.amount ?? 100),
-        fee: Number(payload.fee ?? 0.25),
-        vaNumber: payload.virtual_account_number || '5007913282',
-        meta: payload.meta || {}
-    });
+async function fetchPairgateEpinCatalog() {
+  const upstream = await pairgateRequest('/epin/denominations');
+  if (!upstream.ok) {
+    return { ok: false, items: [], error: upstream.data?.message || 'e-PIN catalog unavailable' };
+  }
+  const raw = upstream.data?.denominations || upstream.data?.packages || upstream.data?.data || upstream.data || [];
+  return { ok: true, items: Array.isArray(raw) ? raw : [] };
 }
 
-function debitPooledFloatForPayout({ reference, merchantPhone, amount, fee = 0 }) {
-    if (!reference) throw new Error('Payout reference is required');
-    const totalDebit = Number((Number(amount) + Number(fee || 0)).toFixed(2));
-    if (!Number.isFinite(totalDebit) || totalDebit <= 0) {
-        throw new Error('Invalid payout debit amount');
-    }
-
-    const floatState = treasuryReadJsonSafe(TREASURY_FILES.float(), { balance: 0, entries: [] });
-    if (Number(floatState.balance || 0) < totalDebit) {
-        throw new Error(`Insufficient corporate float in ${TREASURY_CONFIG.corporatePoolVa}`);
-    }
-
-    floatState.balance = Number((Number(floatState.balance) - totalDebit).toFixed(2));
-    floatState.entries.unshift({
-        reference,
-        type: 'MERCHANT_PAYOUT_DEBIT',
-        pooledIntoVa: TREASURY_CONFIG.corporatePoolVa,
-        merchantPhone: merchantPhone || null,
-        netAmount: -totalDebit,
-        timestamp: new Date().toISOString()
-    });
-    treasuryWriteJsonAtomic(TREASURY_FILES.float(), floatState);
-
-    appendTreasuryAuditEvent('POOLED_FLOAT_DEBITED', {
-        reference,
-        merchantPhone: merchantPhone || null,
-        totalDebit,
-        remainingFloat: floatState.balance
-    });
-
-    return floatState.balance;
+function resolveEpinPriceFromCatalog(items, board, pkg) {
+  const b = String(board || '').trim().toLowerCase();
+  const p = String(pkg || '').trim().toLowerCase();
+  const match = items.find((item) => {
+    const code = String(item.code || item.package_code || item.id || '').toLowerCase();
+    const exam = String(item.board || item.exam || item.provider || '').toLowerCase();
+    return (p && code === p) || (b && (exam === b || code.includes(b)));
+  });
+  if (!match) return 0;
+  const price = Number(match.price ?? match.amount ?? match.rate ?? match.face_value ?? 0);
+  return Number.isFinite(price) && price > 0 ? price : 0;
 }
 
-function sweepExcessToCorporateBank({
-    amount,
-    reference,
-    note = 'Manual excess sweep to GTB corporate account',
-    enforceLiabilityBuffer = true
+async function settleWithLedgerAndReversal({
+  merchantPhone,
+  reference,
+  category,
+  debitAmount,
+  feeAmount,
+  dispatchFn,
+  ledgerStore,
+  app
 }) {
-    const sweepAmount = Number(amount);
-    if (!Number.isFinite(sweepAmount) || sweepAmount <= 0) {
-        throw new Error('Invalid sweep amount');
+  const store = getLedgerAdapter(ledgerStore, app);
+  const totalDebit = Number(debitAmount) + Number(feeAmount || 0);
+  if (!merchantPhone || !(Number(debitAmount) > 0) || !(totalDebit > 0)) {
+    return { ok: false, status: 400, error: 'Invalid merchant or debit amount' };
+  }
+  if (typeof store.getWallet !== 'function' || typeof store.debitWallet !== 'function') {
+    return { ok: false, status: 500, error: 'Ledger wallet store not initialized' };
+  }
+
+  const wallet = await store.getWallet(merchantPhone);
+  if (!wallet || Number(wallet.balance || 0) < totalDebit) {
+    return { ok: false, status: 402, error: 'Insufficient Gateway Wallet balance' };
+  }
+
+  const debited = await store.debitWallet(merchantPhone, totalDebit, reference, {
+    category,
+    debitAmount,
+    feeAmount
+  });
+  if (!debited?.ok) {
+    return { ok: false, status: 409, error: debited?.error || 'Wallet debit conflict' };
+  }
+
+  try {
+    const dispatch = await dispatchFn();
+    if (!dispatch?.ok) {
+      await store.creditWallet?.(merchantPhone, totalDebit, `REV-${reference}`, {
+        category,
+        originalReference: reference,
+        reason: dispatch?.error || 'Upstream dispatch failed'
+      });
+      const after = await store.getWallet(merchantPhone);
+      return {
+        ok: false,
+        status: 502,
+        error: dispatch?.error || 'Upstream dispatch failed; wallet auto-refunded',
+        transaction: { reference, status: 'FAILED', refunded: true, balanceAfter: after?.balance }
+      };
     }
 
-    const snapshot = getTreasurySnapshot();
-    if (snapshot.pooledFloatBalance < sweepAmount) {
-        throw new Error('Insufficient pooled float balance for sweep');
-    }
-    if (enforceLiabilityBuffer && snapshot.availableExcessForSweep < sweepAmount) {
-        throw new Error(
-            `Sweep exceeds unencumbered excess (₦${snapshot.availableExcessForSweep.toFixed(2)} available after merchant liabilities)`
-        );
-    }
-
-    const sweepRef = reference || `SWEEP-${Date.now()}`;
-    const floatState = treasuryReadJsonSafe(TREASURY_FILES.float(), { balance: 0, entries: [] });
-    floatState.balance = Number((Number(floatState.balance) - sweepAmount).toFixed(2));
-    floatState.entries.unshift({
-        reference: sweepRef,
-        type: 'CORPORATE_SWEEP',
-        fromVa: TREASURY_CONFIG.corporatePoolVa,
-        destinationAccount: TREASURY_CONFIG.gtbSettlementAccount,
-        netAmount: -sweepAmount,
-        note,
-        timestamp: new Date().toISOString()
-    });
-    treasuryWriteJsonAtomic(TREASURY_FILES.float(), floatState);
-
-    appendTreasuryAuditEvent('TREASURY_SWEEP_LOGGED', {
-        reference: sweepRef,
-        fromVa: TREASURY_CONFIG.corporatePoolVa,
-        toAccount: TREASURY_CONFIG.gtbSettlementAccount,
-        amount: sweepAmount,
-        note
-    });
-
-    return getTreasurySnapshot();
-}
-
-function sweepFeesToCorporateBank({ amount, reference, note = 'Gateway sweep to GTB corporate account' } = {}) {
-    const feeState = getCorporateFeeState();
-    const available = Number(feeState.accruedFees || 0);
-    const sweepAmount = amount === undefined || amount === null ? available : Number(amount);
-
-    if (!Number.isFinite(sweepAmount) || sweepAmount <= 0 || sweepAmount > available) {
-        throw new Error(`Invalid fee sweep amount (₦${available.toFixed(2)} accrued)`);
-    }
-
-    const sweepRef = reference || `FEE-SWEEP-${Date.now()}`;
-    feeState.corporateAccount = TREASURY_CONFIG.gtbSettlementAccount;
-    feeState.corporatePoolVa = TREASURY_CONFIG.corporatePoolVa;
-    feeState.accruedFees = Number((available - sweepAmount).toFixed(2));
-    feeState.sweptFees = Number((Number(feeState.sweptFees || 0) + sweepAmount).toFixed(2));
-    feeState.entries = Array.isArray(feeState.entries) ? feeState.entries : [];
-    feeState.entries.unshift({
-        reference: sweepRef,
-        type: 'FEE_SWEPT_TO_CORPORATE',
-        fromVa: TREASURY_CONFIG.corporatePoolVa,
-        destinationAccount: TREASURY_CONFIG.gtbSettlementAccount,
-        amount: -sweepAmount,
-        note,
-        timestamp: new Date().toISOString()
-    });
-    treasuryWriteJsonAtomic(TREASURY_FILES.fees(), feeState);
-
-    appendTreasuryAuditEvent('GATEWAY_FEES_SWEPT', {
-        reference: sweepRef,
-        toAccount: TREASURY_CONFIG.gtbSettlementAccount,
-        amount: sweepAmount,
-        remainingAccruedFees: feeState.accruedFees
-    });
-
+    const after = await store.getWallet(merchantPhone);
     return {
-        reference: sweepRef,
-        sweptAmount: sweepAmount,
-        fees: feeState,
-        treasury: getTreasurySnapshot()
+      ok: true,
+      status: 200,
+      newBalance: after?.balance,
+      dispatch: dispatch.data,
+      transaction: {
+        reference,
+        status: 'SUCCESS',
+        refunded: false,
+        balanceAfter: after?.balance,
+        pins: dispatch.pins || [],
+        token: dispatch.token || ''
+      }
     };
+  } catch (err) {
+    await store.creditWallet?.(merchantPhone, totalDebit, `REV-${reference}`, {
+      category,
+      originalReference: reference,
+      reason: err?.message || 'Dispatch exception'
+    });
+    const after = await store.getWallet(merchantPhone);
+    return {
+      ok: false,
+      status: 502,
+      error: 'Upstream timeout; wallet auto-refunded',
+      transaction: { reference, status: 'FAILED', refunded: true, balanceAfter: after?.balance }
+    };
+  }
 }
 
-const treasuryRouter = __treasuryExpress.Router();
-treasuryRouter.use((req, res, next) => {
-    if (!TREASURY_CONFIG.adminApiKey) return next();
-    const key = req.headers['x-admin-key'] || req.body?.adminKey;
-    if (key !== TREASURY_CONFIG.adminApiKey) {
-        return res.status(401).json({ status: 'error', message: 'Unauthorized treasury request' });
-    }
-    next();
-});
-treasuryRouter.get('/status', (req, res) => {
-    res.json({ status: 'success', treasury: getTreasurySnapshot() });
-});
-treasuryRouter.get('/fees', (req, res) => {
-    res.json({
-        status: 'success',
-        fees: getCorporateFeeState(),
-        schedule: getTreasuryFeeSchedule()
+function isValidPairgateSignature(req) {
+  if (!PAIRGATE_CONFIG.webhookSecret) return true;
+  const nodeCrypto = getNodeCrypto();
+  const sig = String(req.headers['x-pairgate-signature'] || req.headers['x-signature'] || '');
+  const rawBody = req.rawBody || JSON.stringify(req.body || {});
+  const expected = nodeCrypto
+    .createHmac('sha256', PAIRGATE_CONFIG.webhookSecret)
+    .update(rawBody)
+    .digest('hex');
+  try {
+    return nodeCrypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+  } catch (_) {
+    return false;
+  }
+}
+
+function registerPairgateRoutes(app, ledgerStore) {
+  if (!app) return;
+
+  const bridge = createTreasuryLedgerBridge(app);
+  const incoming = getLedgerAdapter(ledgerStore || bridge, app);
+  app.__pairgateStore = Object.assign(app.__pairgateStore || {}, incoming);
+  if (ledgerStore) {
+    global.ledgerStore = ledgerStore;
+    app.locals.ledgerStore = ledgerStore;
+  }
+
+  if (app.__pairgateRoutesRegistered) return;
+  app.__pairgateRoutesRegistered = true;
+
+  const getStore = () => getLedgerAdapter(app.__pairgateStore, app);
+
+  app.get('/api/v1/merchant/corporate-va', async (req, res) => {
+    const store = getStore();
+    const phone = resolveMerchantPhone(req, req.query || {});
+    const merchantVa = phone ? await store.getVirtualAccount?.(phone) : null;
+    return res.json({
+      status: 'success',
+      virtualAccount: {
+        bankName: merchantVa?.bankName || PAIRGATE_CONFIG.corporateVa.bankName,
+        accountNumber: merchantVa?.accountNumber || PAIRGATE_CONFIG.corporateVa.accountNumber,
+        accountName: merchantVa?.accountName || PAIRGATE_CONFIG.corporateVa.accountName
+      }
     });
-});
-treasuryRouter.post('/fees/reconcile', (req, res) => {
-    try {
-        const {
+  });
+
+  app.get('/api/v1/epin/price', async (req, res) => {
+    const board = String(req.query.board || req.query.examType || '').trim().toUpperCase();
+    const pkg = String(req.query.package || req.query.packageCode || '').trim().toLowerCase();
+
+    if (board === 'JAMB') {
+      return res.status(422).json({ status: 'error', message: 'This e-PIN option is currently unavailable' });
+    }
+    if (board === 'DONATION') {
+      return res.json({ status: 'success', price: 0, mode: 'LOCAL_LEDGER' });
+    }
+
+    const catalog = await fetchPairgateEpinCatalog();
+    if (!catalog.ok && !PAIRGATE_CONFIG.allowCatalogFallback) {
+      return res.status(503).json({ status: 'error', message: 'Live tariff unavailable' });
+    }
+
+    const price = resolveEpinPriceFromCatalog(catalog.items, board, pkg);
+    if (!(price > 0)) {
+      return res.status(404).json({ status: 'error', message: 'No active tariff returned' });
+    }
+    if (board === 'WAEC' && price < PAIRGATE_CONFIG.waecMinPriceNgn) {
+      return res.status(409).json({
+        status: 'error',
+        price,
+        message: `Stale WAEC tariff (₦${price}) blocked below floor ₦${PAIRGATE_CONFIG.waecMinPriceNgn}`
+      });
+    }
+
+    return res.json({ status: 'success', board, package: pkg, price, fee: PAIRGATE_CONFIG.epinFeeNgn });
+  });
+
+  app.post('/api/v1/epin/verify-jamb', (_req, res) => {
+    return res.status(422).json({ status: 'error', message: 'JAMB verification is currently unavailable' });
+  });
+
+  const handleEpinVend = async (req, res) => {
+    const store = getStore();
+    const body = req.body || {};
+    const board = String(body.board || body.examType || body.provider_id || '').trim().toUpperCase();
+    const pkg = String(body.package || body.packageCode || body.plan_id || '').trim().toLowerCase();
+    const merchantPhone = resolveMerchantPhone(req, body);
+    const reference = String(body.reference || `BLSG-EDU-${Date.now()}`).trim();
+
+    if (board === 'JAMB') {
+      return res.status(422).json({ status: 'error', message: 'This e-PIN option is currently unavailable' });
+    }
+
+    if (board === 'DONATION' || body.mode === 'DONATION') {
+      const amount = parseNgnAmount(body.amount);
+      const feeAmount = resolveTieredFee(amount);
+
+      const result = await settleWithLedgerAndReversal({
+        merchantPhone,
+        reference,
+        category: 'EDUCATION_DONATION',
+        debitAmount: amount,
+        feeAmount,
+        ledgerStore: store,
+        app,
+        dispatchFn: async () => ({
+          ok: true,
+          data: { mode: 'LOCAL_LEDGER', note: body.note || '', phone: body.phone || '' }
+        })
+      });
+
+      return res.status(result.status).json({
+        status: result.ok ? 'success' : 'error',
+        mode: 'LOCAL_LEDGER',
+        orderRef: reference,
+        receiptCode: reference,
+        fee: feeAmount,
+        newBalance: result.newBalance,
+        transaction: result.transaction,
+        message: result.error
+      });
+    }
+
+    const catalog = await fetchPairgateEpinCatalog();
+    const livePrice = catalog.ok ? resolveEpinPriceFromCatalog(catalog.items, board, pkg) : 0;
+    if (!(livePrice > 0) || (board === 'WAEC' && livePrice < PAIRGATE_CONFIG.waecMinPriceNgn)) {
+      return res.status(409).json({
+        status: 'error',
+        message: 'Live e-PIN price missing or below floor; vending blocked'
+      });
+    }
+
+    const result = await settleWithLedgerAndReversal({
+      merchantPhone,
+      reference,
+      category: 'EPIN_VEND',
+      debitAmount: livePrice,
+      feeAmount: PAIRGATE_CONFIG.epinFeeNgn,
+      ledgerStore: store,
+      app,
+      dispatchFn: async () => {
+        const vend = await pairgateRequest('/epin/vend', {
+          method: 'POST',
+          body: {
             reference,
-            service = 'AIRTIME',
-            providerAmount = 50,
-            feeAmount = 60,
-            tierFeeAmount = 10,
-            totalCharged = 60,
-            phone = '08022552528',
-            recipient = '08022552528'
-        } = req.body || {};
-        if (!reference) {
-            return res.status(400).json({ status: 'error', message: 'reference is required' });
-        }
-        const feeRouting = recordTreasuryCorporateFee({
+            board,
+            package_code: pkg,
+            quantity: Number(body.quantity || 1),
+            phone: body.phone,
+            email: body.email
+          }
+        });
+        const pins = vend.data?.pins || vend.data?.data?.pins || [];
+        const token = vend.data?.token || vend.data?.pin || '';
+        return { ok: vend.ok, data: vend.data, pins, token, error: vend.data?.message };
+      }
+    });
+
+    return res.status(result.status).json({
+      status: result.ok ? 'success' : 'error',
+      orderRef: reference,
+      newBalance: result.newBalance,
+      transaction: result.transaction,
+      message: result.error
+    });
+  };
+
+  app.post('/api/gateway/education/epin', handleEpinVend);
+  app.post('/api/v1/education/purchase', handleEpinVend);
+
+  const handleCablePackages = async (req, res) => {
+    const providerId = normalizeCableProvider(req.query.provider_id || req.query.provider || 'dstv');
+    const result = await fetchCablePackagesUpstream(providerId);
+    if (!result.ok) {
+      return res.status(result.status || 502).json({
+        status: 'error',
+        packages: [],
+        message: result.message
+      });
+    }
+    return res.json({
+      status: 'success',
+      provider_id: providerId,
+      packages: result.packages,
+      fallback: result.fallback
+    });
+  };
+
+  app.get('/api/gateway/bills/cabletv/packages', handleCablePackages);
+  app.get('/api/gateway/bills/cable-packages', handleCablePackages);
+  app.get('/api/v1/bills/cabletv/packages', handleCablePackages);
+  app.get('/api/v1/bills/cable-packages', handleCablePackages);
+
+  app.get('/api/v1/bills/cable-package-price', async (req, res) => {
+    const providerId = normalizeCableProvider(req.query.provider || req.query.provider_id || 'dstv');
+    const packageCode = String(req.query.packageCode || req.query.package_code || '').trim();
+    const result = await fetchCablePackagesUpstream(providerId);
+    const match = result.packages.find(
+      (p) => String(p.code ?? p.package_code ?? p.id ?? '').toLowerCase() === packageCode.toLowerCase()
+    );
+    const price = parseNgnAmount(match?.price ?? match?.amount ?? 0);
+    if (!result.ok || !(price > 0)) {
+      return res.status(result.ok ? 404 : result.status || 502).json({
+        status: 'error',
+        message: result.message || 'Live bouquet price unavailable'
+      });
+    }
+    return res.json({ status: 'success', packageCode, packageName: match.name || packageCode, price });
+  });
+
+  const handleCableVerify = async (req, res) => {
+    const providerId = normalizeCableProvider(req.body?.provider_id || req.body?.providerCode);
+    const smartCard = String(req.body?.smart_card_number || req.body?.targetInput || '').trim();
+    const upstream = await pairgateRequest('/bills/cabletv/verify', {
+      method: 'POST',
+      body: { provider_id: providerId, smart_card_number: smartCard }
+    });
+    const v = upstream.data?.verification || upstream.data?.data || upstream.data || {};
+    const customerName = v.customerName || v.customer_name || v.accountName || v.name || '';
+    return res.status(upstream.ok ? 200 : upstream.status || 502).json({
+      ...upstream.data,
+      verified: Boolean(upstream.ok && customerName),
+      customerName
+    });
+  };
+
+  const handleElectricityVerify = async (req, res) => {
+    const providerId = normalizeDiscoProvider(req.body?.provider_id || req.body?.providerCode || '');
+    const meterNumber = String(req.body?.meter_number || req.body?.targetInput || '').trim();
+    const meterType = req.body?.meter_type === 'postpaid' ? 'postpaid' : 'prepaid';
+    const upstream = await pairgateRequest('/bills/electricity/verify', {
+      method: 'POST',
+      body: { provider_id: providerId, meter_number: meterNumber, meter_type: meterType }
+    });
+    const v = upstream.data?.verification || upstream.data?.data || upstream.data || {};
+    const customerName = v.customerName || v.customer_name || v.accountName || v.name || '';
+    return res.status(upstream.ok ? 200 : upstream.status || 502).json({
+      ...upstream.data,
+      verified: Boolean(upstream.ok && customerName),
+      customerName
+    });
+  };
+
+  app.post('/api/gateway/bills/cabletv/verify', handleCableVerify);
+  app.post('/api/gateway/bills/electricity/verify', handleElectricityVerify);
+  app.post('/api/v1/bills/verify', async (req, res) => {
+    const category = String(req.body?.category || '').toUpperCase();
+    if (category === 'ELECTRICITY') return handleElectricityVerify(req, res);
+    return handleCableVerify(req, res);
+  });
+
+  const handleCablePay = async (req, res) => {
+    const store = getStore();
+    const body = req.body || {};
+    const merchantPhone = resolveMerchantPhone(req, body);
+    const reference = String(body.reference || `BLSG-BILL-${Date.now()}`).trim();
+    const providerId = normalizeCableProvider(body.provider_id || body.providerCode);
+    const packageCode = String(body.package_code || body.packageCode || '').trim();
+    const smartCard = String(body.smart_card_number || body.targetInput || '').trim();
+    const amount = parseNgnAmount(body.amount);
+
+    if (!providerId || !packageCode || !smartCard || !(amount > 0)) {
+      return res.status(400).json({ status: 'error', message: 'Missing cable payment fields' });
+    }
+
+    const result = await settleWithLedgerAndReversal({
+      merchantPhone,
+      reference,
+      category: 'CABLE_TV',
+      debitAmount: amount,
+      feeAmount: PAIRGATE_CONFIG.billFeeNgn,
+      ledgerStore: store,
+      app,
+      dispatchFn: async () => {
+        const pay = await pairgateRequest('/bills/cabletv/pay', {
+          method: 'POST',
+          body: { reference, provider_id: providerId, package_code: packageCode, smart_card_number: smartCard, amount }
+        });
+        return { ok: pay.ok, data: pay.data, error: pay.data?.message };
+      }
+    });
+
+    return res.status(result.status).json({
+      status: result.ok ? 'success' : 'error',
+      orderRef: reference,
+      newBalance: result.newBalance,
+      transaction: result.transaction,
+      message: result.error
+    });
+  };
+
+  const handleElectricityPay = async (req, res) => {
+    const store = getStore();
+    const body = req.body || {};
+    const merchantPhone = resolveMerchantPhone(req, body);
+    const reference = String(body.reference || `BLSG-BILL-${Date.now()}`).trim();
+    const providerId = normalizeDiscoProvider(body.provider_id || body.providerCode || '');
+    const meterNumber = String(body.meter_number || body.targetInput || '').trim();
+    const meterType = body.meter_type === 'postpaid' ? 'postpaid' : 'prepaid';
+    const amount = parseNgnAmount(body.amount);
+
+    if (!providerId || !meterNumber || !(amount > 0)) {
+      return res.status(400).json({ status: 'error', message: 'Missing electricity payment fields' });
+    }
+
+    const result = await settleWithLedgerAndReversal({
+      merchantPhone,
+      reference,
+      category: 'ELECTRICITY',
+      debitAmount: amount,
+      feeAmount: PAIRGATE_CONFIG.billFeeNgn,
+      ledgerStore: store,
+      app,
+      dispatchFn: async () => {
+        const pay = await pairgateRequest('/bills/electricity/pay', {
+          method: 'POST',
+          body: { reference, provider_id: providerId, meter_number: meterNumber, meter_type: meterType, amount }
+        });
+        const token = pay.data?.token || pay.data?.data?.token || pay.data?.data?.metertoken || '';
+        return { ok: pay.ok, data: pay.data, token, error: pay.data?.message };
+      }
+    });
+
+    return res.status(result.status).json({
+      status: result.ok ? 'success' : 'error',
+      orderRef: reference,
+      newBalance: result.newBalance,
+      transaction: result.transaction,
+      message: result.error
+    });
+  };
+
+  const handleVtuPurchase = async (req, res) => {
+    const store = getStore();
+    const body = req.body || {};
+    const merchantPhone = resolveMerchantPhone(req, body);
+    const reference = String(body.reference || `BLSG-VTU-${Date.now()}`).trim();
+    const network = String(
+      body.network || body.provider_id || body.providerCode || body.telco || body.carrier || body.biller || ''
+    ).trim().toLowerCase();
+    const serviceType = String(
+      body.type || body.serviceType || (body.plan_id || body.planCode || body.variation_code ? 'data' : 'airtime')
+    ).trim().toLowerCase();
+    const phone = normalizePhone(
+      body.phone || body.recipient || body.targetInput || body.mobile || body.msisdn || body.beneficiary || ''
+    );
+    const planCode = String(body.plan_id || body.planCode || body.variation_code || '').trim();
+    const amount = parseNgnAmount(body.amount ?? body.value ?? body.price ?? body.debitAmount);
+
+    if (!merchantPhone) {
+      return res.status(400).json({ status: 'error', message: 'Missing merchant phone for wallet debit' });
+    }
+    if (!network || !phone || !(amount > 0)) {
+      console.warn('⚠️ VTU 400 payload:', { keys: Object.keys(body), network, phone, amount });
+      return res.status(400).json({ status: 'error', message: 'Missing VTU network, phone, or amount' });
+    }
+
+    const result = await settleWithLedgerAndReversal({
+      merchantPhone,
+      reference,
+      category: serviceType === 'data' ? 'DATA_VTU' : 'AIRTIME_VTU',
+      debitAmount: amount,
+      feeAmount: resolveTieredFee(amount),
+      ledgerStore: store,
+      app,
+      dispatchFn: async () => {
+        const endpoint = serviceType === 'data' ? '/bills/data/pay' : '/bills/airtime/pay';
+        const vend = await pairgateRequest(endpoint, {
+          method: 'POST',
+          body: {
             reference,
-            service,
-            providerAmount: Number(providerAmount),
-            feeAmount: Number(feeAmount),
-            tierFeeAmount: Number(tierFeeAmount),
-            totalCharged: Number(totalCharged),
-            sweepMode: 'MANUAL_RECONCILE',
+            network,
             phone,
-            recipient
-        });
-        res.json({ status: 'success', feeRouting, fees: getCorporateFeeState() });
-    } catch (err) {
-        res.status(400).json({ status: 'error', message: err.message });
-    }
-});
-treasuryRouter.post('/fees/sweep', (req, res) => {
-    try {
-        const { amount, reference, note } = req.body || {};
-        const result = sweepFeesToCorporateBank({ amount, reference, note });
-        res.json({ status: 'success', ...result });
-    } catch (err) {
-        res.status(400).json({ status: 'error', message: err.message });
-    }
-});
-treasuryRouter.post('/sweep', (req, res) => {
-    try {
-        const { amount, reference, note, enforceLiabilityBuffer = true } = req.body || {};
-        const treasury = sweepExcessToCorporateBank({
             amount,
-            reference,
-            note,
-            enforceLiabilityBuffer: Boolean(enforceLiabilityBuffer)
+            ...(planCode ? { plan_code: planCode, variation_code: planCode } : {})
+          }
         });
-        res.json({ status: 'success', treasury });
-    } catch (err) {
-        res.status(400).json({ status: 'error', message: err.message });
+        return { ok: vend.ok, data: vend.data, error: vend.data?.message };
+      }
+    });
+
+    return res.status(result.status).json({
+      status: result.ok ? 'success' : 'error',
+      orderRef: reference,
+      newBalance: result.newBalance,
+      transaction: result.transaction,
+      message: result.error
+    });
+  };
+
+  const handleBettingProviders = (_req, res) => {
+    return res.json({ status: 'success', providers: PAIRGATE_BETTING_PROVIDERS });
+  };
+
+  const handleBettingTopup = async (req, res) => {
+    const store = getStore();
+    const body = req.body || {};
+    const merchantPhone = resolveMerchantPhone(req, body);
+    const reference = String(body.reference || `BLSG-BET-${Date.now()}`).trim();
+    const providerId = String(
+      body.provider_id || body.providerCode || body.bookmaker || body.provider || ''
+    ).trim().toLowerCase();
+    const customerId = String(
+      body.customer_id || body.customerId || body.userId || body.targetInput || body.accountId || body.username || ''
+    ).trim();
+    const amount = parseNgnAmount(body.amount ?? body.value ?? body.debitAmount);
+
+    if (!merchantPhone) {
+      return res.status(400).json({ status: 'error', message: 'Missing merchant phone for wallet debit' });
     }
-});
-app.use('/api/v1/treasury', treasuryRouter);
+    if (!providerId || !customerId || !(amount > 0)) {
+      console.warn('⚠️ Betting 400 payload:', { keys: Object.keys(body), providerId, customerId, amount });
+      return res.status(400).json({ status: 'error', message: 'Missing betting provider, customer ID, or amount' });
+    }
+
+    const result = await settleWithLedgerAndReversal({
+      merchantPhone,
+      reference,
+      category: 'BETTING_TOPUP',
+      debitAmount: amount,
+      feeAmount: resolveTieredFee(amount),
+      ledgerStore: store,
+      app,
+      dispatchFn: async () => {
+        const topup = await pairgateRequest('/bills/betting/pay', {
+          method: 'POST',
+          body: {
+            reference,
+            provider_id: providerId,
+            customer_id: customerId,
+            amount
+          }
+        });
+        return { ok: topup.ok, data: topup.data, error: topup.data?.message };
+      }
+    });
+
+    return res.status(result.status).json({
+      status: result.ok ? 'success' : 'error',
+      orderRef: reference,
+      newBalance: result.newBalance,
+      transaction: result.transaction,
+      message: result.error
+    });
+  };
+
+  app.post('/api/gateway/bills/cabletv/pay', handleCablePay);
+  app.post('/api/gateway/bills/electricity/pay', handleElectricityPay);
+  app.post('/api/v1/bills/purchase', async (req, res) => {
+    const category = String(req.body?.billCategory || req.body?.category || '').toUpperCase();
+    if (category === 'ELECTRICITY') return handleElectricityPay(req, res);
+    return handleCablePay(req, res);
+  });
+
+  app.post('/api/v1/vtu/purchase', handleVtuPurchase);
+  app.post('/api/gateway/vtu/purchase', handleVtuPurchase);
+  app.post('/api/gateway/airtime', handleVtuPurchase);
+
+  app.get('/api/gateway/betting/providers', handleBettingProviders);
+  app.post('/api/v1/betting/topup', handleBettingTopup);
+  app.post('/api/gateway/betting/topup', handleBettingTopup);
+  app.post('/api/gateway/betting/fund', handleBettingTopup);
+  app.post('/api/v1/betting/purchase', handleBettingTopup);
+
+  app.post('/api/webhooks/pairgate', async (req, res) => {
+    const store = getStore();
+    if (!isValidPairgateSignature(req)) {
+      return res.status(401).json({ ok: false, error: 'Invalid webhook signature' });
+    }
+    const event = req.body || {};
+    const reference = String(event.reference || event.orderRef || '').trim();
+    const status = String(event.status || '').toUpperCase();
+    if (!reference) return res.status(400).json({ ok: false, error: 'Missing reference' });
+
+    const existing = await store.getTransaction?.(reference);
+    if (existing?.reconciled) {
+      return res.json({ ok: true, idempotent: true });
+    }
+
+    if (status === 'FAILED' || status === 'REVERSED') {
+      await store.reconcileReversal?.(reference, event);
+    } else if (status === 'SUCCESS' || status === 'COMPLETED') {
+      await store.reconcileSuccess?.(reference, event);
+    }
+
+    return res.json({ ok: true });
+  });
+}
+
+// =========================================================================
+// REGISTER PAIRGATE RAIL ROUTES (MUST COME BEFORE 404 CATCH-ALL)
+// =========================================================================
+const rawPairgateStore =
+  typeof ledgerStore !== 'undefined' ? ledgerStore : global.ledgerStore;
+
+const pairgateLedger = createTreasuryLedgerBridge(app) || {
+  getWallet: async (phone) => {
+    if (typeof rawPairgateStore?.getWallet === 'function') return rawPairgateStore.getWallet(phone);
+    if (typeof getWallet === 'function') return getWallet(phone);
+    if (typeof global?.getWallet === 'function') return global.getWallet(phone);
+    return null;
+  },
+  debitWallet: async (phone, amount, reference, meta) => {
+    if (typeof rawPairgateStore?.debitWallet === 'function') return rawPairgateStore.debitWallet(phone, amount, reference, meta);
+    if (typeof debitWallet === 'function') return debitWallet(phone, amount, reference, meta);
+    if (typeof global?.debitWallet === 'function') return global.debitWallet(phone, amount, reference, meta);
+    return { ok: false, error: 'Ledger wallet store not initialized' };
+  },
+  creditWallet: async (phone, amount, reference, meta) => {
+    if (typeof rawPairgateStore?.creditWallet === 'function') return rawPairgateStore.creditWallet(phone, amount, reference, meta);
+    if (typeof creditWallet === 'function') return creditWallet(phone, amount, reference, meta);
+    if (typeof global?.creditWallet === 'function') return global.creditWallet(phone, amount, reference, meta);
+    return { ok: false, error: 'Ledger credit helper unavailable' };
+  },
+  getVirtualAccount: (phone) =>
+    rawPairgateStore?.getVirtualAccount?.(phone) ??
+    (typeof getVirtualAccount === 'function' ? getVirtualAccount(phone) : null),
+  getTransaction: (reference) =>
+    rawPairgateStore?.getTransaction?.(reference) ??
+    (typeof getTransaction === 'function' ? getTransaction(reference) : null),
+  reconcileReversal: (reference, event) =>
+    rawPairgateStore?.reconcileReversal?.(reference, event) ??
+    (typeof reconcileReversal === 'function' ? reconcileReversal(reference, event) : null),
+  reconcileSuccess: (reference, event) =>
+    rawPairgateStore?.reconcileSuccess?.(reference, event) ??
+    (typeof reconcileSuccess === 'function' ? reconcileSuccess(reference, event) : null)
+};
+
+if (typeof registerPairgateRoutes === 'function' && app && typeof app.get === 'function') {
+  const effectiveStore = rawPairgateStore || pairgateLedger;
+  global.ledgerStore = effectiveStore;
+  if (app.locals) app.locals.ledgerStore = effectiveStore;
+  registerPairgateRoutes(app, effectiveStore);
+  console.log('✅ PairGate rail routes registered', {
+    hasStoreGetWallet: typeof effectiveStore?.getWallet === 'function',
+    hasStoreDebitWallet: typeof effectiveStore?.debitWallet === 'function',
+    treasuryBridgeActive: Boolean(app.locals?.treasuryLedgerStore)
+  });
+} else {
+  console.warn('⚠️ PairGate rail routes NOT registered:', {
+    hasFn: typeof registerPairgateRoutes === 'function',
+    hasApp: Boolean(app && typeof app.get === 'function')
+  });
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = Object.assign(module.exports || {}, {
+    PAIRGATE_CONFIG,
+    PAIRGATE_FALLBACK_CABLE_PACKAGES,
+    PAIRGATE_BETTING_PROVIDERS,
+    createTreasuryLedgerBridge,
+    resolveTieredFee,
+    parseNgnAmount,
+    normalizePhone,
+    normalizeCableProvider,
+    normalizeDiscoProvider,
+    settleWithLedgerAndReversal,
+    registerPairgateRoutes
+  });
+}
 
 // =========================================================================
 // DATE-RANGE PDF BANK STATEMENT GENERATOR
@@ -6391,10 +6907,28 @@ function resolveTieredFee(amount) {
   return 30;
 }
 
+function parseNgnAmount(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  const cleaned = String(raw ?? '').replace(/[₦,\s]/g, '');
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
 function normalizePhone(raw) {
   const digits = String(raw || '').replace(/\D+/g, '');
   if (digits.startsWith('234') && digits.length === 13) return `0${digits.slice(3)}`;
   return digits;
+}
+
+function resolveMerchantPhone(req, body = {}) {
+  return normalizePhone(
+    body.payerPhone ||
+      body.merchantPhone ||
+      body.phone ||
+      req.session?.merchant?.phone ||
+      req.headers?.['x-merchant-phone'] ||
+      ''
+  );
 }
 
 function normalizeCableProvider(raw) {
@@ -6432,9 +6966,10 @@ function normalizeDiscoProvider(raw) {
 }
 
 function getLedgerAdapter(ledgerStore, app) {
-  const candidate = ledgerStore || global.ledgerStore || app?.__pairgateStore || {};
+  const candidate = ledgerStore || app?.locals?.ledgerStore || global.ledgerStore || app?.__pairgateStore || {};
   const pickFn = (name) => {
     if (typeof candidate?.[name] === 'function') return candidate[name].bind(candidate);
+    if (typeof app?.locals?.[name] === 'function') return app.locals[name].bind(app.locals);
     if (typeof global?.[name] === 'function') return global[name];
     return null;
   };
@@ -6443,22 +6978,44 @@ function getLedgerAdapter(ledgerStore, app) {
   const rawDebitWallet = pickFn('debitWallet');
   const rawCreditWallet = pickFn('creditWallet');
 
+  const candidateMaps = () => [
+    global.merchants,
+    global.wallets,
+    global.ledger?.wallets,
+    global.ledger?.merchants,
+    app?.locals?.merchants,
+    app?.locals?.wallets
+  ].filter(Boolean);
+
+  const findMapEntry = (phone) => {
+    const normalized = normalizePhone(phone);
+    for (const src of candidateMaps()) {
+      const key = typeof src.has === 'function'
+        ? (src.has(phone) ? phone : (src.has(normalized) ? normalized : null))
+        : (phone in src ? phone : (normalized in src ? normalized : null));
+      if (key) {
+        const entry = typeof src.get === 'function' ? src.get(key) : src[key];
+        if (entry && typeof entry === 'object') return { src, key, entry };
+      }
+    }
+    return null;
+  };
+
   const getWallet = rawGetWallet
     ? async (phone) => {
         const normalized = normalizePhone(phone);
-        return (await rawGetWallet(phone)) ?? (normalized && normalized !== phone ? await rawGetWallet(normalized) : null);
+        const direct = await rawGetWallet(phone);
+        if (direct && typeof direct.balance !== 'undefined') return direct;
+        if (normalized && normalized !== phone) {
+          const alt = await rawGetWallet(normalized);
+          if (alt && typeof alt.balance !== 'undefined') return alt;
+        }
+        const hit = findMapEntry(phone);
+        return hit ? { phone: hit.key, balance: Number(hit.entry.balance || 0) } : null;
       }
     : async (phone) => {
-        const normalized = normalizePhone(phone);
-        const maps = [global.merchants, global.wallets, global.ledger?.wallets, global.ledger?.merchants];
-        for (const src of maps) {
-          if (!src) continue;
-          const entry = typeof src.get === 'function' ? (src.get(phone) || src.get(normalized)) : (src[phone] || src[normalized]);
-          if (entry && typeof entry.balance !== 'undefined') {
-            return { phone: normalized || phone, balance: Number(entry.balance || 0) };
-          }
-        }
-        return null;
+        const hit = findMapEntry(phone);
+        return hit ? { phone: hit.key, balance: Number(hit.entry.balance || 0) } : null;
       };
 
   const debitWallet = rawDebitWallet
@@ -6473,47 +7030,29 @@ function getLedgerAdapter(ledgerStore, app) {
         return res ? { ok: true, data: res } : { ok: false, error: 'Wallet debit failed' };
       }
     : async (phone, amount, reference, meta) => {
-        const normalized = normalizePhone(phone);
-        const maps = [global.merchants, global.wallets, global.ledger?.wallets, global.ledger?.merchants];
-        for (const src of maps) {
-          if (!src) continue;
-          const key = typeof src.has === 'function'
-            ? (src.has(phone) ? phone : (src.has(normalized) ? normalized : null))
-            : (phone in src ? phone : (normalized in src ? normalized : null));
-          if (!key) continue;
-          const entry = typeof src.get === 'function' ? src.get(key) : src[key];
-          const current = Number(entry?.balance || 0);
-          if (current < Number(amount)) return { ok: false, error: 'Insufficient Gateway Wallet balance' };
-          entry.balance = current - Number(amount);
-          if (typeof src.set === 'function') src.set(key, entry);
-          if (Array.isArray(global.ledger?.entries)) {
-            global.ledger.entries.unshift({ reference, phone: key, amount: -Number(amount), meta, at: new Date().toISOString() });
-          }
-          return { ok: true, balance: entry.balance };
+        const hit = findMapEntry(phone);
+        if (!hit) return { ok: false, error: 'Ledger wallet store not initialized' };
+        const current = Number(hit.entry.balance || 0);
+        if (current < Number(amount)) return { ok: false, error: 'Insufficient Gateway Wallet balance' };
+        hit.entry.balance = current - Number(amount);
+        if (typeof hit.src.set === 'function') hit.src.set(hit.key, hit.entry);
+        if (Array.isArray(global.ledger?.entries)) {
+          global.ledger.entries.unshift({ reference, phone: hit.key, amount: -Number(amount), meta, at: new Date().toISOString() });
         }
-        return { ok: false, error: 'Ledger wallet store not initialized' };
+        return { ok: true, balance: hit.entry.balance };
       };
 
   const creditWallet = rawCreditWallet
     ? async (phone, amount, reference, meta) => rawCreditWallet(phone, amount, reference, meta)
     : async (phone, amount, reference, meta) => {
-        const normalized = normalizePhone(phone);
-        const maps = [global.merchants, global.wallets, global.ledger?.wallets, global.ledger?.merchants];
-        for (const src of maps) {
-          if (!src) continue;
-          const key = typeof src.has === 'function'
-            ? (src.has(phone) ? phone : (src.has(normalized) ? normalized : null))
-            : (phone in src ? phone : (normalized in src ? normalized : null));
-          if (!key) continue;
-          const entry = typeof src.get === 'function' ? src.get(key) : src[key];
-          entry.balance = Number(entry?.balance || 0) + Number(amount);
-          if (typeof src.set === 'function') src.set(key, entry);
-          if (Array.isArray(global.ledger?.entries)) {
-            global.ledger.entries.unshift({ reference, phone: key, amount: Number(amount), meta, at: new Date().toISOString() });
-          }
-          return { ok: true, balance: entry.balance };
+        const hit = findMapEntry(phone);
+        if (!hit) return { ok: false };
+        hit.entry.balance = Number(hit.entry.balance || 0) + Number(amount);
+        if (typeof hit.src.set === 'function') hit.src.set(hit.key, hit.entry);
+        if (Array.isArray(global.ledger?.entries)) {
+          global.ledger.entries.unshift({ reference, phone: hit.key, amount: Number(amount), meta, at: new Date().toISOString() });
         }
-        return { ok: false };
+        return { ok: true, balance: hit.entry.balance };
       };
 
   return {
@@ -6716,7 +7255,10 @@ function registerPairgateRoutes(app, ledgerStore) {
 
   const incoming = getLedgerAdapter(ledgerStore, app);
   app.__pairgateStore = Object.assign(app.__pairgateStore || {}, incoming);
-  if (ledgerStore) global.ledgerStore = ledgerStore;
+  if (ledgerStore) {
+    global.ledgerStore = ledgerStore;
+    app.locals.ledgerStore = ledgerStore;
+  }
 
   if (app.__pairgateRoutesRegistered) return;
   app.__pairgateRoutesRegistered = true;
@@ -6725,7 +7267,7 @@ function registerPairgateRoutes(app, ledgerStore) {
 
   app.get('/api/v1/merchant/corporate-va', async (req, res) => {
     const store = getStore();
-    const phone = req.query.phone || req.session?.merchant?.phone || '';
+    const phone = resolveMerchantPhone(req, req.query || {});
     const merchantVa = phone ? await store.getVirtualAccount?.(phone) : null;
     return res.json({
       status: 'success',
@@ -6777,7 +7319,7 @@ function registerPairgateRoutes(app, ledgerStore) {
     const body = req.body || {};
     const board = String(body.board || body.examType || body.provider_id || '').trim().toUpperCase();
     const pkg = String(body.package || body.packageCode || body.plan_id || '').trim().toLowerCase();
-    const merchantPhone = normalizePhone(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '');
+    const merchantPhone = resolveMerchantPhone(req, body);
     const reference = String(body.reference || `BLSG-EDU-${Date.now()}`).trim();
 
     if (board === 'JAMB') {
@@ -6785,7 +7327,7 @@ function registerPairgateRoutes(app, ledgerStore) {
     }
 
     if (board === 'DONATION' || body.mode === 'DONATION') {
-      const amount = Number(body.amount || 0);
+      const amount = parseNgnAmount(body.amount);
       const feeAmount = resolveTieredFee(amount);
 
       const result = await settleWithLedgerAndReversal({
@@ -6891,7 +7433,7 @@ function registerPairgateRoutes(app, ledgerStore) {
     const match = result.packages.find(
       (p) => String(p.code ?? p.package_code ?? p.id ?? '').toLowerCase() === packageCode.toLowerCase()
     );
-    const price = Number(match?.price ?? match?.amount ?? 0);
+    const price = parseNgnAmount(match?.price ?? match?.amount ?? 0);
     if (!result.ok || !(price > 0)) {
       return res.status(result.ok ? 404 : result.status || 502).json({
         status: 'error',
@@ -6945,12 +7487,12 @@ function registerPairgateRoutes(app, ledgerStore) {
   const handleCablePay = async (req, res) => {
     const store = getStore();
     const body = req.body || {};
-    const merchantPhone = normalizePhone(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '');
+    const merchantPhone = resolveMerchantPhone(req, body);
     const reference = String(body.reference || `BLSG-BILL-${Date.now()}`).trim();
     const providerId = normalizeCableProvider(body.provider_id || body.providerCode);
     const packageCode = String(body.package_code || body.packageCode || '').trim();
     const smartCard = String(body.smart_card_number || body.targetInput || '').trim();
-    const amount = Number(body.amount || 0);
+    const amount = parseNgnAmount(body.amount);
 
     if (!providerId || !packageCode || !smartCard || !(amount > 0)) {
       return res.status(400).json({ status: 'error', message: 'Missing cable payment fields' });
@@ -6985,12 +7527,12 @@ function registerPairgateRoutes(app, ledgerStore) {
   const handleElectricityPay = async (req, res) => {
     const store = getStore();
     const body = req.body || {};
-    const merchantPhone = normalizePhone(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '');
+    const merchantPhone = resolveMerchantPhone(req, body);
     const reference = String(body.reference || `BLSG-BILL-${Date.now()}`).trim();
     const providerId = normalizeDiscoProvider(body.provider_id || body.providerCode || '');
     const meterNumber = String(body.meter_number || body.targetInput || '').trim();
     const meterType = body.meter_type === 'postpaid' ? 'postpaid' : 'prepaid';
-    const amount = Number(body.amount || 0);
+    const amount = parseNgnAmount(body.amount);
 
     if (!providerId || !meterNumber || !(amount > 0)) {
       return res.status(400).json({ status: 'error', message: 'Missing electricity payment fields' });
@@ -7026,20 +7568,25 @@ function registerPairgateRoutes(app, ledgerStore) {
   const handleVtuPurchase = async (req, res) => {
     const store = getStore();
     const body = req.body || {};
-    const merchantPhone = normalizePhone(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '');
+    const merchantPhone = resolveMerchantPhone(req, body);
     const reference = String(body.reference || `BLSG-VTU-${Date.now()}`).trim();
     const network = String(
       body.network || body.provider_id || body.providerCode || body.telco || body.carrier || body.biller || ''
     ).trim().toLowerCase();
-    const serviceType = String(body.type || body.serviceType || (body.plan_id || body.planCode || body.variation_code ? 'data' : 'airtime'))
-      .trim()
-      .toLowerCase();
-    const phone = normalizePhone(body.phone || body.recipient || body.targetInput || body.mobile || body.msisdn || body.beneficiary || '');
+    const serviceType = String(
+      body.type || body.serviceType || (body.plan_id || body.planCode || body.variation_code ? 'data' : 'airtime')
+    ).trim().toLowerCase();
+    const phone = normalizePhone(
+      body.phone || body.recipient || body.targetInput || body.mobile || body.msisdn || body.beneficiary || ''
+    );
     const planCode = String(body.plan_id || body.planCode || body.variation_code || '').trim();
-    const amount = Number(body.amount ?? body.value ?? body.price ?? 0);
+    const amount = parseNgnAmount(body.amount ?? body.value ?? body.price ?? body.debitAmount);
 
+    if (!merchantPhone) {
+      return res.status(400).json({ status: 'error', message: 'Missing merchant phone for wallet debit' });
+    }
     if (!network || !phone || !(amount > 0)) {
-      console.warn('⚠️ VTU 400 payload keys:', Object.keys(body));
+      console.warn('⚠️ VTU 400 payload:', { keys: Object.keys(body), network, phone, amount });
       return res.status(400).json({ status: 'error', message: 'Missing VTU network, phone, or amount' });
     }
 
@@ -7083,13 +7630,21 @@ function registerPairgateRoutes(app, ledgerStore) {
   const handleBettingTopup = async (req, res) => {
     const store = getStore();
     const body = req.body || {};
-    const merchantPhone = normalizePhone(body.payerPhone || body.merchantPhone || req.session?.merchant?.phone || '');
+    const merchantPhone = resolveMerchantPhone(req, body);
     const reference = String(body.reference || `BLSG-BET-${Date.now()}`).trim();
-    const providerId = String(body.provider_id || body.providerCode || body.bookmaker || body.provider || '').trim().toLowerCase();
-    const customerId = String(body.customer_id || body.customerId || body.userId || body.targetInput || body.accountId || '').trim();
-    const amount = Number(body.amount ?? body.value ?? 0);
+    const providerId = String(
+      body.provider_id || body.providerCode || body.bookmaker || body.provider || ''
+    ).trim().toLowerCase();
+    const customerId = String(
+      body.customer_id || body.customerId || body.userId || body.targetInput || body.accountId || body.username || ''
+    ).trim();
+    const amount = parseNgnAmount(body.amount ?? body.value ?? body.debitAmount);
 
+    if (!merchantPhone) {
+      return res.status(400).json({ status: 'error', message: 'Missing merchant phone for wallet debit' });
+    }
     if (!providerId || !customerId || !(amount > 0)) {
+      console.warn('⚠️ Betting 400 payload:', { keys: Object.keys(body), providerId, customerId, amount });
       return res.status(400).json({ status: 'error', message: 'Missing betting provider, customer ID, or amount' });
     }
 
@@ -7167,9 +7722,62 @@ function registerPairgateRoutes(app, ledgerStore) {
   });
 }
 
-if (typeof app !== 'undefined' && app && typeof app.get === 'function') {
-  const pairgateLedger = typeof ledgerStore !== 'undefined' ? ledgerStore : global.ledgerStore;
+// =========================================================================
+// REGISTER PAIRGATE RAIL ROUTES (MUST COME BEFORE 404 CATCH-ALL)
+// =========================================================================
+const rawPairgateStore =
+  typeof ledgerStore !== 'undefined' ? ledgerStore : global.ledgerStore;
+
+const pairgateLedger = {
+  getWallet: async (phone) => {
+    if (typeof rawPairgateStore?.getWallet === 'function') return rawPairgateStore.getWallet(phone);
+    if (typeof getWallet === 'function') return getWallet(phone);
+    if (typeof global?.getWallet === 'function') return global.getWallet(phone);
+    return null;
+  },
+  debitWallet: async (phone, amount, reference, meta) => {
+    if (typeof rawPairgateStore?.debitWallet === 'function') return rawPairgateStore.debitWallet(phone, amount, reference, meta);
+    if (typeof debitWallet === 'function') return debitWallet(phone, amount, reference, meta);
+    if (typeof global?.debitWallet === 'function') return global.debitWallet(phone, amount, reference, meta);
+    return { ok: false, error: 'Ledger wallet store not initialized' };
+  },
+  creditWallet: async (phone, amount, reference, meta) => {
+    if (typeof rawPairgateStore?.creditWallet === 'function') return rawPairgateStore.creditWallet(phone, amount, reference, meta);
+    if (typeof creditWallet === 'function') return creditWallet(phone, amount, reference, meta);
+    if (typeof global?.creditWallet === 'function') return global.creditWallet(phone, amount, reference, meta);
+    return { ok: false, error: 'Ledger credit helper unavailable' };
+  },
+  getVirtualAccount: (phone) =>
+    rawPairgateStore?.getVirtualAccount?.(phone) ??
+    (typeof getVirtualAccount === 'function' ? getVirtualAccount(phone) : null),
+  getTransaction: (reference) =>
+    rawPairgateStore?.getTransaction?.(reference) ??
+    (typeof getTransaction === 'function' ? getTransaction(reference) : null),
+  reconcileReversal: (reference, event) =>
+    rawPairgateStore?.reconcileReversal?.(reference, event) ??
+    (typeof reconcileReversal === 'function' ? reconcileReversal(reference, event) : null),
+  reconcileSuccess: (reference, event) =>
+    rawPairgateStore?.reconcileSuccess?.(reference, event) ??
+    (typeof reconcileSuccess === 'function' ? reconcileSuccess(reference, event) : null)
+};
+
+if (typeof registerPairgateRoutes === 'function' && app && typeof app.get === 'function') {
+  if (rawPairgateStore) {
+    global.ledgerStore = rawPairgateStore;
+    app.locals.ledgerStore = rawPairgateStore;
+  }
   registerPairgateRoutes(app, pairgateLedger);
+  console.log('✅ PairGate rail routes registered', {
+    hasStoreGetWallet: typeof rawPairgateStore?.getWallet === 'function',
+    hasStoreDebitWallet: typeof rawPairgateStore?.debitWallet === 'function',
+    hasGlobalGetWallet: typeof global?.getWallet === 'function' || typeof getWallet === 'function',
+    hasGlobalDebitWallet: typeof global?.debitWallet === 'function' || typeof debitWallet === 'function'
+  });
+} else {
+  console.warn('⚠️ PairGate rail routes NOT registered:', {
+    hasFn: typeof registerPairgateRoutes === 'function',
+    hasApp: Boolean(app && typeof app.get === 'function')
+  });
 }
 
 if (typeof module !== 'undefined' && module.exports) {
@@ -7178,6 +7786,7 @@ if (typeof module !== 'undefined' && module.exports) {
     PAIRGATE_FALLBACK_CABLE_PACKAGES,
     PAIRGATE_BETTING_PROVIDERS,
     resolveTieredFee,
+    parseNgnAmount,
     normalizePhone,
     normalizeCableProvider,
     normalizeDiscoProvider,
