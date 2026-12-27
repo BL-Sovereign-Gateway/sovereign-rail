@@ -6737,10 +6737,18 @@ if (typeof app !== 'undefined' && app && typeof app.get === 'function') {
 // =========================================================================
 // REGISTER PAIRGATE RAIL ROUTES (MUST COME BEFORE 404 CATCH-ALL)
 // =========================================================================
-if (typeof registerPairgateRoutes === 'function') {
-    registerPairgateRoutes(app, typeof ledgerStore !== 'undefined' ? ledgerStore : global.ledgerStore);
-}
+const pairgateLedger =
+    typeof ledgerStore !== 'undefined' ? ledgerStore : global.ledgerStore;
 
+if (typeof registerPairgateRoutes === 'function' && app && typeof app.get === 'function') {
+    registerPairgateRoutes(app, pairgateLedger);
+    console.log('✅ PairGate rail routes registered');
+} else {
+    console.warn('⚠️ PairGate rail routes NOT registered:', {
+        hasFn: typeof registerPairgateRoutes === 'function',
+        hasApp: Boolean(app && typeof app.get === 'function')
+    });
+}
 // =========================================================================
 // PAGE ROUTES, HEALTH CHECK, 404 & ERROR MIDDLEWARE + SERVER STARTUP
 // =========================================================================
