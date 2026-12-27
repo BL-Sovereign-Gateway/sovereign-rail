@@ -6239,6 +6239,22 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 });
 
 // =========================================================================
+// REGISTER PAIRGATE RAIL ROUTES (MUST COME BEFORE 404 CATCH-ALL)
+// =========================================================================
+const pairgateLedger =
+    typeof ledgerStore !== 'undefined' ? ledgerStore : global.ledgerStore;
+
+if (typeof registerPairgateRoutes === 'function' && app && typeof app.get === 'function') {
+    registerPairgateRoutes(app, pairgateLedger);
+    console.log('✅ PairGate rail routes registered');
+} else {
+    console.warn('⚠️ PairGate rail routes NOT registered:', {
+        hasFn: typeof registerPairgateRoutes === 'function',
+        hasApp: Boolean(app && typeof app.get === 'function')
+    });
+}
+
+// =========================================================================
 // PAIRGATE RAIL INTEGRATION (ONE-FIT-FOR-ALL: FEES, LEDGER, REVERSALS & WEBHOOKS)
 // =========================================================================
 const PAIRGATE_CONFIG = Object.freeze({
@@ -6729,26 +6745,6 @@ function registerPairgateRoutes(app, ledgerStore) {
   });
 }
 
-// Auto-mount if `app` already exists at this point in server.js (idempotent).
-if (typeof app !== 'undefined' && app && typeof app.get === 'function') {
-  registerPairgateRoutes(app, typeof ledgerStore !== 'undefined' ? ledgerStore : undefined);
-}
-
-// =========================================================================
-// REGISTER PAIRGATE RAIL ROUTES (MUST COME BEFORE 404 CATCH-ALL)
-// =========================================================================
-const pairgateLedger =
-    typeof ledgerStore !== 'undefined' ? ledgerStore : global.ledgerStore;
-
-if (typeof registerPairgateRoutes === 'function' && app && typeof app.get === 'function') {
-    registerPairgateRoutes(app, pairgateLedger);
-    console.log('✅ PairGate rail routes registered');
-} else {
-    console.warn('⚠️ PairGate rail routes NOT registered:', {
-        hasFn: typeof registerPairgateRoutes === 'function',
-        hasApp: Boolean(app && typeof app.get === 'function')
-    });
-}
 // =========================================================================
 // PAGE ROUTES, HEALTH CHECK, 404 & ERROR MIDDLEWARE + SERVER STARTUP
 // =========================================================================
@@ -6799,7 +6795,7 @@ app.get(['/health', '/api/health', '/api/v1/health'], (req, res) => {
     });
 });
 
-// Single 404 Catch-All (must stay last before error middleware)
+// Single 404 Catch-All
 app.use((req, res) => {
     return res.status(404).json({
         status: 'error',
