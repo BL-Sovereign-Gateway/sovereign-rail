@@ -6810,7 +6810,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 // =========================================================================
 // PAIRGATE RAIL INTEGRATION (ONE-FIT-FOR-ALL: FEES, LEDGER, REVERSALS & WEBHOOKS)
 // =========================================================================
-const PAIRGATE_CONFIG = Object.freeze({
+({
   baseUrl: (process.env.PAIRGATE_BASE_URL || 'https://api.pairgate.com').replace(/\/+$/, ''),
   apiKey: process.env.PAIRGATE_API_KEY || '',
   secretKey: process.env.PAIRGATE_SECRET_KEY || '',
