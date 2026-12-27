@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>e-PIN & Education Portal | @BL SOVEREIGN GATEWAY</title>
+    <title>e-PIN &amp; Education Portal | @BL SOVEREIGN GATEWAY</title>
     <style>
         *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
         body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
@@ -78,17 +78,6 @@
             text-align: center;
         }
         .epin-code { font-size: 1.3rem; font-weight: 800; color: #38bdf8; letter-spacing: 1.2px; word-break: break-all; }
-        .va-box {
-            margin-top: 12px;
-            background: #0f172a;
-            border: 1px solid #334155;
-            border-radius: 10px;
-            padding: 12px;
-            font-size: 0.82rem;
-            color: #e2e8f0;
-        }
-        .va-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; }
-        .btn-mini { padding: 5px 10px; border: none; border-radius: 6px; background: #0284c7; color: #fff; font-weight: 700; font-size: 0.75rem; cursor: pointer; }
         .modal-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
         .btn-action { flex: 1; padding: 10px 12px; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 0.82rem; }
     </style>
@@ -97,7 +86,7 @@
 
 <div class="card">
     <div class="brand-header">
-        <h2>e-PIN & EDUCATION PORTAL</h2>
+        <h2>e-PIN &amp; EDUCATION PORTAL</h2>
         <p>ALL TIME BUSINESS LTD | @BL SOVEREIGN GATEWAY</p>
     </div>
 
@@ -108,7 +97,7 @@
 
     <form id="educationForm">
         <div class="form-group">
-            <label>Select Exam Body / e-PIN Type *</label>
+            <label for="examType">Select Exam Body / e-PIN Type *</label>
             <select id="examType" onchange="handleExamTypeChange()" required>
                 <option value="waec" data-board="WAEC" data-pkg="waecdirect" selected>WAEC Result Checker e-PIN</option>
                 <option value="neco" data-board="NECO" data-pkg="neco">NECO Result Token e-PIN</option>
@@ -120,11 +109,11 @@
         </div>
 
         <div class="donation-note" id="donationNote">
-            <strong>Education Support Contribution:</strong> Direct institutional funding for student examination access and learning support through ALL TIME BUSINESS LTD. Minimum contribution is ₦100.
+            <strong>Education Support Contribution:</strong> Direct institutional funding for student examination access and learning support through ALL TIME BUSINESS LTD, debited from your Gateway Wallet. Minimum contribution is ₦100.
         </div>
 
         <div class="form-group" id="donationAmountGroup" style="display:none;">
-            <label>Contribution Amount (₦) *</label>
+            <label for="donationAmount">Contribution Amount (₦) *</label>
             <input type="number" id="donationAmount" min="100" step="50" placeholder="1000">
             <div class="quick-amounts">
                 <button type="button" class="chip" onclick="setDonationAmount(500, this)">₦500</button>
@@ -135,17 +124,17 @@
         </div>
 
         <div class="form-group" id="donorNoteGroup" style="display:none;">
-            <label>Contributor / Institution Note (Optional)</label>
+            <label for="donorNote">Contributor / Institution Note (Optional)</label>
             <input type="text" id="donorNote" placeholder="e.g. Student scholarship support, Ikorodu">
         </div>
 
         <div class="form-group">
-            <label id="phoneLabel">Candidate / Recipient Phone Number * (SMS e-PIN Delivery)</label>
+            <label id="phoneLabel" for="candidatePhone">Candidate / Recipient Phone Number * (SMS e-PIN Delivery)</label>
             <input type="tel" id="candidatePhone" placeholder="08012345678" required>
         </div>
 
         <div class="form-group">
-            <label id="emailLabel">Candidate / Agent Email (Backup Slip Delivery)</label>
+            <label id="emailLabel" for="candidateEmail">Candidate / Agent Email (Backup Slip Delivery)</label>
             <input type="email" id="candidateEmail" placeholder="candidate@example.com">
         </div>
 
@@ -168,32 +157,14 @@
     <div class="modal-box">
         <h3 style="color:#38bdf8; text-align:center; margin-bottom:10px;">@BL SOVEREIGN GATEWAY RECEIPT</h3>
         <div id="modalBody" style="font-size:0.86rem; color:#cbd5e1; line-height:1.5;"></div>
-        <div class="va-box" id="corporateVaPanel">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-                <strong style="color:#38bdf8;">Corporate Account (Live Deposit)</strong>
-                <button type="button" class="btn-mini" onclick="refreshCorporateVaAndBalance()">Refresh</button>
-            </div>
-            <div id="vaNameText" style="font-size:0.78rem; color:#94a3b8; margin-top:4px;">All Time Business Ltd</div>
-            <div class="va-row">
-                <span id="vaDetailsText"><strong>GTBank</strong> — <code>3006003043</code></span>
-                <button type="button" class="btn-mini" id="copyVaBtn" onclick="copyCorporateVa()">Copy Acct</button>
-            </div>
-        </div>
         <div class="modal-actions" id="modalActions"></div>
     </div>
 </div>
 
 <script>
-const CORPORATE_VA_DEFAULT = Object.freeze({
-    bankName: 'GTBank',
-    accountNumber: '3006003043',
-    accountName: 'All Time Business Ltd'
-});
-
 const selectedPayMethod = 'WALLET';
 let currentLiveAmount = 0;
 let lastSlipData = null;
-let corporateVaAccount = { ...CORPORATE_VA_DEFAULT };
 
 function resolveTieredFee(amount) {
     const amt = Number(amount || 0);
@@ -201,6 +172,15 @@ function resolveTieredFee(amount) {
     if (amt <= 20000) return 20;
     if (amt <= 50000) return 25;
     return 30;
+}
+
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
 function getSelectedOption() {
@@ -275,56 +255,6 @@ async function syncWalletFromServer() {
     refreshWalletIndicator();
 }
 
-function renderCorporateVa() {
-    document.getElementById('vaNameText').textContent = corporateVaAccount.accountName || CORPORATE_VA_DEFAULT.accountName;
-    document.getElementById('vaDetailsText').innerHTML =
-        `<strong>${corporateVaAccount.bankName || CORPORATE_VA_DEFAULT.bankName}</strong> — <code>${corporateVaAccount.accountNumber || CORPORATE_VA_DEFAULT.accountNumber}</code>`;
-}
-
-async function refreshCorporateVaAndBalance() {
-    await syncWalletFromServer();
-    const merchant = getActiveMerchant();
-    const endpoints = [
-        '/api/v1/merchant/corporate-va',
-        merchant.phone ? `/api/v1/merchant/virtual-account/${encodeURIComponent(merchant.phone)}` : null
-    ].filter(Boolean);
-
-    for (const url of endpoints) {
-        try {
-            const res = await fetch(`${url}${url.includes('?') ? '&' : '?'}_t=${Date.now()}`, {
-                cache: 'no-store',
-                credentials: 'include'
-            });
-            if (!res.ok) continue;
-            const data = await res.json().catch(() => ({}));
-            const va = data.virtualAccount || data.account || data.data || data;
-            const accountNumber = va.accountNumber || va.account_number || va.nuban || '';
-            if (accountNumber) {
-                corporateVaAccount = {
-                    bankName: va.bankName || va.bank_name || CORPORATE_VA_DEFAULT.bankName,
-                    accountNumber,
-                    accountName: va.accountName || va.account_name || CORPORATE_VA_DEFAULT.accountName
-                };
-                renderCorporateVa();
-                return;
-            }
-        } catch (_) {}
-    }
-    corporateVaAccount = { ...CORPORATE_VA_DEFAULT };
-    renderCorporateVa();
-}
-
-function copyCorporateVa() {
-    const acct = corporateVaAccount.accountNumber || CORPORATE_VA_DEFAULT.accountNumber;
-    navigator.clipboard.writeText(acct).then(() => {
-        const btn = document.getElementById('copyVaBtn');
-        if (btn) {
-            btn.textContent = 'Copied';
-            setTimeout(() => { btn.textContent = 'Copy Acct'; }, 1800);
-        }
-    });
-}
-
 function setDonationAmount(amount, el) {
     const input = document.getElementById('donationAmount');
     input.value = amount;
@@ -340,8 +270,10 @@ function syncDonationPriceDisplay() {
     currentLiveAmount = amt;
 
     if (amt >= 100) {
+        const fee = resolveTieredFee(amt);
+        const total = amt + fee;
         priceEl.style.color = '#10b981';
-        priceEl.textContent = `₦${amt.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
+        priceEl.textContent = `₦${amt.toLocaleString('en-NG', { minimumFractionDigits: 2 })} (+₦${fee} fee = ₦${total.toLocaleString('en-NG')})`;
         submitBtn.disabled = false;
     } else {
         priceEl.style.color = '#94a3b8';
@@ -424,7 +356,7 @@ function handleExamTypeChange() {
         donorNoteGroup.style.display = 'block';
         phoneLabel.textContent = 'Contributor Phone Number * (Receipt SMS)';
         emailLabel.textContent = 'Contributor Email (Receipt Copy)';
-        priceLabel.textContent = 'Contribution Amount:';
+        priceLabel.textContent = 'Wallet Debit Total:';
         submitBtn.textContent = 'Complete Contribution via Wallet';
         syncDonationPriceDisplay();
         return;
@@ -458,15 +390,28 @@ function printCandidateSlip() {
     const s = lastSlipData;
     const printWin = window.open('', '_blank', 'width=480,height=640');
     printWin.document.write(`
-        <html><head><title>Receipt - ${s.reference}</title>
+        <html><head><title>Receipt - ${escapeHtml(s.reference)}</title>
         <style>body{font-family:Arial,sans-serif;padding:24px;color:#111}.box{border:2px solid #0f172a;border-radius:10px;padding:20px;max-width:400px;margin:auto}.pin{background:#f1f5f9;border:1px dashed #0f172a;padding:12px;text-align:center;font-size:20px;font-weight:bold;margin:14px 0}</style></head>
-        <body><div class="box"><h2>ALL TIME BUSINESS LTD</h2><p><strong>Service:</strong> ${s.examLabel}</p><p><strong>Phone:</strong> ${s.phone}</p><div class="pin">${s.epin}</div><p><strong>Amount:</strong> ₦${Number(s.amount).toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p><p><strong>Ref:</strong> ${s.reference}</p></div><script>window.onload=()=>window.print();<\/script></body></html>
+        <body><div class="box"><h2>ALL TIME BUSINESS LTD</h2><p><strong>Service:</strong> ${escapeHtml(s.examLabel)}</p><p><strong>Phone:</strong> ${escapeHtml(s.phone)}</p><div class="pin">${escapeHtml(s.epin)}</div><p><strong>Total Settled:</strong> ₦${Number(s.amount).toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p><p><strong>Ref:</strong> ${escapeHtml(s.reference)}</p></div><script>window.onload=()=>window.print();<\/script></body></html>
     `);
     printWin.document.close();
 }
 
 function closeModal() {
     document.getElementById('receiptModal').style.display = 'none';
+}
+
+function renderDeclinedModal(message) {
+    document.getElementById('modalBody').innerHTML = `
+        <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #ef4444; text-align:center;">
+            <p style="color:#ef4444; font-weight:800; margin-bottom:6px;">REQUEST DECLINED</p>
+            <p>${escapeHtml(message || 'Unable to complete request.')}</p>
+        </div>
+    `;
+    document.getElementById('modalActions').innerHTML = `
+        <button type="button" class="btn-action" style="background:#0284c7; color:#fff;" onclick="closeModal()">Close</button>
+    `;
+    document.getElementById('receiptModal').style.display = 'flex';
 }
 
 document.getElementById('educationForm').addEventListener('submit', async (e) => {
@@ -496,69 +441,21 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
         alert('Live e-PIN rate is not available.');
         return;
     }
+    if (!merchant.phone) {
+        renderDeclinedModal('You are not signed in. Please sign in to pay from your Gateway Wallet.');
+        return;
+    }
 
     const btn = document.getElementById('submitBtn');
     const originalText = btn.textContent;
     btn.disabled = true;
-    btn.textContent = donationMode ? 'Recording Contribution...' : 'Vending e-PIN...';
+    btn.textContent = donationMode ? 'Processing Contribution...' : 'Vending e-PIN...';
 
     const txRef = donationMode ? `BLSG-DON-${Date.now()}` : `BLSG-EDU-${Date.now()}`;
 
     try {
-        if (donationMode) {
-            const fee = resolveTieredFee(amount);
-            const record = {
-                reference: txRef,
-                mode: 'DONATION',
-                examLabel,
-                note: donorNote,
-                phone,
-                email: email || merchant.email || '',
-                payerPhone: merchant.phone || '',
-                amount,
-                fee,
-                corporateAccount: corporateVaAccount,
-                createdAt: new Date().toISOString()
-            };
-
-            try {
-                const logs = JSON.parse(localStorage.getItem('blsg_education_contributions') || '[]');
-                logs.unshift(record);
-                localStorage.setItem('blsg_education_contributions', JSON.stringify(logs.slice(0, 100)));
-            } catch (_) {}
-
-            lastSlipData = { examLabel, phone, epin: txRef, amount, reference: txRef };
-            await refreshCorporateVaAndBalance();
-
-            document.getElementById('modalBody').innerHTML = `
-                <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #38bdf8;">
-                    <p style="color:#10b981; font-weight:800; margin-bottom:6px;">CONTRIBUTION RECORDED</p>
-                    <p><strong>Service:</strong> ${examLabel}</p>
-                    ${donorNote ? `<p><strong>Note:</strong> ${donorNote}</p>` : ''}
-                    <p><strong>Phone:</strong> ${phone}</p>
-                    <div class="epin-highlight">
-                        <div style="font-size:0.72rem; color:#94a3b8; margin-bottom:4px;">AMOUNT SETTLED (FEE: ₦${fee})</div>
-                        <div class="epin-code">₦${Number(amount).toLocaleString('en-NG', { minimumFractionDigits: 2 })}</div>
-                    </div>
-                    <p style="font-size:0.78rem; color:#94a3b8;">Ref: ${txRef}</p>
-                </div>
-            `;
-            document.getElementById('modalActions').innerHTML = `
-                <button type="button" id="copyPinBtn" class="btn-action" style="background:#0284c7; color:#fff;" onclick="copyEpin('${txRef}')">Copy Ref</button>
-                <button type="button" class="btn-action" style="background:#10b981; color:#fff;" onclick="printCandidateSlip()">Print Slip</button>
-                <button type="button" class="btn-action" style="background:#334155; color:#fff;" onclick="closeModal()">Done</button>
-            `;
-            document.getElementById('receiptModal').style.display = 'flex';
-            return;
-        }
-
-        if (!merchant.phone) {
-            alert('Please sign in to pay from your Gateway Wallet.');
-            return;
-        }
-
         const payload = {
-            mode: 'EPIN',
+            mode: donationMode ? 'DONATION' : 'EPIN',
             paymentMethod: selectedPayMethod,
             payerPhone: merchant.phone,
             merchantPhone: merchant.phone,
@@ -573,7 +470,7 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
             recipient: phone,
             note: donorNote,
             phone,
-            email: email || merchant.email,
+            email: email || merchant.email || '',
             amount,
             reference: txRef
         };
@@ -596,16 +493,60 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
 
         const data = await res.json().catch(() => ({}));
         const tx = data.transaction || {};
-        await refreshCorporateVaAndBalance();
 
-        if (res.ok && (data.status === 'success' || data.success || data.ok)) {
-            if (typeof data.newBalance !== 'undefined') {
-                merchant.balance = data.newBalance;
-                saveMerchantSession(merchant);
-                refreshWalletIndicator();
-            }
+        if (typeof data.newBalance !== 'undefined') {
+            merchant.balance = Number(data.newBalance);
+            saveMerchantSession(merchant);
+            refreshWalletIndicator();
+        } else {
+            await syncWalletFromServer();
+        }
 
-            const reference = tx.reference || data.orderRef || txRef;
+        if (!res.ok || !(data.status === 'success' || data.success || data.ok)) {
+            renderDeclinedModal(data.message || data.error || 'Insufficient Gateway Wallet balance.');
+            return;
+        }
+
+        const reference = tx.reference || data.orderRef || txRef;
+
+        if (donationMode) {
+            const fee = Number(data.fee ?? resolveTieredFee(amount));
+            const totalSettled = amount + fee;
+
+            try {
+                const logs = JSON.parse(localStorage.getItem('blsg_education_contributions') || '[]');
+                logs.unshift({
+                    reference,
+                    mode: 'DONATION',
+                    examLabel,
+                    note: donorNote,
+                    phone,
+                    email: email || merchant.email || '',
+                    payerPhone: merchant.phone,
+                    amount,
+                    fee,
+                    totalSettled,
+                    createdAt: new Date().toISOString()
+                });
+                localStorage.setItem('blsg_education_contributions', JSON.stringify(logs.slice(0, 100)));
+            } catch (_) {}
+
+            lastSlipData = { examLabel, phone, epin: reference, amount: totalSettled, reference };
+
+            document.getElementById('modalBody').innerHTML = `
+                <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #38bdf8;">
+                    <p style="color:#10b981; font-weight:800; margin-bottom:6px;">CONTRIBUTION RECORDED</p>
+                    <p><strong>Service:</strong> ${escapeHtml(examLabel)}</p>
+                    ${donorNote ? `<p><strong>Note:</strong> ${escapeHtml(donorNote)}</p>` : ''}
+                    <p><strong>Phone:</strong> ${escapeHtml(phone)}</p>
+                    <div class="epin-highlight">
+                        <div style="font-size:0.72rem; color:#94a3b8; margin-bottom:4px;">AMOUNT SETTLED (FEE: ₦${fee.toLocaleString('en-NG')})</div>
+                        <div class="epin-code">₦${totalSettled.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</div>
+                    </div>
+                    <p style="font-size:0.78rem; color:#94a3b8;">Ref: ${escapeHtml(reference)}</p>
+                </div>
+            `;
+        } else {
             const pinsArr = Array.isArray(tx.pins) ? tx.pins : (Array.isArray(data.pins) ? data.pins : []);
             const firstPin = pinsArr[0]?.pin || pinsArr[0]?.token || pinsArr[0] || '';
             const issuedPin = String(firstPin || tx.token || data.epin || data.pin || data.token || 'DISPATCHED_VIA_SMS');
@@ -615,35 +556,25 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
             document.getElementById('modalBody').innerHTML = `
                 <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #38bdf8;">
                     <p style="color:#10b981; font-weight:800; margin-bottom:6px;">e-PIN VENDED</p>
-                    <p><strong>Service:</strong> ${examLabel}</p>
-                    <p><strong>Phone:</strong> ${phone}</p>
+                    <p><strong>Service:</strong> ${escapeHtml(examLabel)}</p>
+                    <p><strong>Phone:</strong> ${escapeHtml(phone)}</p>
                     <div class="epin-highlight">
                         <div style="font-size:0.72rem; color:#94a3b8; margin-bottom:4px;">ISSUED e-PIN / TOKEN</div>
-                        <div class="epin-code">${issuedPin}</div>
+                        <div class="epin-code">${escapeHtml(issuedPin)}</div>
                     </div>
-                    <p style="font-size:0.78rem; color:#94a3b8;">Ref: ${reference}</p>
+                    <p style="font-size:0.78rem; color:#94a3b8;">Ref: ${escapeHtml(reference)}</p>
                 </div>
             `;
-            document.getElementById('modalActions').innerHTML = `
-                <button type="button" id="copyPinBtn" class="btn-action" style="background:#0284c7; color:#fff;" onclick="copyEpin('${issuedPin.replace(/'/g, "\\'")}')">Copy Ref</button>
-                <button type="button" class="btn-action" style="background:#10b981; color:#fff;" onclick="printCandidateSlip()">Print Slip</button>
-                <button type="button" class="btn-action" style="background:#334155; color:#fff;" onclick="closeModal()">Done</button>
-            `;
-            document.getElementById('receiptModal').style.display = 'flex';
-        } else {
-            document.getElementById('modalBody').innerHTML = `
-                <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #ef4444; text-align:center;">
-                    <p style="color:#ef4444; font-weight:800; margin-bottom:6px;">REQUEST DECLINED</p>
-                    <p>${data.message || data.error || 'Unable to complete request.'}</p>
-                </div>
-            `;
-            document.getElementById('modalActions').innerHTML = `
-                <button type="button" class="btn-action" style="background:#0284c7; color:#fff;" onclick="closeModal()">Close</button>
-            `;
-            document.getElementById('receiptModal').style.display = 'flex';
         }
+
+        document.getElementById('modalActions').innerHTML = `
+            <button type="button" id="copyPinBtn" class="btn-action" style="background:#0284c7; color:#fff;" onclick="copyEpin('${escapeHtml(lastSlipData.epin).replace(/'/g, "\\'")}')">Copy Ref</button>
+            <button type="button" class="btn-action" style="background:#10b981; color:#fff;" onclick="printCandidateSlip()">Print Slip</button>
+            <button type="button" class="btn-action" style="background:#334155; color:#fff;" onclick="closeModal()">Done</button>
+        `;
+        document.getElementById('receiptModal').style.display = 'flex';
     } catch (_) {
-        alert('Server communication error. Please try again.');
+        renderDeclinedModal('Server communication error. Please try again.');
     } finally {
         const isDonationSubmit = getSelectedOption()?.getAttribute('data-board') === 'DONATION';
         btn.disabled = false;
@@ -657,7 +588,6 @@ document.getElementById('educationForm').addEventListener('submit', async (e) =>
 });
 
 window.onload = async () => {
-    renderCorporateVa();
     await syncWalletFromServer();
     handleExamTypeChange();
 };
