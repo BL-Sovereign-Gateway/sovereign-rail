@@ -78,6 +78,56 @@
             margin-top: 4px;
         }
 
+        /* BULLETIN TICKER */
+        .bulletin-card {
+            background: linear-gradient(135deg, rgba(14, 165, 233, 0.14), rgba(16, 185, 129, 0.08));
+            border: 1px solid #38bdf8;
+            border-radius: 12px;
+            padding: 18px 20px;
+            margin-bottom: 22px;
+        }
+
+        .bulletin-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin-bottom: 10px;
+            flex-wrap: wrap;
+        }
+
+        .bulletin-title {
+            font-size: 0.98rem;
+            font-weight: 800;
+            color: #38bdf8;
+        }
+
+        .bulletin-sub {
+            font-size: 0.76rem;
+            color: #94a3b8;
+        }
+
+        .bulletin-list {
+            list-style: none;
+            display: flex;
+            flex-direction: column;
+            gap: 7px;
+            font-size: 0.85rem;
+            color: #e2e8f0;
+        }
+
+        .bulletin-list li {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+        }
+
+        .bulletin-dot {
+            color: #10b981;
+            font-weight: 900;
+            line-height: 1.3;
+        }
+
         /* ANALYTICS & SECURITY HUD GRID */
         .hud-grid {
             display: grid;
@@ -265,29 +315,41 @@
         <p>ALL TIME BUSINESS LTD (RC: 950444) — Official @BL Sovereign Gateway Communications</p>
     </div>
 
+    <!-- LIVE OPERATIONAL BULLETINS -->
+    <section class="bulletin-card" aria-label="Gateway Bulletins">
+        <div class="bulletin-head">
+            <div class="bulletin-title">📢 @BL SOVEREIGN GATEWAY BULLETINS</div>
+            <div class="bulletin-sub" id="bulletinSyncMeta">ALL TIME BUSINESS LTD — Operational &amp; Infrastructure Notices</div>
+        </div>
+        <ul class="bulletin-list" id="bulletinList">
+            <li><span class="bulletin-dot">●</span><span><strong>Betting Top-Up Rail Live:</strong> 26 sportsbooks active via Gateway Wallet &amp; 15-Min Dynamic NUBAN.</span></li>
+            <li><span class="bulletin-dot">●</span><span><strong>Settlement &amp; Ajo Desk:</strong> Automated daily collections and merchant ledger active.</span></li>
+        </ul>
+    </section>
+
     <!-- REAL-TIME TRAFFIC & METRICS HUD -->
     <div class="hud-grid">
         <div class="hud-card">
             <div class="hud-title">Daily Site Visits</div>
-            <div class="hud-value" id="statVisits">1,428</div>
+            <div class="hud-value" id="statVisits">—</div>
         </div>
         <div class="hud-card">
             <div class="hud-title">Merchants Onboarded</div>
-            <div class="hud-value success" id="statMerchants">34</div>
+            <div class="hud-value success" id="statMerchants">—</div>
         </div>
         <div class="hud-card">
             <div class="hud-title">Daily Tx Volume</div>
-            <div class="hud-value" id="statVolume">₦4.82M</div>
+            <div class="hud-value" id="statVolume">—</div>
         </div>
         <div class="hud-card">
             <div class="hud-title">Security Threat Status</div>
-            <div class="hud-value alert" id="statThreat">0 Threats</div>
+            <div class="hud-value success" id="statThreat">0 Threats</div>
         </div>
     </div>
 
     <!-- MERCHANT ACCOUNT LOCK / SECURITY MANAGEMENT -->
     <div class="card">
-        <div class="card-title">🛡️ Security & Merchant Account Restriction Desk</div>
+        <div class="card-title">🛡️ Security &amp; Merchant Account Restriction Desk</div>
         <div class="form-group">
             <label for="targetMerchantPhone">Merchant Phone Number / Account ID *</label>
             <input type="text" id="targetMerchantPhone" placeholder="Enter merchant phone number (e.g. 08022552528)...">
@@ -301,7 +363,7 @@
 
     <!-- NEWSLETTER & ARTICLE PUBLISHING COMPOSER -->
     <div class="card">
-        <div class="card-title">📰 Publish Gateway Newsletter & Article Feed</div>
+        <div class="card-title">📰 Publish Gateway Newsletter &amp; Article Feed</div>
 
         <div class="form-group">
             <label for="adminPassword">Admin Security Password *</label>
@@ -348,7 +410,7 @@
     <!-- PUBLISH & DISPATCH ACTIONS -->
     <div class="actions-grid">
         <button class="btn-dispatch btn-web" onclick="publishArticle('web')">🌐 Publish to Website Feed</button>
-        <button class="btn-dispatch btn-email" onclick="publishArticle('email')">📧 Publish & Email Subscribers</button>
+        <button class="btn-dispatch btn-email" onclick="publishArticle('email')">📧 Publish &amp; Email Subscribers</button>
         <button class="btn-dispatch btn-sms" onclick="dispatchMassSMS()">💬 Dispatch Mass SMS</button>
     </div>
 
@@ -371,6 +433,11 @@
 
 <!-- MASTER PUBLISHER & SECURITY SCRIPT -->
 <script>
+    const DEFAULT_BULLETINS = [
+        { label: 'Betting Top-Up Rail Live', text: '26 sportsbooks active via Gateway Wallet & 15-Min Dynamic NUBAN.' },
+        { label: 'Settlement & Ajo Desk', text: 'Automated daily collections and merchant ledger active.' }
+    ];
+
     function readFileAsDataURL(file) {
         return new Promise((resolve, reject) => {
             if (!file) return resolve(null);
@@ -389,6 +456,61 @@
     function getSelectedFile(id) {
         const el = document.getElementById(id);
         return (el && el.files && el.files[0]) ? el.files[0] : null;
+    }
+
+    function escapeHtml(str) {
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    function renderBulletins(items, syncedAt = '') {
+        const listEl = document.getElementById('bulletinList');
+        const metaEl = document.getElementById('bulletinSyncMeta');
+        if (!listEl) return;
+
+        const rows = Array.isArray(items) && items.length ? items : DEFAULT_BULLETINS;
+        listEl.innerHTML = rows.slice(0, 4).map((item) => {
+            if (typeof item === 'string') {
+                return `<li><span class="bulletin-dot">●</span><span>${escapeHtml(item)}</span></li>`;
+            }
+            const label = item.label || item.title || 'Notice';
+            const text = item.text || item.summary || item.content || '';
+            return `<li><span class="bulletin-dot">●</span><span><strong>${escapeHtml(label)}:</strong> ${escapeHtml(text)}</span></li>`;
+        }).join('');
+
+        if (metaEl) {
+            metaEl.textContent = syncedAt
+                ? `Synced ${syncedAt} • Operational & Infrastructure Notices`
+                : 'ALL TIME BUSINESS LTD — Operational & Infrastructure Notices';
+        }
+    }
+
+    async function loadAdminTelemetry() {
+        try {
+            const res = await fetch(`/api/v1/admin/overview?_t=${Date.now()}`, {
+                cache: 'no-store',
+                credentials: 'include'
+            });
+            if (!res.ok) return;
+            const data = await res.json().catch(() => ({}));
+            const stats = data.stats || data.metrics || data;
+
+            if (stats.visits !== undefined) document.getElementById('statVisits').textContent = String(stats.visits);
+            if (stats.merchants !== undefined) document.getElementById('statMerchants').textContent = String(stats.merchants);
+            if (stats.volume !== undefined) document.getElementById('statVolume').textContent = String(stats.volume);
+
+            const threatEl = document.getElementById('statThreat');
+            const threats = Number(stats.threats ?? 0);
+            threatEl.textContent = `${threats} Threat${threats === 1 ? '' : 's'}`;
+            threatEl.className = `hud-value ${threats > 0 ? 'alert' : 'success'}`;
+
+            if (Array.isArray(data.bulletins) && data.bulletins.length) {
+                renderBulletins(data.bulletins, new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+            }
+        } catch (_) {}
     }
 
     async function loadLivePublications() {
@@ -413,6 +535,14 @@
                 return;
             }
 
+            renderBulletins(
+                items.slice(0, 3).map((item) => ({
+                    label: item.title || item.headline || 'Bulletin',
+                    text: item.summary || String(item.content || '').slice(0, 110)
+                })),
+                new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            );
+
             box.innerHTML = items.slice(0, 5).map(item => {
                 const title = item.title || item.headline || 'Untitled Publication';
                 const date = item.createdAt || item.date || '';
@@ -428,14 +558,6 @@
         } catch (err) {
             box.innerHTML = `<div class="pub-meta">Unable to reach /api/v1/newsletter/feed.</div>`;
         }
-    }
-
-    function escapeHtml(str) {
-        return String(str)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;');
     }
 
     async function publishArticle(mode) {
@@ -491,7 +613,7 @@
 
             if (response.ok && (result.status === 'success' || result.success)) {
                 alert('🎉 Success! Your article is now live on the public newsletter feed.');
-                await loadLivePublications();
+                await Promise.all([loadLivePublications(), loadAdminTelemetry()]);
                 window.location.href = `/newsletter?updated=${Date.now()}`;
             } else {
                 alert(`Error: ${result.message || 'Publishing authorization failed.'}`);
@@ -573,6 +695,7 @@
                 alert(`🛡️ Success: Merchant account ${phone} has been successfully locked and restricted.`);
                 document.getElementById('targetMerchantPhone').value = '';
                 document.getElementById('lockReason').value = '';
+                await loadAdminTelemetry();
             } else {
                 alert(`⚠️ Account lock returned HTTP ${res.status}: ${data.message || 'Check backend route.'}`);
             }
@@ -581,7 +704,11 @@
         }
     }
 
-    document.addEventListener('DOMContentLoaded', loadLivePublications);
+    document.addEventListener('DOMContentLoaded', () => {
+        renderBulletins(DEFAULT_BULLETINS);
+        loadLivePublications();
+        loadAdminTelemetry();
+    });
 </script>
 
 </body>
