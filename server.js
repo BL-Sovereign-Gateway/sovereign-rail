@@ -7571,16 +7571,19 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 })();
 
 // =========================================================================
-// STANDALONE NEWSLETTER MODULE (server.js)
+// STANDALONE NEWSLETTER MODULE (server.js - SCOPED IIFE)
 // =========================================================================
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
+(() => {
+    const _fs = require('fs');
+    const _path = require('path');
+    const _crypto = require('crypto');
 
-function mountStandaloneNewsletter(app, options = {}) {
-    const dataFile = options.dataFile || path.join(__dirname, 'data', 'newsletter.json');
+    const dataFile = _path.join(__dirname, 'data', 'newsletter.json');
     const adminPassword = String(
-        options.adminPassword || process.env.ADMIN_PASSWORD || process.env.NEWSLETTER_ADMIN_PASSWORD || ''
+        process.env.ADMIN_PASSWORD ||
+        process.env.NEWSLETTER_ADMIN_PASSWORD ||
+        process.env.PUBLISHER_PASSWORD ||
+        ''
     ).trim();
 
     const DEFAULT_ARTICLES = [
@@ -7605,14 +7608,14 @@ function mountStandaloneNewsletter(app, options = {}) {
     ];
 
     function ensureStore() {
-        fs.mkdirSync(path.dirname(dataFile), { recursive: true });
-        if (!fs.existsSync(dataFile)) {
+        _fs.mkdirSync(_path.dirname(dataFile), { recursive: true });
+        if (!_fs.existsSync(dataFile)) {
             const initial = { articles: DEFAULT_ARTICLES, subscribers: [] };
-            fs.writeFileSync(dataFile, JSON.stringify(initial, null, 2), 'utf8');
+            _fs.writeFileSync(dataFile, JSON.stringify(initial, null, 2), 'utf8');
             return initial;
         }
         try {
-            const parsed = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+            const parsed = JSON.parse(_fs.readFileSync(dataFile, 'utf8'));
             return {
                 articles: Array.isArray(parsed.articles) ? parsed.articles : [...DEFAULT_ARTICLES],
                 subscribers: Array.isArray(parsed.subscribers) ? parsed.subscribers : []
@@ -7623,17 +7626,16 @@ function mountStandaloneNewsletter(app, options = {}) {
     }
 
     function saveStore(store) {
-        fs.writeFileSync(dataFile, JSON.stringify(store, null, 2), 'utf8');
+        _fs.writeFileSync(dataFile, JSON.stringify(store, null, 2), 'utf8');
     }
 
     function safeEqual(a, b) {
         const ba = Buffer.from(String(a || ''), 'utf8');
         const bb = Buffer.from(String(b || ''), 'utf8');
         if (!ba.length || ba.length !== bb.length) return false;
-        return crypto.timingSafeEqual(ba, bb);
+        return _crypto.timingSafeEqual(ba, bb);
     }
 
-    // Feed API
     app.get('/api/v1/newsletter/feed', (_req, res) => {
         const store = ensureStore();
         res.json({
@@ -7644,7 +7646,6 @@ function mountStandaloneNewsletter(app, options = {}) {
         });
     });
 
-    // Subscribe API
     app.post('/api/v1/newsletter/subscribe', (req, res) => {
         const email = String(req.body?.email || '').trim().toLowerCase();
         const phone = String(req.body?.phone || '').trim();
@@ -7662,7 +7663,6 @@ function mountStandaloneNewsletter(app, options = {}) {
         return res.json({ status: 'success', message: 'Subscribed to @BL Sovereign Gateway updates.' });
     });
 
-    // Publish API
     app.post('/api/v1/newsletter/publish', (req, res) => {
         const body = req.body || {};
         const suppliedPassword = String(body.adminPassword || req.headers['x-admin-password'] || '').trim();
@@ -7701,7 +7701,6 @@ function mountStandaloneNewsletter(app, options = {}) {
         });
     });
 
-    // Public Newsletter Page
     app.get('/newsletter', (_req, res) => {
         res.type('html').send(`<!DOCTYPE html>
 <html lang="en">
@@ -7779,9 +7778,7 @@ loadFeed();
 </body>
 </html>`);
     });
-}
-
-module.exports = { mountStandaloneNewsletter };
+})();
 
 // =========================================================================
 // PAGE ROUTES, HEALTH CHECK, 404 & ERROR MIDDLEWARE + SERVER STARTUP
