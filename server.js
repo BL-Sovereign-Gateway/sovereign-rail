@@ -7571,6 +7571,219 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 })();
 
 // =========================================================================
+// STANDALONE NEWSLETTER MODULE (server.js)
+// =========================================================================
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+function mountStandaloneNewsletter(app, options = {}) {
+    const dataFile = options.dataFile || path.join(__dirname, 'data', 'newsletter.json');
+    const adminPassword = String(
+        options.adminPassword || process.env.ADMIN_PASSWORD || process.env.NEWSLETTER_ADMIN_PASSWORD || ''
+    ).trim();
+
+    const DEFAULT_ARTICLES = [
+        {
+            id: 'blsg-bulletin-1',
+            title: 'Betting Top-Up Rail Live',
+            summary: '26 sportsbooks active via Gateway Wallet & 15-Min Dynamic NUBAN.',
+            content: 'Betting Top-Up Rail Live: 26 sportsbooks active via Gateway Wallet & 15-Min Dynamic NUBAN.',
+            imageUrl: null,
+            videoUrl: null,
+            createdAt: '2026-12-28T00:00:00.000Z'
+        },
+        {
+            id: 'blsg-bulletin-2',
+            title: 'Settlement & Ajo Desk',
+            summary: 'Automated daily collections and merchant ledger active.',
+            content: 'Settlement & Ajo Desk: Automated daily collections and merchant ledger active.',
+            imageUrl: null,
+            videoUrl: null,
+            createdAt: '2026-12-28T00:00:00.000Z'
+        }
+    ];
+
+    function ensureStore() {
+        fs.mkdirSync(path.dirname(dataFile), { recursive: true });
+        if (!fs.existsSync(dataFile)) {
+            const initial = { articles: DEFAULT_ARTICLES, subscribers: [] };
+            fs.writeFileSync(dataFile, JSON.stringify(initial, null, 2), 'utf8');
+            return initial;
+        }
+        try {
+            const parsed = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+            return {
+                articles: Array.isArray(parsed.articles) ? parsed.articles : [...DEFAULT_ARTICLES],
+                subscribers: Array.isArray(parsed.subscribers) ? parsed.subscribers : []
+            };
+        } catch (_) {
+            return { articles: [...DEFAULT_ARTICLES], subscribers: [] };
+        }
+    }
+
+    function saveStore(store) {
+        fs.writeFileSync(dataFile, JSON.stringify(store, null, 2), 'utf8');
+    }
+
+    function safeEqual(a, b) {
+        const ba = Buffer.from(String(a || ''), 'utf8');
+        const bb = Buffer.from(String(b || ''), 'utf8');
+        if (!ba.length || ba.length !== bb.length) return false;
+        return crypto.timingSafeEqual(ba, bb);
+    }
+
+    // Feed API
+    app.get('/api/v1/newsletter/feed', (_req, res) => {
+        const store = ensureStore();
+        res.json({
+            status: 'success',
+            articles: store.articles,
+            publications: store.articles,
+            subscribersCount: store.subscribers.length
+        });
+    });
+
+    // Subscribe API
+    app.post('/api/v1/newsletter/subscribe', (req, res) => {
+        const email = String(req.body?.email || '').trim().toLowerCase();
+        const phone = String(req.body?.phone || '').trim();
+        if (!email && !phone) {
+            return res.status(400).json({ status: 'error', message: 'Email or phone is required.' });
+        }
+        const store = ensureStore();
+        const exists = store.subscribers.some(
+            (s) => (email && s.email === email) || (phone && s.phone === phone)
+        );
+        if (!exists) {
+            store.subscribers.push({ email: email || null, phone: phone || null, joinedAt: new Date().toISOString() });
+            saveStore(store);
+        }
+        return res.json({ status: 'success', message: 'Subscribed to @BL Sovereign Gateway updates.' });
+    });
+
+    // Publish API
+    app.post('/api/v1/newsletter/publish', (req, res) => {
+        const body = req.body || {};
+        const suppliedPassword = String(body.adminPassword || req.headers['x-admin-password'] || '').trim();
+
+        if (!adminPassword || !safeEqual(suppliedPassword, adminPassword)) {
+            return res.status(401).json({ status: 'error', message: 'Invalid admin password.' });
+        }
+
+        const title = String(body.title || body.headline || '').trim();
+        const content = String(body.content || '').trim();
+        const summary = String(body.summary || content.slice(0, 160)).trim();
+
+        if (!title || !content) {
+            return res.status(400).json({ status: 'error', message: 'Title and content are required.' });
+        }
+
+        const store = ensureStore();
+        const article = {
+            id: `pub-${Date.now()}`,
+            title,
+            summary,
+            content,
+            imageUrl: body.imageUrl || null,
+            videoUrl: body.videoUrl || null,
+            notifySubscribers: Boolean(body.notifySubscribers),
+            createdAt: new Date().toISOString()
+        };
+
+        store.articles.unshift(article);
+        saveStore(store);
+
+        return res.json({
+            status: 'success',
+            article,
+            notifiedCount: article.notifySubscribers ? store.subscribers.length : 0
+        });
+    });
+
+    // Public Newsletter Page
+    app.get('/newsletter', (_req, res) => {
+        res.type('html').send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>@BL Sovereign Gateway Bulletins</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;font-family:'Segoe UI',Tahoma,sans-serif}
+  body{background:#0f172a;color:#f8fafc;padding:24px}
+  .wrap{max-width:860px;margin:0 auto}
+  .banner{background:#1e293b;border:1px solid #38bdf8;border-radius:12px;padding:20px;margin-bottom:20px}
+  .banner h1{color:#38bdf8;font-size:1.35rem}
+  .banner p{color:#94a3b8;font-size:.85rem;margin-top:4px}
+  .top-links{display:flex;gap:14px;margin-top:12px;font-size:.85rem}
+  .top-links a{color:#38bdf8;text-decoration:none;font-weight:700}
+  .post{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:18px;margin-bottom:14px}
+  .post h2{color:#38bdf8;font-size:1.05rem}
+  .meta{color:#94a3b8;font-size:.75rem;margin:4px 0 10px}
+  .post p{color:#e2e8f0;font-size:.9rem;line-height:1.55;white-space:pre-line}
+  .post img,.post video{max-width:100%;border-radius:8px;margin-top:12px;display:block}
+  .sub-box{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:18px;margin-top:22px;display:flex;gap:10px;flex-wrap:wrap}
+  .sub-box input{flex:1;min-width:220px;padding:10px 12px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#fff}
+  .sub-box button{padding:10px 18px;border:none;border-radius:8px;background:#10b981;color:#fff;font-weight:700;cursor:pointer}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="banner">
+    <h1>📢 @BL SOVEREIGN GATEWAY BULLETINS</h1>
+    <p>ALL TIME BUSINESS LTD — Operational &amp; Infrastructure Notices</p>
+    <div class="top-links">
+      <a href="/dashboard">← Back to Dashboard Desk</a>
+      <a href="/private">Publisher Portal</a>
+    </div>
+  </section>
+
+  <div id="feed">Loading bulletins...</div>
+
+  <form class="sub-box" id="subForm">
+    <input type="email" id="subEmail" placeholder="Subscribe with email for updates" required>
+    <button type="submit">Subscribe</button>
+  </form>
+</div>
+<script>
+const esc = (s) => String(s || '').replace(/[&<>"']/g, (m) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+async function loadFeed() {
+  const res = await fetch('/api/v1/newsletter/feed?_t=' + Date.now(), { cache: 'no-store' });
+  const data = await res.json().catch(() => ({}));
+  const list = Array.isArray(data.articles) ? data.articles : [];
+  document.getElementById('feed').innerHTML = list.map((a) => \`
+    <article class="post">
+      <h2>\${esc(a.title)}</h2>
+      <div class="meta">\${esc(a.createdAt || '')}</div>
+      <p>\${esc(a.content || a.summary || '')}</p>
+      \${a.imageUrl ? '<img src="' + esc(a.imageUrl) + '" alt="Banner">' : ''}
+      \${a.videoUrl ? '<video src="' + esc(a.videoUrl) + '" controls></video>' : ''}
+    </article>
+  \`).join('') || '<p>No bulletins yet.</p>';
+}
+document.getElementById('subForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const email = document.getElementById('subEmail').value.trim();
+  const res = await fetch('/api/v1/newsletter/subscribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email })
+  });
+  const out = await res.json().catch(() => ({}));
+  alert(out.message || 'Done.');
+  if (res.ok) e.target.reset();
+});
+loadFeed();
+</script>
+</body>
+</html>`);
+    });
+}
+
+module.exports = { mountStandaloneNewsletter };
+
+// =========================================================================
 // PAGE ROUTES, HEALTH CHECK, 404 & ERROR MIDDLEWARE + SERVER STARTUP
 // =========================================================================
 app.get(['/private', '/private.html'], serveModuleFile('private.html'));
