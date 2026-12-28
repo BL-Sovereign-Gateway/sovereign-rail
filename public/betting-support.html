@@ -101,11 +101,6 @@
             </div>
         </div>
 
-        <div class="form-group">
-            <label for="payerPhone">Merchant / Payer Phone (Optional Override)</label>
-            <input type="tel" id="payerPhone" placeholder="Uses signed-in merchant wallet">
-        </div>
-
         <label>Payment Method (Wallet Only)</label>
         <div class="payment-options">
             <div class="pay-option active" data-method="WALLET">💼 Gateway Wallet</div>
@@ -358,8 +353,7 @@ document.getElementById('bettingForm').addEventListener('submit', async (e) => {
     const bookmakerLabel = document.getElementById('bookmakerSelect').selectedOptions[0]?.textContent || provider;
     const customerId = document.getElementById('customerId').value.trim();
     const amount = Number(document.getElementById('amountInput').value || 0);
-    const overridePhone = document.getElementById('payerPhone').value.trim();
-    const merchantPhone = overridePhone || merchant.phone || '';
+    const merchantPhone = merchant.phone || '';
 
     if (!merchantPhone) {
         alert('Please sign in to your Gateway Wallet first. Dynamic 15-Min NUBAN is disabled on this desk.');
