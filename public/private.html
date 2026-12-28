@@ -419,11 +419,21 @@
 
     <!-- NEWSLETTER & ARTICLE PUBLISHING COMPOSER -->
     <div class="card">
-        <div class="card-title">📰 Publish Gateway Newsletter & Article Feed</div>
+        <div class="card-title">📰 Publish Gateway Newsletter &amp; Article Feed</div>
+
+        <div class="form-group">
+            <label for="adminPassword">Admin Security Password *</label>
+            <input type="password" id="adminPassword" placeholder="Enter Admin Password" required>
+        </div>
 
         <div class="form-group">
             <label for="title">Article Title / Email Subject *</label>
             <input type="text" id="title" placeholder="e.g. ONE GATEWAY. ENDLESS FINANCIAL FREEDOM." required>
+        </div>
+
+        <div class="form-group">
+            <label for="summary">Short Summary / Mobile Preview</label>
+            <input type="text" id="summary" placeholder="Brief 1-sentence recap for mobile preview">
         </div>
 
         <div class="form-group">
@@ -443,7 +453,7 @@
             </div>
         </div>
     </div>
-
+    
     <!-- SMS BROADCAST COMPOSER -->
     <div class="card">
         <div class="card-title">📱 SMS Dispatch Composer</div>
