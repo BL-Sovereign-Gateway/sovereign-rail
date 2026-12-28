@@ -98,7 +98,7 @@
             <div class="pay-option active" data-method="WALLET" onclick="setPayMethod('WALLET', this)">💼 Gateway Wallet</div>
         </div>
 
-        <button type="submit" class="btn-submit" id="submitBtn">Buy Airtime via PairGate</button>
+        <button type="submit" class="btn-submit" id="submitBtn">Buy Airtime via Gateway Wallet</button>
         <a href="/dashboard" class="back-link">← Back to Dashboard Desk</a>
     </form>
 </div>
@@ -222,7 +222,7 @@ function renderDataPlanOptions(plans) {
 async function populateDataPlans() {
     const netCode = document.getElementById('networkSelect').value || '01';
     const planSelect = document.getElementById('dataPlanSelect');
-    planSelect.innerHTML = '<option value="">Loading PairGate plans...</option>';
+    planSelect.innerHTML = '<option value="">Loading plans...</option>';
 
     try {
         const res = await fetch(`/api/gateway/data/plans?provider_id=${encodeURIComponent(netCode)}`, {
@@ -269,7 +269,7 @@ function handleVtuCategoryChange() {
         phoneLabel.textContent = 'Recipient Phone Number *';
         amountLabel.textContent = 'Bundle Amount (₦) *';
         amountInput.readOnly = true;
-        submitBtn.textContent = 'Purchase Data via PairGate';
+        submitBtn.textContent = 'Purchase Data via Gateway Wallet';
         populateDataPlans();
     } else {
         cardTitle.textContent = '📞 INSTANT AIRTIME';
@@ -280,7 +280,7 @@ function handleVtuCategoryChange() {
         if (!amountInput.value || parseFloat(amountInput.value) <= 0) {
             amountInput.value = '1000';
         }
-        submitBtn.textContent = 'Buy Airtime via PairGate';
+        submitBtn.textContent = 'Buy Airtime via Gateway Wallet';
     }
 }
 
@@ -299,7 +299,7 @@ function setPayMethod(_method, el) {
 function showErrorModal(message, providerResponse = null, statusCode = null) {
     const statusLine = statusCode ? `<p style="font-size:0.78rem; color:#fca5a5; margin-bottom:6px;">HTTP ${statusCode}</p>` : '';
     const detailText = providerResponse
-        ? `<p style="font-size:0.75rem; color:#94a3b8; margin-bottom:10px; word-break:break-word;">Provider: ${typeof providerResponse === 'string' ? providerResponse : JSON.stringify(providerResponse)}</p>`
+        ? `<p style="font-size:0.75rem; color:#94a3b8; margin-bottom:10px; word-break:break-word;">Rail Detail: ${typeof providerResponse === 'string' ? providerResponse : JSON.stringify(providerResponse)}</p>`
         : '';
     document.getElementById('modalBody').innerHTML = `
         <div style="background:#0f172a; padding:16px; border-radius:10px; border:1px solid #ef4444; text-align:center;">
@@ -336,7 +336,7 @@ document.getElementById('vtuForm').addEventListener('submit', async (e) => {
     }
 
     btn.disabled = true;
-    btn.textContent = 'Processing via PairGate...';
+    btn.textContent = 'Processing Gateway Request...';
 
     const serviceType = category === 'DATA' ? `data (${networkName})` : `airtime (${networkName})`;
     const serviceLabel = category === 'DATA' ? `${networkName} — ${planName}` : `${networkName} Airtime`;
