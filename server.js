@@ -930,6 +930,9 @@ async function createSquadVirtualAccount(input = {}) {
         ) {
             console.warn("↪️ Business VA rejected on dob; retrying as individual Squad VA (MM/DD/YYYY):", {
                 phone: cleanPhone,
+                firstName,
+                lastName,
+                dob: normalizedDob,
                 beneficiaryAccount: corporateBeneficiaryAccount,
                 errMsg
             });
@@ -970,16 +973,16 @@ async function generateMerchantVirtualAccount(merchantData = {}) {
 
 async function createDynamicSquadCheckoutVA(opts = {}) {
     const orderRef = String(opts.orderRef || `CHK-${Date.now()}`).trim();
-    const cleanPhone = normalizePhoneNumber(opts.mobileNum || opts.phone || '');
+    const cleanPhone = normalizePhoneNumber(opts.mobileNum || opts.phone || "");
     const customerIdentifier = normalizeSquadCustomerIdentifier(
-        `${orderRef}_${cleanPhone || 'GUEST'}`,
+        `${orderRef}_${cleanPhone || "GUEST"}`,
         cleanPhone
     );
 
-    const bvnDigits = String(opts.bvn || '').replace(/\D/g, '');
+    const bvnDigits = String(opts.bvn || "").replace(/\D/g, "");
     if (bvnDigits.length === 11) {
         const liveVa = await createSquadVirtualAccount({
-            account_type: 'business',
+            account_type: "business",
             business_name: MASTER_SQUAD_ACCOUNT_NAME,
             corporate_beneficiary_account: DEFAULT_CORPORATE_SQUAD_BENEFICIARY,
             customer_identifier: customerIdentifier,
@@ -995,7 +998,7 @@ async function createDynamicSquadCheckoutVA(opts = {}) {
                 bank: liveVa.bank || MASTER_SQUAD_BANK,
                 accountName: liveVa.accountName || MASTER_SQUAD_ACCOUNT_NAME,
                 customerIdentifier,
-                source: 'SQUAD_LIVE'
+                source: "SQUAD_LIVE"
             };
         }
     }
@@ -1006,7 +1009,7 @@ async function createDynamicSquadCheckoutVA(opts = {}) {
         bank: MASTER_SQUAD_BANK,
         accountName: `${MASTER_SQUAD_ACCOUNT_NAME} (${orderRef})`,
         customerIdentifier,
-        source: 'DEDICATED_FALLBACK'
+        source: "DEDICATED_FALLBACK"
     };
 }
 
