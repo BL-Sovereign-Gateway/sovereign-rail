@@ -1019,6 +1019,81 @@ async function createDynamicSquadCheckoutVA(opts = {}) {
 }
 
 // =========================================================================
+// RETRY VA PROVISIONING FOR EXISTING MERCHANTS
+// =========================================================================
+
+function registerMerchantRetryVaRoute(app, deps = {}) {
+    const normalizePhoneFn = deps.normalizePhoneNumber || normalizePhoneNumber;
+    const findMerchantFn = deps.findMerchantByPhone || (typeof findMerchantByPhone === "function" ? findMerchantByPhone : null);
+    const saveMerchantFn = deps.saveMerchant || (typeof saveMerchant === "function" ? saveMerchant : null);
+    const generateVaFn = deps.generateMerchantVirtualAccount || generateMerchantVirtualAccount;
+
+    app.post("/api/v1/merchants/:phone/retry-va", async (req, res) => {
+        try {
+            const cleanPhone = normalizePhoneFn(req.params.phone);
+            const merchant = typeof findMerchantFn === "function"
+                ? await findMerchantFn(cleanPhone)
+                : null;
+
+            if (!merchant) {
+                return res.status(404).json({ status: "error", message: "Merchant not found." });
+            }
+
+            const body = req.body && typeof req.body === "object" ? req.body : {};
+            const cleanMobileNum = normalizePhoneFn(body.mobile_num || body.phone || merchant.phone);
+            const cleanBvn = String(body.bvn ?? merchant.bvn ?? "").replace(/\D/g, "").trim();
+            const normalizedDob = formatSquadDobStrict(body.dob ?? merchant.dob);
+
+            const mergedMerchant = {
+                ...merchant,
+                ...body,
+                phone: cleanPhone,
+                mobile_num: cleanMobileNum,
+                ...(cleanBvn ? { bvn: cleanBvn } : {}),
+                ...(normalizedDob ? { dob: normalizedDob } : {}),
+                corporate_beneficiary_account: DEFAULT_CORPORATE_SQUAD_BENEFICIARY
+            };
+
+            const vaResult = await generateVaFn(mergedMerchant);
+
+            if (!vaResult.success) {
+                merchant.vaStatus = "PENDING_PROVIDER";
+                if (cleanBvn) merchant.bvn = cleanBvn;
+                if (normalizedDob) merchant.dob = normalizedDob;
+                if (typeof saveMerchantFn === "function") await saveMerchantFn(merchant);
+
+                return res.status(vaResult.status || 424).json({
+                    status: "pending",
+                    vaStatus: "PENDING_PROVIDER",
+                    message: vaResult.error || "Squad VA provisioning still pending.",
+                    details: vaResult.details || null
+                });
+            }
+
+            merchant.virtualNuban = vaResult.nuban;
+            merchant.virtualBank = vaResult.bank;
+            merchant.vaStatus = "ACTIVE";
+            merchant.virtualAccount = {
+                ...(merchant.virtualAccount && typeof merchant.virtualAccount === "object" ? merchant.virtualAccount : {}),
+                accountNumber: vaResult.nuban,
+                bank: vaResult.bank,
+                accountName: vaResult.accountName,
+                beneficiaryAccount: vaResult.beneficiaryAccount,
+                customerIdentifier: vaResult.customerIdentifier,
+                status: "ACTIVE"
+            };
+            if (cleanBvn) merchant.bvn = cleanBvn;
+            if (normalizedDob) merchant.dob = normalizedDob;
+            if (typeof saveMerchantFn === "function") await saveMerchantFn(merchant);
+
+            return res.json({ status: "success", merchant, virtualAccount: vaResult });
+        } catch (err) {
+            return res.status(500).json({ status: "error", message: err.message });
+        }
+    });
+}
+
+// =========================================================================
 // MERCHANT AUTH, SESSION, BANKS, SQUAD VA & NEWSLETTER MODULE (SINGLE FILE)
 // =========================================================================
 
