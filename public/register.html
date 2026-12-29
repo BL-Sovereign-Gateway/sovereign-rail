@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Merchant Onboarding | @BL SOVEREIGN GATEWAY</title>
     <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
         body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
         .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 28px; width: 100%; max-width: 540px; box-shadow: 0 20px 25px rgba(0,0,0,0.5); }
         .brand-header { text-align: center; margin-bottom: 20px; }
@@ -63,37 +63,37 @@
     <form id="registerForm">
         <div class="form-grid">
             <div class="form-group full">
-                <label>Business / Merchant Full Name *</label>
+                <label for="merchantName">Business / Merchant Full Name *</label>
                 <input type="text" id="merchantName" placeholder="e.g. Tope Ogegbo or All Time Ventures" required>
             </div>
 
             <div class="form-group">
-                <label>Customer Identifier * (Unique ID or Phone)</label>
+                <label for="customerIdentifier">Customer Identifier * (Unique ID or Phone)</label>
                 <input type="text" id="customerIdentifier" placeholder="e.g. 08022552528" required>
             </div>
 
             <div class="form-group">
-                <label>Phone Number *</label>
+                <label for="phone">Phone Number *</label>
                 <input type="tel" id="phone" placeholder="e.g. 08022552528" required>
             </div>
 
             <div class="form-group full">
-                <label>Business Email Address *</label>
+                <label for="email">Business Email Address *</label>
                 <input type="email" id="email" placeholder="merchant@domain.com" required>
             </div>
 
             <div class="form-group">
-                <label>Bank Verification Number (BVN - 11 Digits) *</label>
+                <label for="bvn">Bank Verification Number (BVN - 11 Digits) *</label>
                 <input type="text" id="bvn" maxlength="11" pattern="\d{11}" inputmode="numeric" placeholder="11-digit BVN" required>
             </div>
 
             <div class="form-group">
-                <label>Date of Birth (DD/MM/YYYY) *</label>
+                <label for="dob">Date of Birth (DD/MM/YYYY) *</label>
                 <input type="text" id="dob" placeholder="DD/MM/YYYY" required>
             </div>
 
             <div class="form-group">
-                <label>Gender *</label>
+                <label for="gender">Gender *</label>
                 <select id="gender" required>
                     <option value="1" selected>Male</option>
                     <option value="2">Female</option>
@@ -101,20 +101,20 @@
             </div>
 
             <div class="form-group">
-                <label>Account Password *</label>
+                <label for="password">Account Password *</label>
                 <div class="password-wrap">
                     <input type="password" id="password" placeholder="Create password" required>
-                    <button type="button" class="toggle-pass" onclick="togglePassword()" aria-label="Toggle password visibility">👁️</button>
+                    <button type="button" class="toggle-pass" id="togglePassBtn" aria-label="Toggle password visibility">👁️</button>
                 </div>
             </div>
 
             <div class="form-group full">
-                <label>Business / Residential Address *</label>
+                <label for="address">Business / Residential Address *</label>
                 <input type="text" id="address" placeholder="Enter street, area, city & state" required>
             </div>
 
             <div class="form-group">
-                <label>Merchant Payout Bank *</label>
+                <label for="bankName">Merchant Payout Bank *</label>
                 <select id="bankName" required>
                     <option value="">Loading Nigerian banks...</option>
                 </select>
@@ -122,7 +122,7 @@
             </div>
 
             <div class="form-group">
-                <label>Merchant Payout Account (NUBAN) *</label>
+                <label for="settlementAccount">Merchant Payout Account (NUBAN) *</label>
                 <input type="text" id="settlementAccount" maxlength="10" pattern="\d{10}" inputmode="numeric" placeholder="10-digit NUBAN" required>
                 <span class="field-hint">Your personal or business payout account</span>
             </div>
@@ -139,21 +139,51 @@
 
 <script>
 const FALLBACK_BANKS = [
-    "Access Bank Plc", "Citibank Nigeria Limited", "Ecobank Nigeria Plc",
-    "Fidelity Bank Plc", "First Bank Nigeria Limited", "First City Monument Bank (FCMB)",
-    "Globus Bank Limited", "Guaranty Trust Bank (GTBank / GTCO)", "Keystone Bank Limited",
-    "Moniepoint Microfinance Bank", "OPay Digital Services", "PalmPay Limited",
-    "Polaris Bank Plc", "Stanbic IBTC Bank Plc", "Sterling Bank Plc",
-    "Union Bank of Nigeria Plc", "United Bank for Africa (UBA) Plc", "Wema Bank Plc (ALAT)",
-    "Zenith Bank Plc"
+    { name: "Access Bank Plc", code: "044" },
+    { name: "Citibank Nigeria Limited", code: "023" },
+    { name: "Ecobank Nigeria Plc", code: "050" },
+    { name: "Fidelity Bank Plc", code: "070" },
+    { name: "First Bank Nigeria Limited", code: "011" },
+    { name: "First City Monument Bank (FCMB)", code: "214" },
+    { name: "Globus Bank Limited", code: "00103" },
+    { name: "Guaranty Trust Bank (GTBank / GTCO)", code: "058" },
+    { name: "Keystone Bank Limited", code: "082" },
+    { name: "Moniepoint Microfinance Bank", code: "50515" },
+    { name: "OPay Digital Services", code: "999992" },
+    { name: "PalmPay Limited", code: "999991" },
+    { name: "Polaris Bank Plc", code: "076" },
+    { name: "Stanbic IBTC Bank Plc", code: "221" },
+    { name: "Sterling Bank Plc", code: "232" },
+    { name: "Union Bank of Nigeria Plc", code: "032" },
+    { name: "United Bank for Africa (UBA) Plc", code: "033" },
+    { name: "Wema Bank Plc (ALAT)", code: "035" },
+    { name: "Zenith Bank Plc", code: "057" }
 ];
+
+function extractText(val) {
+    if (typeof val === 'string' || typeof val === 'number') return String(val).trim();
+    if (val && typeof val === 'object') {
+        return String(val.name || val.bankName || val.label || '').trim();
+    }
+    return '';
+}
+
+function normalizeBank(entry) {
+    if (typeof entry === 'string') {
+        const name = entry.trim();
+        return name ? { name, code: name } : null;
+    }
+    if (!entry || typeof entry !== 'object') return null;
+    const name = String(entry.name || entry.bankName || entry.label || '').trim();
+    const code = String(entry.code || entry.bankCode || entry.cbnCode || name).trim();
+    return name ? { name, code } : null;
+}
 
 function togglePassword() {
     const input = document.getElementById('password');
     input.type = input.type === 'password' ? 'text' : 'password';
 }
 
-// Keep customerIdentifier synced with phone if user hasn't customized it
 const phoneInput = document.getElementById('phone');
 const custIdInput = document.getElementById('customerIdentifier');
 let custIdTouched = false;
@@ -166,36 +196,46 @@ phoneInput.addEventListener('input', () => {
 
 async function populateBanksDropdown(preferredBank = '') {
     const select = document.getElementById('bankName');
-    let banks = FALLBACK_BANKS;
+    let rawBanks = FALLBACK_BANKS;
 
     try {
-        const res = await fetch('/api/v1/banks');
+        const res = await fetch('/api/v1/banks', { cache: 'no-store' });
         if (res.ok) {
             const data = await res.json();
-            if (Array.isArray(data.banks) && data.banks.length > 0) {
-                banks = data.banks;
-            }
+            const list = Array.isArray(data) ? data : (Array.isArray(data?.banks) ? data.banks : []);
+            if (list.length > 0) rawBanks = list;
         }
-    } catch (_) {
-        // Use fallback list if offline
-    }
+    } catch (_) {}
 
-    select.innerHTML = '<option value="">-- Select Payout Bank --</option>';
+    const banks = rawBanks.map(normalizeBank).filter(Boolean);
+    const preferred = extractText(preferredBank).toLowerCase();
+
+    select.replaceChildren();
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = '-- Select Payout Bank --';
+    select.appendChild(placeholder);
+
     banks.forEach((bank) => {
         const opt = document.createElement('option');
-        opt.value = bank;
-        opt.textContent = bank;
-        if (preferredBank && bank.toLowerCase() === preferredBank.toLowerCase()) {
+        opt.value = bank.name;
+        opt.dataset.bankCode = bank.code;
+        opt.textContent = bank.name;
+        if (preferred && (bank.name.toLowerCase() === preferred || bank.code.toLowerCase() === preferred)) {
             opt.selected = true;
         }
         select.appendChild(opt);
     });
 }
 
+document.getElementById('togglePassBtn').addEventListener('click', togglePassword);
+
 document.getElementById('registerForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = document.getElementById('submitBtn');
     const statusEl = document.getElementById('statusMsg');
+    const bankSelect = document.getElementById('bankName');
+    const selectedOpt = bankSelect.options[bankSelect.selectedIndex];
 
     const payload = {
         merchantName: document.getElementById('merchantName').value.trim(),
@@ -207,7 +247,8 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
         gender: document.getElementById('gender').value,
         password: document.getElementById('password').value,
         address: document.getElementById('address').value.trim(),
-        bankName: document.getElementById('bankName').value,
+        bankName: bankSelect.value,
+        bankCode: selectedOpt?.dataset?.bankCode || '',
         settlementAccount: document.getElementById('settlementAccount').value.trim()
     };
 
@@ -236,16 +277,26 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
             const vaBadge = data.merchant?.vaStatus === 'ACTIVE'
                 ? 'ACTIVE'
                 : (data.merchant?.vaStatus || 'PROVISIONED');
+            const nuban = extractText(data.merchant?.virtualNuban) || 'Assigned';
+            const vBank = extractText(data.merchant?.virtualBank) || 'GTBank';
+
             statusEl.style.color = '#10b981';
-            statusEl.innerHTML = `✅ Merchant onboarded! Virtual NUBAN: <strong>${data.merchant?.virtualNuban || 'Assigned'}</strong> (${data.merchant?.virtualBank || 'GTBank'}) • Status: <strong>${vaBadge}</strong>. Redirecting to dashboard...`;
+            statusEl.replaceChildren();
+            statusEl.append('✅ Merchant onboarded! Virtual NUBAN: ');
+            const nubanEl = document.createElement('strong');
+            nubanEl.textContent = nuban;
+            const badgeEl = document.createElement('strong');
+            badgeEl.textContent = vaBadge;
+            statusEl.append(nubanEl, ` (${vBank}) • Status: `, badgeEl, '. Redirecting to dashboard...');
+
             setTimeout(() => {
                 window.location.href = '/dashboard';
             }, 1400);
         } else {
             statusEl.style.color = '#ef4444';
-            statusEl.textContent = `❌ ${data.message || 'Onboarding failed.'}`;
+            statusEl.textContent = `❌ ${extractText(data.message) || 'Onboarding failed.'}`;
         }
-    } catch (err) {
+    } catch (_) {
         statusEl.style.color = '#ef4444';
         statusEl.textContent = '❌ Network error while submitting onboarding form.';
     }
@@ -254,29 +305,26 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
     btn.textContent = 'Complete Merchant Onboarding';
 });
 
-window.onload = () => {
-    populateBanksDropdown();
-};
-    window.onload = async () => {
+document.addEventListener('DOMContentLoaded', async () => {
     let preferredBank = '';
     try {
         const raw = localStorage.getItem('activeMerchant');
         if (raw) {
             const m = JSON.parse(raw);
-            if (m.merchantName) document.getElementById('merchantName').value = m.merchantName;
-            if (m.phone) document.getElementById('phone').value = m.phone;
-            if (m.customerIdentifier) document.getElementById('customerIdentifier').value = m.customerIdentifier;
-            if (m.email) document.getElementById('email').value = m.email;
-            if (m.bvn) document.getElementById('bvn').value = m.bvn;
-            if (m.dob) document.getElementById('dob').value = m.dob;
-            if (m.gender) document.getElementById('gender').value = m.gender;
-            if (m.address) document.getElementById('address').value = m.address;
-            if (m.settlementAccount) document.getElementById('settlementAccount').value = m.settlementAccount;
-            preferredBank = m.bankName || '';
+            if (m.merchantName) document.getElementById('merchantName').value = extractText(m.merchantName);
+            if (m.phone) document.getElementById('phone').value = extractText(m.phone);
+            if (m.customerIdentifier) document.getElementById('customerIdentifier').value = extractText(m.customerIdentifier);
+            if (m.email) document.getElementById('email').value = extractText(m.email);
+            if (m.bvn) document.getElementById('bvn').value = extractText(m.bvn);
+            if (m.dob) document.getElementById('dob').value = extractText(m.dob);
+            if (m.gender) document.getElementById('gender').value = extractText(m.gender);
+            if (m.address) document.getElementById('address').value = extractText(m.address);
+            if (m.settlementAccount) document.getElementById('settlementAccount').value = extractText(m.settlementAccount);
+            preferredBank = extractText(m.bankName);
         }
     } catch (_) {}
     await populateBanksDropdown(preferredBank);
-};
+});
 </script>
 
 </body>
