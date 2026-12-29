@@ -752,6 +752,8 @@ async function createSquadVirtualAccount(input = {}) {
     if (!SQUAD_SECRET_KEY) {
         return {
             success: false,
+            source: "NONE",
+            vaStatus: "PENDING_PROVIDER",
             error: "Missing SQUAD_SECRET_KEY in environment variables"
         };
     }
@@ -759,6 +761,8 @@ async function createSquadVirtualAccount(input = {}) {
     if (!customerIdentifier || !cleanPhone || bvn.length !== 11) {
         return {
             success: false,
+            source: "NONE",
+            vaStatus: "PENDING_PROVIDER",
             error: "customer_identifier, mobile_num, and 11-digit bvn are required"
         };
     }
@@ -783,9 +787,15 @@ async function createSquadVirtualAccount(input = {}) {
         if (!businessName || !beneficiaryAccount) {
             return {
                 success: false,
+                source: "NONE",
+                vaStatus: "PENDING_PROVIDER",
                 error: "For business VA: business_name and GTBank beneficiary_account are required"
             };
         }
+
+        const normalizedDob = typeof normalizeSquadDob === "function"
+            ? normalizeSquadDob(input.dob)
+            : "";
 
         endpoint = `${SQUAD_BASE_URL}/virtual-account/business`;
         payload = {
@@ -794,6 +804,7 @@ async function createSquadVirtualAccount(input = {}) {
             mobile_num: cleanPhone,
             bvn,
             beneficiary_account: beneficiaryAccount,
+            ...(normalizedDob ? { dob: normalizedDob } : {}),
             ...(input.email ? { email: String(input.email).trim() } : {})
         };
     } else {
@@ -805,6 +816,8 @@ async function createSquadVirtualAccount(input = {}) {
         if (!firstName || !lastName || !email || !dob) {
             return {
                 success: false,
+                source: "NONE",
+                vaStatus: "PENDING_PROVIDER",
                 error: "For individual VA: first_name, last_name, email, and dob (MM/DD/YYYY) are required"
             };
         }
@@ -844,6 +857,7 @@ async function createSquadVirtualAccount(input = {}) {
         if (response.data?.success && vaNumber) {
             return {
                 success: true,
+                source: "SQUAD_VA",
                 accountType,
                 nuban: vaNumber,
                 virtualAccountNumber: vaNumber,
@@ -857,14 +871,18 @@ async function createSquadVirtualAccount(input = {}) {
 
         return {
             success: false,
+            source: "NONE",
             accountType,
+            vaStatus: "PENDING_PROVIDER",
             error: response.data?.message || "Squad did not return a virtual_account_number",
             details: response.data
         };
     } catch (error) {
         return {
             success: false,
+            source: "NONE",
             accountType,
+            vaStatus: "PENDING_PROVIDER",
             error: error.response?.data?.message || error.message || "Squad virtual account creation failed",
             status: error.response?.status || 502,
             details: error.response?.data || null
@@ -899,6 +917,7 @@ async function createDynamicSquadCheckoutVA(opts = {}) {
             customer_identifier: customerIdentifier,
             mobile_num: cleanPhone || CORPORATE_MERCHANT_PHONE,
             bvn: bvnDigits,
+            dob: opts.dob,
             email: opts.email
         });
 
