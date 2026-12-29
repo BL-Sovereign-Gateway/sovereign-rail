@@ -789,7 +789,9 @@ async function createSquadVirtualAccount(input = {}) {
         .replace(/\D/g, "")
         .trim();
 
-    if (!SQUAD_SECRET_KEY) {
+    const squadSecretKey = String(SQUAD_SECRET_KEY || "").trim();
+
+    if (!squadSecretKey) {
         return {
             success: false,
             source: "NONE",
@@ -869,9 +871,10 @@ async function createSquadVirtualAccount(input = {}) {
     try {
         const response = await axios.post(endpoint, payload, {
             headers: {
-                Authorization: `Bearer ${SQUAD_SECRET_KEY}`,
+                Authorization: `Bearer ${squadSecretKey}`,
                 "Content-Type": "application/json",
-                Accept: "application/json"
+                Accept: "application/json",
+                "User-Agent": "BL-Sovereign-Gateway/1.0 (+https://www.alltimebusiness.com.ng)"
             },
             timeout: 20000
         });
@@ -906,6 +909,7 @@ async function createSquadVirtualAccount(input = {}) {
             details: response.data
         };
     } catch (error) {
+        const statusCode = error?.response?.status || 502;
         const errMsg = String(error?.response?.data?.message || error?.message || "");
         const dob = formatSquadDobStrict(input.dob);
         const email = String(input.email || "").trim();
@@ -917,9 +921,12 @@ async function createSquadVirtualAccount(input = {}) {
             input.last_name || input.lastName || (nameParts.length > 1 ? nameParts.slice(1).join(" ") : firstName)
         ).trim();
 
+        // Only retry as individual VA on schema/DOB errors, never on WAF/403 or BVN/424 blocks.
         if (
             accountType === "business" &&
             !input._skipIndividualFallback &&
+            statusCode !== 403 &&
+            statusCode !== 424 &&
             /dob/i.test(errMsg) &&
             firstName &&
             lastName &&
@@ -952,7 +959,7 @@ async function createSquadVirtualAccount(input = {}) {
             accountType,
             vaStatus: "PENDING_PROVIDER",
             error: error.response?.data?.message || error.message || "Squad virtual account creation failed",
-            status: error.response?.status || 502,
+            status: statusCode,
             details: error.response?.data || null
         };
     }
