@@ -744,25 +744,24 @@ const DEFAULT_CORPORATE_SQUAD_BENEFICIARY = String(
 function formatSquadDobStrict(rawDob) {
     if (typeof normalizeSquadDob === "function") {
         const normalized = String(normalizeSquadDob(rawDob) || "").trim();
-        if (/^(0[1-9]|1[0-2])\/(0[1-9]|[12]\d|3[01])\/\d{4}$/.test(normalized)) {
-            return normalized;
-        }
+        if (normalized) return normalized;
     }
 
     const s = String(rawDob || "").trim();
     if (!s) return "";
 
-    let m = s.match(/^(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])\/(\d{4})$/);
+    // Legacy pass-through / DD-MM-YYYY or MM-DD-YYYY normalization
+    const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
     if (m) {
         return `${m[1].padStart(2, "0")}/${m[2].padStart(2, "0")}/${m[3]}`;
     }
 
-    m = s.match(/^(\d{4})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])$/);
-    if (m) {
-        return `${m[2].padStart(2, "0")}/${m[3].padStart(2, "0")}/${m[1]}`;
+    const iso = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+    if (iso) {
+        return `${iso[3].padStart(2, "0")}/${iso[2].padStart(2, "0")}/${iso[1]}`;
     }
 
-    return "";
+    return s;
 }
 
 async function createSquadVirtualAccount(input = {}) {
@@ -825,7 +824,6 @@ async function createSquadVirtualAccount(input = {}) {
             };
         }
 
-        // Squad's /virtual-account/business schema rejects "dob" as not allowed.
         endpoint = `${SQUAD_BASE_URL}/virtual-account/business`;
         payload = {
             customer_identifier: customerIdentifier,
@@ -846,7 +844,7 @@ async function createSquadVirtualAccount(input = {}) {
                 success: false,
                 source: "NONE",
                 vaStatus: "PENDING_PROVIDER",
-                error: "For individual VA: first_name, last_name, email, dob (MM/DD/YYYY), and beneficiary_account are required"
+                error: "For individual VA: first_name, last_name, email, dob, and beneficiary_account are required"
             };
         }
 
@@ -909,7 +907,7 @@ async function createSquadVirtualAccount(input = {}) {
         };
     } catch (error) {
         const errMsg = String(error?.response?.data?.message || error?.message || "");
-        const normalizedDob = formatSquadDobStrict(input.dob);
+        const dob = formatSquadDobStrict(input.dob);
         const email = String(input.email || "").trim();
         const nameParts = String(
             input.business_name || input.businessName || input.merchantName || ""
@@ -926,13 +924,13 @@ async function createSquadVirtualAccount(input = {}) {
             firstName &&
             lastName &&
             email &&
-            normalizedDob
+            dob
         ) {
-            console.warn("↪️ Business VA rejected on dob; retrying as individual Squad VA (MM/DD/YYYY):", {
+            console.warn("↪️ Business VA rejected on dob; retrying as individual Squad VA:", {
                 phone: cleanPhone,
                 firstName,
                 lastName,
-                dob: normalizedDob,
+                dob,
                 beneficiaryAccount: corporateBeneficiaryAccount,
                 errMsg
             });
@@ -943,7 +941,7 @@ async function createSquadVirtualAccount(input = {}) {
                 first_name: firstName,
                 last_name: lastName,
                 email,
-                dob: normalizedDob,
+                dob,
                 corporate_beneficiary_account: corporateBeneficiaryAccount
             });
         }
