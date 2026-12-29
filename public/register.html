@@ -88,9 +88,9 @@
             </div>
 
             <div class="form-group">
-                <label for="dob">Date of Birth (MM/DD/YYYY) *</label>
-                <input type="text" id="dob" placeholder="MM/DD/YYYY" pattern="(0[1-9]|1[0-2])/(0[1-9]|[12]\d|3[01])/\d{4}" inputmode="numeric" required>
-                <span class="field-hint">Squad format: e.g. 07/19/1990</span>
+                <label for="dob">Date of Birth (DD/MM/YYYY) *</label>
+                <input type="text" id="dob" placeholder="DD/MM/YYYY" pattern="(0[1-9]|[12]\d|3[01])/(0[1-9]|1[0-2])/\d{4}" inputmode="numeric" required>
+                <span class="field-hint">Format: e.g. 19/07/1990</span>
             </div>
 
             <div class="form-group">
@@ -180,11 +180,11 @@ function normalizeBank(entry) {
 
 function normalizeDobInput(rawDob) {
     const s = String(rawDob || '').trim();
-    let m = s.match(/^(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])\/(\d{4})$/);
+    let m = s.match(/^(0?[1-9]|[12]\d|3[01])[\/\-](0?[1-9]|1[0-2])[\/\-](\d{4})$/);
     if (m) return `${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}/${m[3]}`;
 
-    m = s.match(/^(\d{4})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])$/);
-    if (m) return `${m[2].padStart(2, '0')}/${m[3].padStart(2, '0')}/${m[1]}`;
+    m = s.match(/^(\d{4})[\/\-](0?[1-9]|1[0-2])[\/\-](0?[1-9]|[12]\d|3[01])$/);
+    if (m) return `${m[3].padStart(2, '0')}/${m[2].padStart(2, '0')}/${m[1]}`;
 
     return '';
 }
@@ -250,7 +250,7 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
     const normalizedDob = normalizeDobInput(document.getElementById('dob').value);
     if (!normalizedDob) {
         statusEl.style.color = '#ef4444';
-        statusEl.textContent = '❌ Enter a valid Date of Birth in MM/DD/YYYY format (e.g. 07/19/1990).';
+        statusEl.textContent = '❌ Enter a valid Date of Birth in DD/MM/YYYY format (e.g. 19/07/1990).';
         return;
     }
 
