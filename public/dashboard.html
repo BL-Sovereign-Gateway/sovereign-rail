@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Dashboard Desk | @BL SOVEREIGN GATEWAY</title>
     <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
         body { background: #0f172a; color: #fff; min-height: 100vh; display: flex; flex-direction: column; }
 
         /* SINGLE UNIFIED TOP HEADER */
@@ -279,7 +279,7 @@
         }
     </style>
 </head>
-<body onload="initSession()">
+<body>
 
 <!-- SINGLE UNIFIED HEADER NAVIGATION -->
 <nav class="top-nav">
@@ -295,8 +295,8 @@
     </ul>
 
     <div class="nav-actions">
-        <button class="btn-header-action btn-pin" onclick="openResetPinModal()">🔑 Reset PIN</button>
-        <button class="btn-header-action btn-signout" onclick="signOut()">🚪 Sign Out</button>
+        <button type="button" class="btn-header-action btn-pin" id="btnResetPin">🔑 Reset PIN</button>
+        <button type="button" class="btn-header-action btn-signout" id="btnSignOut">🚪 Sign Out</button>
     </div>
 </nav>
 
@@ -307,9 +307,9 @@
     <div class="greeting-bar">
         <h2 id="merchantGreeting">Hi, Merchant</h2>
         <div class="quick-actions">
-            <button class="btn-action btn-fund" onclick="openFundModal()">➕ FUND WALLET</button>
-            <button class="btn-action btn-withdraw" onclick="openWithdrawModal()">💸 TRANSFER FUNDS</button>
-            <button class="btn-action btn-statement" onclick="downloadBankStatement()">📄 BANK STATEMENT</button>
+            <button type="button" class="btn-action btn-fund" id="btnFundWallet">➕ FUND WALLET</button>
+            <button type="button" class="btn-action btn-withdraw" id="btnTransferFunds">💸 TRANSFER FUNDS</button>
+            <button type="button" class="btn-action btn-statement" id="btnBankStatement">📄 BANK STATEMENT</button>
         </div>
     </div>
 
@@ -326,7 +326,7 @@
         <div class="balance-card">
             <div class="balance-header">
                 <span class="balance-title">Gateway Ledger Balance</span>
-                <button class="eye-btn" onclick="toggleBalance('ledger')" aria-label="Toggle Gateway Ledger Balance">👁️</button>
+                <button type="button" class="eye-btn" id="btnToggleLedger" aria-label="Toggle Gateway Ledger Balance">👁️</button>
             </div>
             <div class="balance-amount" id="ledgerBalance">₦••••••••</div>
             <div class="balance-sub" id="virtualNubanDisplay">Virtual Account: Pending</div>
@@ -336,7 +336,7 @@
         <div class="balance-card">
             <div class="balance-header">
                 <span class="balance-title">SAIL Credit Line</span>
-                <button class="eye-btn" onclick="toggleBalance('credit')" aria-label="Toggle SAIL Credit Line">👁️</button>
+                <button type="button" class="eye-btn" id="btnToggleCredit" aria-label="Toggle SAIL Credit Line">👁️</button>
             </div>
             <div class="balance-amount" id="creditBalance">₦••••••••</div>
             <div class="balance-sub" id="creditStatusDisplay" style="color:#f59e0b;">Status: Awaiting Volume</div>
@@ -346,7 +346,7 @@
     <!-- VTU, BILLS & FINANCIAL PRODUCTS -->
     <div class="section-title">VTU, Bills &amp; Financial Products</div>
     <div class="products-grid">
-        <div class="product-card" onclick="openAjoExpressModal()" style="cursor: pointer;">
+        <div class="product-card" id="cardAjoExpress">
             <div class="product-icon">🏺</div>
             <div>
                 <div class="product-name">AJO EXPRESS</div>
@@ -365,7 +365,7 @@
                 <div class="product-name">SAIL Credit supports</div>
             </div>
         </a>
-        <a href="#" class="product-card" onclick="openStocksModal(event)">
+        <a href="#" class="product-card" id="cardStocks">
             <div class="product-icon">📈</div>
             <div>
                 <div class="product-name">Buy Stocks &amp; Equity</div>
@@ -380,7 +380,7 @@
     <div class="modal-box">
         <h3 style="color:#38bdf8; margin-bottom:12px;" id="modalTitle">@BL SOVEREIGN GATEWAY</h3>
         <div id="modalBody" style="font-size:0.9rem; color:#cbd5e1; line-height:1.5; margin-bottom:15px;"></div>
-        <button class="modal-btn" onclick="closeModal()">Close</button>
+        <button type="button" class="modal-btn" id="btnCloseModal">Close</button>
     </div>
 </div>
 
@@ -398,7 +398,6 @@ const CORPORATE_DEFAULTS = {
 };
 
 const SQUAD_FALLBACK_CHARGE = 0;
-const SQUAD_FALLBACK_RATE = 0.0025; // ₦0.25 per ₦100
 const SQUAD_FALLBACK_CAP = 2000;
 
 let merchant = {};
@@ -429,6 +428,29 @@ const NIGERIAN_BANKS = [
     "Infinity Microfinance Bank", "Mainstreet Microfinance Bank", "PecanTrust Microfinance Bank",
     "Solid Allianze Microfinance Bank"
 ];
+
+function nonEmptyText(val, fallback = '') {
+    if (typeof val === 'string' || typeof val === 'number') {
+        const s = String(val).trim();
+        if (s && s.toLowerCase() !== 'undefined' && s.toLowerCase() !== 'null') return s;
+    }
+    return fallback;
+}
+
+function el(tag, attrs = {}, children = []) {
+    const node = document.createElement(tag);
+    Object.entries(attrs).forEach(([k, v]) => {
+        if (k === 'style' && typeof v === 'object') Object.assign(node.style, v);
+        else if (k === 'className') node.className = v;
+        else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+        else if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+    });
+    (Array.isArray(children) ? children : [children]).forEach((ch) => {
+        if (ch === null || ch === undefined || ch === false) return;
+        node.appendChild(typeof ch === 'string' || typeof ch === 'number' ? document.createTextNode(String(ch)) : ch);
+    });
+    return node;
+}
 
 window.addEventListener('error', (event) => {
     console.warn('Dashboard runtime error guarded:', event?.message || event);
@@ -490,17 +512,17 @@ function formatNaira(amount) {
 }
 
 function extractMerchantAddress(record = {}) {
-    const direct = String(
+    const direct = nonEmptyText(
         record.businessAddress ||
         record.address ||
         record.residentialAddress ||
         record.streetAddress ||
         ''
-    ).trim();
+    );
     const parts = [
         direct,
-        String(record.city || record.lga || '').trim(),
-        String(record.state || '').trim()
+        nonEmptyText(record.city || record.lga || ''),
+        nonEmptyText(record.state || '')
     ].filter(Boolean);
     const unique = parts.filter((part, idx) =>
         idx === 0 || !direct.toLowerCase().includes(part.toLowerCase())
@@ -508,9 +530,20 @@ function extractMerchantAddress(record = {}) {
     return unique.length ? unique.join(', ') : 'Address on file (Onboarding)';
 }
 
+function mergePreserveNonEmpty(base, incoming) {
+    const out = { ...(base || {}) };
+    if (!incoming || typeof incoming !== 'object') return out;
+    Object.entries(incoming).forEach(([k, v]) => {
+        if (v === undefined || v === null) return;
+        if (typeof v === 'string' && (!v.trim() || v.trim().toLowerCase() === 'undefined')) return;
+        out[k] = v;
+    });
+    return out;
+}
+
 function saveMerchantSession(data) {
     try {
-        const merged = { ...(merchant || {}), ...(data || {}) };
+        const merged = mergePreserveNonEmpty(merchant, data);
         if (merged.phone) {
             merged.phone = normalizePhone(merged.phone);
             localStorage.setItem('merchantPhone', merged.phone);
@@ -524,11 +557,15 @@ function saveMerchantSession(data) {
 function updateMerchantGreetingAndAccount() {
     const greetingEl = document.getElementById('merchantGreeting');
     const nubanEl = document.getElementById('virtualNubanDisplay');
-    const displayName = merchant.merchantName || merchant.fullName || merchant.name || 'Merchant';
+    const idFallback = getMerchantIdentifier() ? `Merchant ${getMerchantIdentifier()}` : 'Merchant';
+    const displayName = nonEmptyText(
+        merchant.merchantName || merchant.businessName || merchant.fullName || merchant.name,
+        idFallback
+    );
     if (greetingEl) greetingEl.textContent = `Hi, ${displayName}`;
     if (nubanEl) {
-        const bankLabel = merchant.virtualBank || 'GTBank';
-        const acctNum = merchant.virtualNuban || '';
+        const bankLabel = nonEmptyText(merchant.virtualBank, 'GTBank');
+        const acctNum = nonEmptyText(merchant.virtualNuban);
         nubanEl.textContent = acctNum
             ? `${bankLabel} Virtual Account: ${acctNum}`
             : 'Virtual Account: Pending';
@@ -546,14 +583,17 @@ async function syncAuthenticatedSessionFromServer() {
     if (sessionData?.status === 'success' && srvMerchant && typeof srvMerchant === 'object') {
         const srvBal = srvMerchant.balance ?? srvMerchant.ledgerBalance ?? srvMerchant.walletBalance;
         const hasValidBal = typeof srvBal !== 'undefined' && srvBal !== null && Number.isFinite(Number(srvBal));
+        const merged = mergePreserveNonEmpty(merchant, srvMerchant);
         merchant = {
-            ...merchant,
-            ...srvMerchant,
-            phone: normalizePhone(srvMerchant.phone || merchant.phone || ''),
-            merchantName: srvMerchant.merchantName || srvMerchant.fullName || srvMerchant.name || merchant.merchantName || 'Merchant',
-            address: extractMerchantAddress({ ...merchant, ...srvMerchant }),
-            virtualNuban: srvMerchant.virtualNuban || srvMerchant.accountNumber || merchant.virtualNuban || '',
-            virtualBank: srvMerchant.virtualBank || srvMerchant.bankName || merchant.virtualBank || 'GTBank',
+            ...merged,
+            phone: normalizePhone(nonEmptyText(srvMerchant.phone, merchant.phone)),
+            merchantName: nonEmptyText(
+                srvMerchant.merchantName || srvMerchant.businessName || srvMerchant.fullName || srvMerchant.name,
+                merchant.merchantName || merchant.name || ''
+            ),
+            address: extractMerchantAddress(merged),
+            virtualNuban: nonEmptyText(srvMerchant.virtualNuban || srvMerchant.accountNumber, merchant.virtualNuban),
+            virtualBank: nonEmptyText(srvMerchant.virtualBank || srvMerchant.bankName, merchant.virtualBank || 'GTBank'),
             balance: hasValidBal ? Number(srvBal) : Number(merchant.balance ?? 0)
         };
         saveMerchantSession(merchant);
@@ -617,8 +657,8 @@ async function syncGatewayLedgerBalance(options = {}) {
     const { reveal = isLedgerVisible, fallbackToDebugLedger = true } = options;
     const normSessionPhone = getMerchantIdentifier();
     let resolvedBalance = null;
-    let resolvedNuban = merchant.virtualNuban || '';
-    let resolvedBank = merchant.virtualBank || 'GTBank';
+    let resolvedNuban = nonEmptyText(merchant.virtualNuban);
+    let resolvedBank = nonEmptyText(merchant.virtualBank, 'GTBank');
     let serverMerchant = null;
 
     const endpoints = ['/api/v1/merchant/balance', '/api/merchant/balance'];
@@ -639,8 +679,8 @@ async function syncGatewayLedgerBalance(options = {}) {
         if (typeof rawBal !== 'undefined' && rawBal !== null && Number.isFinite(Number(rawBal))) {
             resolvedBalance = Number(rawBal);
         }
-        resolvedNuban = stmtVa.accountNumber || data.virtualNuban || data.accountNumber || data.merchant?.virtualNuban || resolvedNuban;
-        resolvedBank = stmtVa.bank || data.virtualBank || data.bankName || data.merchant?.virtualBank || resolvedBank;
+        resolvedNuban = nonEmptyText(stmtVa.accountNumber || data.virtualNuban || data.accountNumber || data.merchant?.virtualNuban, resolvedNuban);
+        resolvedBank = nonEmptyText(stmtVa.bank || data.virtualBank || data.bankName || data.merchant?.virtualBank, resolvedBank);
         serverMerchant = data.merchant || null;
     }
 
@@ -654,23 +694,30 @@ async function syncGatewayLedgerBalance(options = {}) {
 
         if (matched && typeof matched.balance !== 'undefined' && Number.isFinite(Number(matched.balance))) {
             resolvedBalance = Number(matched.balance);
-            resolvedNuban = matched.virtualNuban || resolvedNuban;
+            resolvedNuban = nonEmptyText(matched.virtualNuban, resolvedNuban);
             serverMerchant = matched;
             if (!merchant.phone && matched.phone) merchant.phone = normalizePhone(matched.phone);
         }
     }
 
     if (resolvedBalance !== null) {
+        const merged = mergePreserveNonEmpty(merchant, serverMerchant);
         merchant = {
-            ...merchant,
-            ...(serverMerchant || {}),
-            phone: normalizePhone(serverMerchant?.phone || merchant.phone || normSessionPhone),
-            address: extractMerchantAddress({ ...merchant, ...(serverMerchant || {}) }),
+            ...merged,
+            phone: normalizePhone(nonEmptyText(serverMerchant?.phone, merchant.phone || normSessionPhone)),
+            merchantName: nonEmptyText(
+                serverMerchant?.merchantName || serverMerchant?.name,
+                merchant.merchantName || merchant.name || ''
+            ),
+            address: extractMerchantAddress(merged),
             balance: resolvedBalance,
             virtualNuban: resolvedNuban,
             virtualBank: resolvedBank,
-            accountBeneficiary: serverMerchant?.settlementAccountName || serverMerchant?.virtualAccountName || merchant.accountBeneficiary || CORPORATE_DEFAULTS.companyName,
-            ussdCode: merchant.ussdCode || '*737*35*411727*Amount#'
+            accountBeneficiary: nonEmptyText(
+                serverMerchant?.settlementAccountName || serverMerchant?.virtualAccountName || merchant.accountBeneficiary,
+                CORPORATE_DEFAULTS.companyName
+            ),
+            ussdCode: nonEmptyText(merchant.ussdCode, '*737*35*411727*Amount#')
         };
         saveMerchantSession(merchant);
         if (typeof reveal === 'boolean') isLedgerVisible = reveal;
@@ -744,9 +791,15 @@ function autoLockSession() {
     refreshCreditDisplay();
 }
 
-function showModal(title, htmlContent) {
+function showModal(title, contentNode) {
     document.getElementById('modalTitle').textContent = title;
-    document.getElementById('modalBody').innerHTML = htmlContent;
+    const body = document.getElementById('modalBody');
+    body.replaceChildren();
+    if (typeof contentNode === 'string') {
+        body.textContent = contentNode;
+    } else if (contentNode) {
+        body.appendChild(contentNode);
+    }
     document.getElementById('dashboardModal').style.display = 'flex';
 }
 
@@ -776,10 +829,10 @@ async function toggleBalance(type) {
 
 function refreshLedgerDisplay() {
     const formatted = formatNaira(merchant.balance || 0);
-    const el = document.getElementById('ledgerBalance');
-    if (el) {
-        el.dataset.maskedValue = formatted;
-        el.textContent = isLedgerVisible ? formatted : MASKED_BALANCE_TEXT;
+    const elNode = document.getElementById('ledgerBalance');
+    if (elNode) {
+        elNode.dataset.maskedValue = formatted;
+        elNode.textContent = isLedgerVisible ? formatted : MASKED_BALANCE_TEXT;
     }
 }
 
@@ -810,6 +863,19 @@ async function computeLocalFundQuote(rawAmount) {
     return { principal, gatewayFee, squadCharge, vatOnFee: 0, totalCharges, totalPayable };
 }
 
+function renderQuoteLines(container, lines) {
+    container.replaceChildren();
+    lines.forEach(({ label, value, color, bold, topMargin }) => {
+        const row = el('div', { style: { marginTop: topMargin || '0', color: color || 'inherit' } });
+        row.append(label);
+        if (value !== undefined) {
+            const valNode = bold ? el('b', { style: { color: color || 'inherit' } }, [value]) : document.createTextNode(value);
+            row.append(valNode);
+        }
+        container.appendChild(row);
+    });
+}
+
 async function refreshFundQuotePreview() {
     const input = document.getElementById('fundAmountInput');
     const preview = document.getElementById('fundQuotePreview');
@@ -817,19 +883,19 @@ async function refreshFundQuotePreview() {
 
     const amt = Number(input.value || 0);
     if (!Number.isFinite(amt) || amt < 100) {
-        preview.innerHTML = 'Enter at least ₦100 to auto-calculate gateway &amp; Squad charges.';
+        preview.textContent = 'Enter at least ₦100 to auto-calculate gateway & Squad charges.';
         return;
     }
 
     const q = await computeLocalFundQuote(amt);
     if (!q) return;
 
-    preview.innerHTML = `
-        <div>Principal: <b>${formatNaira(q.principal)}</b></div>
-        <div>Gateway Fee: <b style="color:#f59e0b;">${formatNaira(q.gatewayFee)}</b></div>
-        <div>Squad Charge (₦0.25/₦100): <b style="color:#f59e0b;">${formatNaira(Number(q.squadCharge ?? 0))}</b></div>
-        <div style="margin-top:4px;color:#10b981;">Total to Pay into VA: <b>${formatNaira(q.totalPayable)}</b></div>
-    `;
+    renderQuoteLines(preview, [
+        { label: 'Principal: ', value: formatNaira(q.principal), bold: true },
+        { label: 'Gateway Fee: ', value: formatNaira(q.gatewayFee), color: '#f59e0b', bold: true },
+        { label: 'Squad Charge (₦0.25/₦100): ', value: formatNaira(Number(q.squadCharge ?? 0)), color: '#f59e0b', bold: true },
+        { label: 'Total to Pay into VA: ', value: formatNaira(q.totalPayable), color: '#10b981', bold: true, topMargin: '4px' }
+    ]);
 }
 
 async function submitFundVaQuote() {
@@ -845,72 +911,122 @@ async function submitFundVaQuote() {
     if (!q) return alert('Unable to compute funding quote.');
 
     const va = resp?.virtualAccount || {};
-    const bankName = va.bank || merchant.virtualBank || 'GTBank';
-    const acctNum = va.accountNumber || merchant.virtualNuban || 'Pending';
+    const bankName = nonEmptyText(va.bank || merchant.virtualBank, 'GTBank');
+    const acctNum = nonEmptyText(va.accountNumber || merchant.virtualNuban, 'Pending');
     const ref = resp?.reference || `BLSG-FND-${Date.now()}`;
 
     if (preview) {
-        preview.innerHTML = `
-            <div style="color:#38bdf8;font-weight:800;margin-bottom:4px;">Quote Locked (${ref})</div>
-            <div>Transfer <b>${formatNaira(q.totalPayable)}</b> to <b>${bankName} — ${acctNum}</b></div>
-            <div style="font-size:0.74rem;color:#94a3b8;">Principal: ${formatNaira(q.principal)} • Gateway: ${formatNaira(q.gatewayFee)} • Squad: ${formatNaira(q.squadCharge ?? 0)}</div>
-        `;
+        preview.replaceChildren(
+            el('div', { style: { color: '#38bdf8', fontWeight: '800', marginBottom: '4px' } }, [`Quote Locked (${ref})`]),
+            el('div', {}, ['Transfer ', el('b', {}, [formatNaira(q.totalPayable)]), ' to ', el('b', {}, [`${bankName} — ${acctNum}`])]),
+            el('div', { style: { fontSize: '0.74rem', color: '#94a3b8' } }, [
+                `Principal: ${formatNaira(q.principal)} • Gateway: ${formatNaira(q.gatewayFee)} • Squad: ${formatNaira(q.squadCharge ?? 0)}`
+            ])
+        );
     }
 }
 
 async function openFundModal() {
     await syncGatewayLedgerBalance({ reveal: isLedgerVisible, fallbackToDebugLedger: true });
-    const ussd = merchant.ussdCode || '*737*35*411727*Amount#';
-    const bankName = merchant.virtualBank || 'GTBank';
-    const acctNum = merchant.virtualNuban || 'Pending';
-    const beneficiary = merchant.accountBeneficiary || CORPORATE_DEFAULTS.companyName;
-    showModal(
-        '➕ FUND WALLET & GATEWAY LEDGER',
-        `
-        <div style="background:#0f172a; padding:14px; border-radius:10px; border:1px solid #10b981; text-align:left; font-size:0.82rem; color:#cbd5e1; margin-bottom:12px;">
-            <p style="color:#10b981; font-weight:800; margin-bottom:6px;">💳 DEDICATED ${bankName.toUpperCase()} VIRTUAL ACCOUNT:</p>
-            <p style="font-family:monospace; font-size:1.1rem; color:#38bdf8; font-weight:800; margin-bottom:6px;">${acctNum}</p>
-            <p style="font-size:0.75rem; color:#94a3b8; margin-bottom:6px;">Beneficiary: <b>${beneficiary}</b> (${bankName} / Squad)</p>
-            <div class="form-group" style="margin-top:10px;margin-bottom:8px;">
-                <label>Amount to Fund Wallet (₦)</label>
-                <input type="number" id="fundAmountInput" min="100" step="50" placeholder="e.g. 10000" oninput="refreshFundQuotePreview()">
-            </div>
-            <div id="fundQuotePreview" style="background:#1e293b;border:1px dashed #38bdf8;border-radius:8px;padding:8px 10px;font-size:0.78rem;color:#cbd5e1;margin-bottom:8px;">
-                Enter at least ₦100 to auto-calculate gateway &amp; Squad charges.
-            </div>
-            <button type="button" onclick="submitFundVaQuote()" class="modal-btn" style="background:#0ea5e9; font-weight:700; width:100%; margin-top:0; margin-bottom:8px;">⚡ Calculate &amp; Lock VA Amount</button>
-            <p>Transfer any NGN amount from any bank app or USSD code <b>(${ussd})</b>. Funds credit your ledger upon Squad webhook confirmation.</p>
-        </div>
-        <button id="refreshLedgerBalanceBtn" onclick="syncGatewayLedgerBalance({ reveal: true }).then((bal) => { alert('Balance refreshed: ' + formatNaira(bal)); })" class="modal-btn" style="background:#10b981; font-weight:700; width:100%; margin-top:0;">🔄 Refresh Ledger Balance</button>
-        `
-    );
+    const ussd = nonEmptyText(merchant.ussdCode, '*737*35*411727*Amount#');
+    const bankName = nonEmptyText(merchant.virtualBank, 'GTBank');
+    const acctNum = nonEmptyText(merchant.virtualNuban, 'Pending');
+    const beneficiary = nonEmptyText(merchant.accountBeneficiary, CORPORATE_DEFAULTS.companyName);
+
+    const amountInput = el('input', { type: 'number', id: 'fundAmountInput', min: '100', step: '50', placeholder: 'e.g. 10000' });
+    amountInput.addEventListener('input', refreshFundQuotePreview);
+
+    const previewBox = el('div', {
+        id: 'fundQuotePreview',
+        style: { background: '#1e293b', border: '1px dashed #38bdf8', borderRadius: '8px', padding: '8px 10px', fontSize: '0.78rem', color: '#cbd5e1', marginBottom: '8px' }
+    }, ['Enter at least ₦100 to auto-calculate gateway & Squad charges.']);
+
+    const lockBtn = el('button', {
+        type: 'button',
+        className: 'modal-btn',
+        style: { background: '#0ea5e9', fontWeight: '700', width: '100%', marginTop: '0', marginBottom: '8px' },
+        onClick: submitFundVaQuote
+    }, ['⚡ Calculate & Lock VA Amount']);
+
+    const box = el('div', {
+        style: { background: '#0f172a', padding: '14px', borderRadius: '10px', border: '1px solid #10b981', textAlign: 'left', fontSize: '0.82rem', color: '#cbd5e1', marginBottom: '12px' }
+    }, [
+        el('p', { style: { color: '#10b981', fontWeight: '800', marginBottom: '6px' } }, [`💳 DEDICATED ${bankName.toUpperCase()} VIRTUAL ACCOUNT:`]),
+        el('p', { style: { fontFamily: 'monospace', fontSize: '1.1rem', color: '#38bdf8', fontWeight: '800', marginBottom: '6px' } }, [acctNum]),
+        el('p', { style: { fontSize: '0.75rem', color: '#94a3b8', marginBottom: '6px' } }, ['Beneficiary: ', el('b', {}, [beneficiary]), ` (${bankName} / Squad)`]),
+        el('div', { className: 'form-group', style: { marginTop: '10px', marginBottom: '8px' } }, [
+            el('label', {}, ['Amount to Fund Wallet (₦)']),
+            amountInput
+        ]),
+        previewBox,
+        lockBtn,
+        el('p', {}, ['Transfer any NGN amount from any bank app or USSD code ', el('b', {}, [`(${ussd})`]), '. Funds credit your ledger upon Squad webhook confirmation.'])
+    ]);
+
+    const refreshBtn = el('button', {
+        type: 'button',
+        id: 'refreshLedgerBalanceBtn',
+        className: 'modal-btn',
+        style: { background: '#10b981', fontWeight: '700', width: '100%', marginTop: '0' },
+        onClick: async () => {
+            const bal = await syncGatewayLedgerBalance({ reveal: true });
+            alert('Balance refreshed: ' + formatNaira(bal));
+        }
+    }, ['🔄 Refresh Ledger Balance']);
+
+    showModal('➕ FUND WALLET & GATEWAY LEDGER', el('div', {}, [box, refreshBtn]));
 }
 
-function filterWithdrawBanks(query) {
-    const select = document.getElementById('withdrawBank');
-    if (!select) return;
+function populateBankSelect(select, query = '') {
     const term = (query || '').trim().toLowerCase();
     const matches = term ? NIGERIAN_BANKS.filter(b => b.toLowerCase().includes(term)) : NIGERIAN_BANKS;
-    select.innerHTML = matches.length
-        ? matches.map(b => `<option value="${b}">${b}</option>`).join('')
-        : `<option value="">No matching bank found</option>`;
+    select.replaceChildren();
+    if (!matches.length) {
+        select.appendChild(el('option', { value: '' }, ['No matching bank found']));
+        return;
+    }
+    matches.forEach(b => select.appendChild(el('option', { value: b }, [b])));
 }
 
 function openWithdrawModal() {
-    showModal(
-        '💸 TRANSFER FUNDS FROM LEDGER',
-        `
-        <div class="form-group">
-            <label>Search &amp; Select Destination Bank (${NIGERIAN_BANKS.length} Banks)</label>
-            <input type="text" id="withdrawBankSearch" placeholder="Type bank name (e.g. OPay, GTBank, Moniepoint, TAJBank)..." oninput="filterWithdrawBanks(this.value)" style="margin-bottom:8px;">
-            <select id="withdrawBank">${NIGERIAN_BANKS.map(b => `<option value="${b}">${b}</option>`).join('')}</select>
-        </div>
-        <div class="form-group"><label>Account Number (10 Digits)</label><input type="text" id="withdrawAcct" maxlength="10" placeholder="0123456789"></div>
-        <div class="form-group"><label>Amount to Transfer (₦)</label><input type="number" id="withdrawAmount" placeholder="5000"></div>
-        <div class="form-group"><label>4-Digit Transfer PIN</label><input type="password" id="withdrawPin" maxlength="4" placeholder="••••"></div>
-        <button onclick="processWithdrawal()" class="modal-btn" style="background:#f59e0b; color:#0f172a; font-weight:800; width:100%;">Authorize Transfer</button>
-        `
-    );
+    const bankSelect = el('select', { id: 'withdrawBank' });
+    populateBankSelect(bankSelect);
+
+    const searchInput = el('input', {
+        type: 'text',
+        id: 'withdrawBankSearch',
+        placeholder: 'Type bank name (e.g. OPay, GTBank, Moniepoint, TAJBank)...',
+        style: { marginBottom: '8px' }
+    });
+    searchInput.addEventListener('input', () => populateBankSelect(bankSelect, searchInput.value));
+
+    const wrap = el('div', {}, [
+        el('div', { className: 'form-group' }, [
+            el('label', {}, [`Search & Select Destination Bank (${NIGERIAN_BANKS.length} Banks)`]),
+            searchInput,
+            bankSelect
+        ]),
+        el('div', { className: 'form-group' }, [
+            el('label', {}, ['Account Number (10 Digits)']),
+            el('input', { type: 'text', id: 'withdrawAcct', maxlength: '10', placeholder: '0123456789' })
+        ]),
+        el('div', { className: 'form-group' }, [
+            el('label', {}, ['Amount to Transfer (₦)']),
+            el('input', { type: 'number', id: 'withdrawAmount', placeholder: '5000' })
+        ]),
+        el('div', { className: 'form-group' }, [
+            el('label', {}, ['4-Digit Transfer PIN']),
+            el('input', { type: 'password', id: 'withdrawPin', maxlength: '4', placeholder: '••••' })
+        ]),
+        el('button', {
+            type: 'button',
+            className: 'modal-btn',
+            style: { background: '#f59e0b', color: '#0f172a', fontWeight: '800', width: '100%' },
+            onClick: processWithdrawal
+        }, ['Authorize Transfer'])
+    ]);
+
+    showModal('💸 TRANSFER FUNDS FROM LEDGER', wrap);
 }
 
 async function processWithdrawal() {
@@ -944,14 +1060,23 @@ async function processWithdrawal() {
 }
 
 function openResetPinModal() {
-    showModal(
-        '🔑 RESET TRANSACTION PIN',
-        `
-        <div class="form-group"><label>New 4-Digit Transfer PIN</label><input type="password" id="newPinInput" maxlength="4" placeholder="Enter 4 digits"></div>
-        <div class="form-group"><label>Confirm New 4-Digit PIN</label><input type="password" id="confirmPinInput" maxlength="4" placeholder="Confirm 4 digits"></div>
-        <button onclick="saveNewPin()" class="modal-btn" style="background:#f59e0b; color:#0f172a; font-weight:800; width:100%;">Update PIN</button>
-        `
-    );
+    const wrap = el('div', {}, [
+        el('div', { className: 'form-group' }, [
+            el('label', {}, ['New 4-Digit Transfer PIN']),
+            el('input', { type: 'password', id: 'newPinInput', maxlength: '4', placeholder: 'Enter 4 digits' })
+        ]),
+        el('div', { className: 'form-group' }, [
+            el('label', {}, ['Confirm New 4-Digit PIN']),
+            el('input', { type: 'password', id: 'confirmPinInput', maxlength: '4', placeholder: 'Confirm 4 digits' })
+        ]),
+        el('button', {
+            type: 'button',
+            className: 'modal-btn',
+            style: { background: '#f59e0b', color: '#0f172a', fontWeight: '800', width: '100%' },
+            onClick: saveNewPin
+        }, ['Update PIN'])
+    ]);
+    showModal('🔑 RESET TRANSACTION PIN', wrap);
 }
 
 async function saveNewPin() {
@@ -986,13 +1111,20 @@ async function downloadBankStatement() {
         : ['/api/v1/merchant/statement'];
     const data = await dashFetchFirst(endpoints);
 
-    const corp = data?.corporate || CORPORATE_DEFAULTS;
+    const corpSrc = data?.corporate || {};
+    const companyName = nonEmptyText(corpSrc.companyName, CORPORATE_DEFAULTS.companyName);
+    const rcNumber = nonEmptyText(corpSrc.rcNumber, CORPORATE_DEFAULTS.rcNumber);
+    const corporateAddress = nonEmptyText(corpSrc.corporateAddress, CORPORATE_DEFAULTS.corporateAddress);
+
     const stmtMerchant = data?.merchant || {};
     const stmtVa = stmtMerchant.virtualAccount || {};
-    const merchantName = stmtMerchant.name || merchant.merchantName || merchant.fullName || merchant.name || 'Merchant';
-    const merchantAddress = stmtMerchant.address || extractMerchantAddress(merchant);
-    const bankLabel = stmtVa.bank || merchant.virtualBank || 'GTBank';
-    const acctNum = stmtVa.accountNumber || merchant.virtualNuban || 'Pending';
+    const merchantName = nonEmptyText(
+        stmtMerchant.name || merchant.merchantName || merchant.businessName || merchant.fullName || merchant.name,
+        phone ? `Merchant ${phone}` : 'Merchant'
+    );
+    const merchantAddress = nonEmptyText(stmtMerchant.address, extractMerchantAddress(merchant));
+    const bankLabel = nonEmptyText(stmtVa.bank || merchant.virtualBank, 'GTBank');
+    const acctNum = nonEmptyText(stmtVa.accountNumber || merchant.virtualNuban, 'Pending');
     const balanceVal = stmtMerchant.currentBalance ?? merchant.balance ?? 0;
 
     const txList = Array.isArray(data?.entries)
@@ -1001,31 +1133,57 @@ async function downloadBankStatement() {
             ? data.transactions
             : (Array.isArray(data?.statement) ? data.statement : (Array.isArray(data?.data) ? data.data : [])));
 
-    const rowsHtml = txList.length
-        ? txList.map(t => `<tr><td style="padding:6px;border-bottom:1px solid #334155;">${t.date || t.createdAt || t.timestamp || '-'}</td><td style="padding:6px;border-bottom:1px solid #334155;">${t.description || t.narration || t.type || 'Gateway Entry'}</td><td style="padding:6px;border-bottom:1px solid #334155;">${typeof t.amount !== 'undefined' ? formatNaira(t.amount) : '-'}</td><td style="padding:6px;border-bottom:1px solid #334155;">${t.status || 'SETTLED'}</td></tr>`).join('')
-        : `<tr><td colspan="4" style="padding:10px;text-align:center;color:#94a3b8;">No ledger items returned yet for ${phone || 'merchant'}. Current Balance: ${formatNaira(balanceVal)}</td></tr>`;
+    const tbody = el('tbody');
+    if (!txList.length) {
+        const emptyTd = el('td', { colspan: '4', style: { padding: '10px', textAlign: 'center', color: '#94a3b8' } }, [
+            `No ledger items returned yet for ${phone || 'merchant'}. Current Balance: ${formatNaira(balanceVal)}`
+        ]);
+        tbody.appendChild(el('tr', {}, [emptyTd]));
+    } else {
+        txList.forEach(t => {
+            const tr = el('tr', {}, [
+                el('td', { style: { padding: '6px', borderBottom: '1px solid #334155' } }, [t.date || t.createdAt || t.timestamp || '-']),
+                el('td', { style: { padding: '6px', borderBottom: '1px solid #334155' } }, [t.description || t.narration || t.type || 'Gateway Entry']),
+                el('td', { style: { padding: '6px', borderBottom: '1px solid #334155' } }, [typeof t.amount !== 'undefined' ? formatNaira(t.amount) : '-']),
+                el('td', { style: { padding: '6px', borderBottom: '1px solid #334155' } }, [t.status || 'SETTLED'])
+            ]);
+            tbody.appendChild(tr);
+        });
+    }
 
-    showModal(
-        '📄 GATEWAY BANK STATEMENT',
-        `
-        <div style="text-align:left;font-size:0.8rem;color:#cbd5e1;margin-bottom:10px;background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px;">
-            <div style="border-bottom:1px dashed #334155;padding-bottom:6px;margin-bottom:6px;">
-                <b style="color:#38bdf8;">${corp.companyName}</b> <span style="color:#94a3b8;">(RC: ${corp.rcNumber})</span><br>
-                <span><b>Corporate Address:</b> ${corp.corporateAddress}</span>
-            </div>
-            <p><b>Merchant:</b> ${merchantName} (${phone || 'N/A'})</p>
-            <p><b>Merchant Address:</b> ${merchantAddress}</p>
-            <p><b>Virtual Account:</b> ${bankLabel} — ${acctNum}</p>
-            <p><b>Current Ledger Balance:</b> ${formatNaira(balanceVal)}</p>
-        </div>
-        <div style="overflow-x:auto;background:#0f172a;border:1px solid #334155;border-radius:8px;padding:6px;">
-            <table style="width:100%;border-collapse:collapse;font-size:0.75rem;text-align:left;">
-                <thead><tr style="color:#38bdf8;border-bottom:1px solid #475569;"><th style="padding:6px;">Date</th><th style="padding:6px;">Description</th><th style="padding:6px;">Amount</th><th style="padding:6px;">Status</th></tr></thead>
-                <tbody>${rowsHtml}</tbody>
-            </table>
-        </div>
-        `
-    );
+    const headerCard = el('div', {
+        style: { textAlign: 'left', fontSize: '0.8rem', color: '#cbd5e1', marginBottom: '10px', background: '#0f172a', border: '1px solid #334155', borderRadius: '8px', padding: '10px' }
+    }, [
+        el('div', { style: { borderBottom: '1px dashed #334155', paddingBottom: '6px', marginBottom: '6px' } }, [
+            el('b', { style: { color: '#38bdf8' } }, [companyName]),
+            ' ',
+            el('span', { style: { color: '#94a3b8' } }, [`(RC: ${rcNumber})`]),
+            el('br'),
+            el('span', {}, [el('b', {}, ['Corporate Address: ']), corporateAddress])
+        ]),
+        el('p', {}, [el('b', {}, ['Merchant: ']), `${merchantName} (${phone || 'N/A'})`]),
+        el('p', {}, [el('b', {}, ['Merchant Address: ']), merchantAddress]),
+        el('p', {}, [el('b', {}, ['Virtual Account: ']), `${bankLabel} — ${acctNum}`]),
+        el('p', {}, [el('b', {}, ['Current Ledger Balance: ']), formatNaira(balanceVal)])
+    ]);
+
+    const tableWrap = el('div', {
+        style: { overflowX: 'auto', background: '#0f172a', border: '1px solid #334155', borderRadius: '8px', padding: '6px' }
+    }, [
+        el('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: '0.75rem', textAlign: 'left' } }, [
+            el('thead', {}, [
+                el('tr', { style: { color: '#38bdf8', borderBottom: '1px solid #475569' } }, [
+                    el('th', { style: { padding: '6px' } }, ['Date']),
+                    el('th', { style: { padding: '6px' } }, ['Description']),
+                    el('th', { style: { padding: '6px' } }, ['Amount']),
+                    el('th', { style: { padding: '6px' } }, ['Status'])
+                ])
+            ]),
+            tbody
+        ])
+    ]);
+
+    showModal('📄 GATEWAY BANK STATEMENT', el('div', {}, [headerCard, tableWrap]));
 }
 
 function ajoStatusCopy(status) {
@@ -1054,9 +1212,10 @@ function ajoComputeEarlyExitBreakdown(memberPool, firstContribution = 0) {
 
 function ajoRenderCalendarGrid(calendar = [], startDay = 20) {
     if (!Array.isArray(calendar) || !calendar.length) {
-        return '<div style="font-size:0.76rem;color:#94a3b8;">Calendar appears once your cycle starts.</div>';
+        return el('div', { style: { fontSize: '0.76rem', color: '#94a3b8' } }, ['Calendar appears once your cycle starts.']);
     }
-    const cells = calendar.map((slot) => {
+    const grid = el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(7,1fr)', gap: '5px', marginTop: '6px' } });
+    calendar.forEach((slot) => {
         const dayNum = Number(slot.dayNumber || 0);
         const isDay1 = dayNum === 1 || slot.allocation === 'GATEWAY_FIRST_CONTRIBUTION';
         const mark = String(slot.mark || 'PENDING').toUpperCase();
@@ -1072,9 +1231,11 @@ function ajoRenderCalendarGrid(calendar = [], startDay = 20) {
         } else if (isDay1) {
             border = '#38bdf8'; badge = `${dayNum}★`;
         }
-        return `<div style="background:${bg};border:1px solid ${border};border-radius:6px;padding:6px 2px;text-align:center;font-size:0.72rem;font-weight:700;color:#f8fafc;">${badge}</div>`;
-    }).join('');
-    return `<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin-top:6px;">${cells}</div>`;
+        grid.appendChild(el('div', {
+            style: { background: bg, border: `1px solid ${border}`, borderRadius: '6px', padding: '6px 2px', textAlign: 'center', fontSize: '0.72rem', fontWeight: '700', color: '#f8fafc' }
+        }, [badge]));
+    });
+    return grid;
 }
 
 async function openAjoExpressModal(forceView = 'auto', selectedPlanId = '') {
@@ -1103,31 +1264,45 @@ function switchAjoPlan(planId) {
 }
 
 function toggleAjoRules() {
-    const el = document.getElementById('ajoTermsDrawer');
-    if (el) el.style.display = el.style.display === 'none' ? 'block' : 'none';
+    const drawer = document.getElementById('ajoTermsDrawer');
+    if (drawer) drawer.style.display = drawer.style.display === 'none' ? 'block' : 'none';
 }
 
 function confirmEarlyExitAjo(planId, memberPool = 0, firstContribution = 0) {
     const feedback = document.getElementById('ajoActionFeedback');
     const ex = ajoComputeEarlyExitBreakdown(memberPool, firstContribution);
     if (!feedback) return;
-    feedback.innerHTML = `
-        <div style="background:#1e293b;border:1px solid #f59e0b;border-radius:8px;padding:10px;color:#f8fafc;">
-            <div style="color:#f59e0b;font-weight:800;margin-bottom:4px;">⚠️ Confirm Early Exit?</div>
-            <div style="font-size:0.75rem;color:#cbd5e1;margin-bottom:8px;">
-                Pool: <b>${formatNaira(ex.pool)}</b> • Gateway Take: <b style="color:#f59e0b;">${formatNaira(ex.gatewayTotalTake)}</b> • You Receive: <b style="color:#10b981;">${formatNaira(ex.actualPayout)}</b>
-            </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button type="button" class="modal-btn" style="background:#ef4444;margin-top:0;padding:6px 12px;font-size:0.75rem;" onclick="payoutAjoPlan('${planId}','EARLY_EXIT',true)">Confirm Exit</button>
-                <button type="button" class="modal-btn" style="background:#475569;margin-top:0;padding:6px 12px;font-size:0.75rem;" onclick="cancelEarlyExitAjo()">Cancel</button>
-            </div>
-        </div>
-    `;
+    feedback.replaceChildren(
+        el('div', { style: { background: '#1e293b', border: '1px solid #f59e0b', borderRadius: '8px', padding: '10px', color: '#f8fafc' } }, [
+            el('div', { style: { color: '#f59e0b', fontWeight: '800', marginBottom: '4px' } }, ['⚠️ Confirm Early Exit?']),
+            el('div', { style: { fontSize: '0.75rem', color: '#cbd5e1', marginBottom: '8px' } }, [
+                'Pool: ', el('b', {}, [formatNaira(ex.pool)]),
+                ' • Gateway Take: ', el('b', { style: { color: '#f59e0b' } }, [formatNaira(ex.gatewayTotalTake)]),
+                ' • You Receive: ', el('b', { style: { color: '#10b981' } }, [formatNaira(ex.actualPayout)])
+            ]),
+            el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } }, [
+                el('button', {
+                    type: 'button',
+                    className: 'modal-btn',
+                    style: { background: '#ef4444', marginTop: '0', padding: '6px 12px', fontSize: '0.75rem' },
+                    onClick: () => payoutAjoPlan(planId, 'EARLY_EXIT', true)
+                }, ['Confirm Exit']),
+                el('button', {
+                    type: 'button',
+                    className: 'modal-btn',
+                    style: { background: '#475569', marginTop: '0', padding: '6px 12px', fontSize: '0.75rem' },
+                    onClick: cancelEarlyExitAjo
+                }, ['Cancel'])
+            ])
+        ])
+    );
 }
 
 function cancelEarlyExitAjo() {
     const feedback = document.getElementById('ajoActionFeedback');
-    if (feedback) feedback.innerHTML = '<span style="color:#10b981;">Early exit cancelled. Your Ajo pool remains active.</span>';
+    if (feedback) {
+        feedback.replaceChildren(el('span', { style: { color: '#10b981' } }, ['Early exit cancelled. Your Ajo pool remains active.']));
+    }
 }
 
 function renderMyAjoSpace({ phone, encPhone, cycleLabel, cycleInfo, activePlan, plans = [], terms = {} }) {
@@ -1144,85 +1319,121 @@ function renderMyAjoSpace({ phone, encPhone, cycleLabel, cycleInfo, activePlan, 
     const cal = Array.isArray(activePlan.calendar) ? activePlan.calendar : [];
     const exitCalc = activePlan.earlyExitProjection || ajoComputeEarlyExitBreakdown(memberPool, firstContribution);
     const copy = ajoStatusCopy(activePlan.status);
-    const merchantName = merchant.merchantName || merchant.fullName || merchant.name || 'Merchant';
+    const merchantName = nonEmptyText(merchant.merchantName || merchant.fullName || merchant.name, 'Merchant');
 
-    const planSwitcher = plans.length > 1
-        ? `<select id="ajoPlanSwitcher" onchange="switchAjoPlan(this.value)" style="background:#0f172a;color:#fff;border:1px solid #334155;border-radius:6px;padding:4px 8px;font-size:0.76rem;">
-            ${plans.map(p => `<option value="${p.planId}" ${p.planId === activePlan.planId ? 'selected' : ''}>${p.planId}</option>`).join('')}
-           </select>`
-        : `<span style="font-size:0.74rem;color:#94a3b8;">${activePlan.planId}</span>`;
+    let planControl;
+    if (plans.length > 1) {
+        const sel = el('select', {
+            id: 'ajoPlanSwitcher',
+            style: { background: '#0f172a', color: '#fff', border: '1px solid #334155', borderRadius: '6px', padding: '4px 8px', fontSize: '0.76rem' }
+        });
+        plans.forEach(p => {
+            const opt = el('option', { value: p.planId }, [p.planId]);
+            if (p.planId === activePlan.planId) opt.selected = true;
+            sel.appendChild(opt);
+        });
+        sel.addEventListener('change', () => switchAjoPlan(sel.value));
+        planControl = sel;
+    } else {
+        planControl = el('span', { style: { fontSize: '0.74rem', color: '#94a3b8' } }, [activePlan.planId]);
+    }
 
-    showModal(
-        '🏺 MY AJO SPACE',
-        `
-        <div style="text-align:left;font-size:0.82rem;color:#cbd5e1;background:#0f172a;padding:14px;border-radius:12px;border:1px solid #334155;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-                <div>
-                    <div style="color:#38bdf8;font-weight:800;">${copy.headline}</div>
-                    <div style="font-size:0.75rem;color:#94a3b8;">${merchantName} (${phone || 'N/A'}) • ${cycleLabel} • Started Day ${startDay}</div>
-                </div>
-                <div style="display:flex;gap:6px;align-items:center;">
-                    ${planSwitcher}
-                    <button type="button" class="modal-btn" style="background:#334155;margin-top:0;padding:6px 10px;font-size:0.74rem;" onclick="openAjoExpressModal('onboarding')">+ New Plan</button>
-                </div>
-            </div>
+    const clauses = Array.isArray(terms.clauses) && terms.clauses.length
+        ? terms.clauses
+        : [
+            'Daily contributions include tiered Gateway charges (₦10–₦30).',
+            'Auto-debit uses available wallet balance with no overdraft.',
+            'Early exit allocates 1st contribution plus 5% of remaining balance to the Gateway.'
+        ];
 
-            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px;font-size:0.76rem;">
-                <div style="background:#1e293b;padding:8px;border-radius:8px;"><div style="color:#94a3b8;">Free Wallet</div><b style="color:#10b981;">${formatNaira(availBal)}</b></div>
-                <div style="background:#1e293b;padding:8px;border-radius:8px;"><div style="color:#94a3b8;">Member Pool</div><b>${formatNaira(memberPool)}</b></div>
-                <div style="background:#1e293b;padding:8px;border-radius:8px;"><div style="color:#94a3b8;">Day-1 Gateway</div><b style="color:#38bdf8;">${formatNaira(gatewayDay1)}</b></div>
-            </div>
+    const csvHref = `/api/v1/ajo/statement/${encPhone}?format=csv&planId=${encodeURIComponent(activePlan.planId)}`;
 
-            <div style="background:#1e293b;border:1px solid #334155;border-radius:8px;padding:10px;margin-bottom:10px;font-size:0.76rem;">
-                <div style="color:#f59e0b;font-weight:800;margin-bottom:4px;">OPEN MATH (${formatNaira(dailyAmt)}/day + ${formatNaira(dailyFee)} fee • ${activeDaysLeft} days from Day ${startDay})</div>
-                <div>• Daily Debit: <b>${formatNaira(dailyTotalDebit)}</b> • Early Exit Today: <b>${formatNaira(exitCalc.actualPayout)}</b></div>
-            </div>
+    const container = el('div', {
+        style: { textAlign: 'left', fontSize: '0.82rem', color: '#cbd5e1', background: '#0f172a', padding: '14px', borderRadius: '12px', border: '1px solid #334155' }
+    }, [
+        el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' } }, [
+            el('div', {}, [
+                el('div', { style: { color: '#38bdf8', fontWeight: '800' } }, [copy.headline]),
+                el('div', { style: { fontSize: '0.75rem', color: '#94a3b8' } }, [`${merchantName} (${phone || 'N/A'}) • ${cycleLabel} • Started Day ${startDay}`])
+            ]),
+            el('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } }, [
+                planControl,
+                el('button', {
+                    type: 'button',
+                    className: 'modal-btn',
+                    style: { background: '#334155', marginTop: '0', padding: '6px 10px', fontSize: '0.74rem' },
+                    onClick: () => openAjoExpressModal('onboarding')
+                }, ['+ New Plan'])
+            ])
+        ]),
+        el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: '8px', marginBottom: '10px', fontSize: '0.76rem' } }, [
+            el('div', { style: { background: '#1e293b', padding: '8px', borderRadius: '8px' } }, [el('div', { style: { color: '#94a3b8' } }, ['Free Wallet']), el('b', { style: { color: '#10b981' } }, [formatNaira(availBal)])]),
+            el('div', { style: { background: '#1e293b', padding: '8px', borderRadius: '8px' } }, [el('div', { style: { color: '#94a3b8' } }, ['Member Pool']), el('b', {}, [formatNaira(memberPool)])]),
+            el('div', { style: { background: '#1e293b', padding: '8px', borderRadius: '8px' } }, [el('div', { style: { color: '#94a3b8' } }, ['Day-1 Gateway']), el('b', { style: { color: '#38bdf8' } }, [formatNaira(gatewayDay1)])])
+        ]),
+        el('div', { style: { background: '#1e293b', border: '1px solid #334155', borderRadius: '8px', padding: '10px', marginBottom: '10px', fontSize: '0.76rem' } }, [
+            el('div', { style: { color: '#f59e0b', fontWeight: '800', marginBottom: '4px' } }, [`OPEN MATH (${formatNaira(dailyAmt)}/day + ${formatNaira(dailyFee)} fee • ${activeDaysLeft} days from Day ${startDay})`]),
+            el('div', {}, ['• Daily Debit: ', el('b', {}, [formatNaira(dailyTotalDebit)]), ' • Early Exit Today: ', el('b', {}, [formatNaira(exitCalc.actualPayout)])])
+        ]),
+        el('div', { style: { background: '#1e293b', border: '1px solid #334155', borderRadius: '8px', padding: '10px' } }, [
+            el('div', { style: { fontSize: '0.76rem', fontWeight: '800', color: '#38bdf8' } }, [`CALENDAR (${cycleDays} DAYS • START DAY ${startDay})`]),
+            ajoRenderCalendarGrid(cal, startDay)
+        ]),
+        el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '10px' } }, [
+            el('button', { type: 'button', className: 'modal-btn', style: { background: '#10b981', marginTop: '0' }, onClick: () => runAjoAutoDebit(activePlan.planId) }, ['▶ Drop Today’s Ajo']),
+            el('button', { type: 'button', className: 'modal-btn', style: { background: '#f59e0b', color: '#0f172a', marginTop: '0' }, onClick: () => confirmEarlyExitAjo(activePlan.planId, memberPool, firstContribution) }, ['🚪 Comot Early']),
+            el('a', { className: 'modal-btn', style: { background: '#0ea5e9', textDecoration: 'none', display: 'inline-block', marginTop: '0' }, href: csvHref }, ['⬇ Save CSV']),
+            el('button', { type: 'button', className: 'modal-btn', style: { background: '#475569', marginTop: '0' }, onClick: toggleAjoRules }, ['Terms'])
+        ]),
+        el('div', { id: 'ajoTermsDrawer', style: { display: 'none', marginTop: '8px', background: '#1e293b', padding: '8px', borderRadius: '8px', fontSize: '0.73rem', color: '#94a3b8' } },
+            clauses.map(c => el('div', {}, [`• ${c}`]))
+        ),
+        el('div', { id: 'ajoActionFeedback', style: { marginTop: '10px', fontSize: '0.78rem', color: '#38bdf8', fontWeight: '600' } })
+    ]);
 
-            <div style="background:#1e293b;border:1px solid #334155;border-radius:8px;padding:10px;">
-                <div style="font-size:0.76rem;font-weight:800;color:#38bdf8;">CALENDAR (${cycleDays} DAYS • START DAY ${startDay})</div>
-                ${ajoRenderCalendarGrid(cal, startDay)}
-            </div>
-
-            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
-                <button type="button" class="modal-btn" style="background:#10b981;margin-top:0;" onclick="runAjoAutoDebit('${activePlan.planId}')">▶ Drop Today’s Ajo</button>
-                <button type="button" class="modal-btn" style="background:#f59e0b;color:#0f172a;margin-top:0;" onclick="confirmEarlyExitAjo('${activePlan.planId}', ${memberPool}, ${firstContribution})">🚪 Comot Early</button>
-                <a class="modal-btn" style="background:#0ea5e9;text-decoration:none;display:inline-block;margin-top:0;" href="/api/v1/ajo/statement/${encPhone}?format=csv&planId=${encodeURIComponent(activePlan.planId)}">⬇ Save CSV</a>
-                <button type="button" class="modal-btn" style="background:#475569;margin-top:0;" onclick="toggleAjoRules()">Terms</button>
-            </div>
-
-            <div id="ajoTermsDrawer" style="display:none;margin-top:8px;background:#1e293b;padding:8px;border-radius:8px;font-size:0.73rem;color:#94a3b8;">
-                ${(terms.clauses || [
-                    'Daily contributions include tiered Gateway charges (₦10–₦30).',
-                    'Auto-debit uses available wallet balance with no overdraft.',
-                    'Early exit allocates 1st contribution plus 5% of remaining balance to the Gateway.'
-                ]).map(c => `<div>• ${c}</div>`).join('')}
-            </div>
-            <div id="ajoActionFeedback" style="margin-top:10px;font-size:0.78rem;color:#38bdf8;font-weight:600;"></div>
-        </div>
-        `
-    );
+    showModal('🏺 MY AJO SPACE', container);
 }
 
 function renderAjoOnboarding({ phone, cycleLabel, cycleInfo, hasExistingPlan }) {
     const daysInMonth = Number(cycleInfo.daysInMonth || 31);
     const defaultStart = Math.min(daysInMonth, Math.max(1, new Date().getDate() || 20));
-    showModal(
-        '🏺 JOIN AJO EXPRESS',
-        `
-        <div style="text-align:left;font-size:0.82rem;color:#cbd5e1;background:#0f172a;padding:14px;border-radius:12px;border:1px solid #334155;">
-            ${hasExistingPlan ? `<button type="button" class="modal-btn" style="background:#0ea5e9;margin-top:0;margin-bottom:10px;" onclick="openAjoExpressModal('space')">← Back to My Ajo Space</button>` : ''}
-            <p style="margin-bottom:8px;">Cycle: <b>${cycleLabel}</b> (${daysInMonth} days) • Merchant: <b>${phone || 'N/A'}</b></p>
-            <div class="form-group"><label>Daily Contribution (₦, min 100)</label><input type="number" id="ajoDailyAmt" value="1000" min="100" step="50"></div>
-            <div class="form-group"><label>Starting Day of Month (Today = Day ${defaultStart})</label><input type="number" id="ajoStartDay" value="${defaultStart}" min="1" max="${daysInMonth}"></div>
-            <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer;font-size:0.78rem;">
-                <input type="checkbox" id="ajoTermsCheck" checked>
-                <span>I accept AJO EXPRESS T&amp;C (tiered daily fee, no overdraft, 1st contrib + 5% remaining on early exit).</span>
-            </label>
-            <button type="button" class="modal-btn" style="background:#10b981;margin-top:0;width:100%;" onclick="enrollAjoPlan()">✅ Start My Ajo Space</button>
-            <div id="ajoActionFeedback" style="margin-top:10px;font-size:0.78rem;color:#38bdf8;"></div>
-        </div>
-        `
+    const children = [];
+
+    if (hasExistingPlan) {
+        children.push(el('button', {
+            type: 'button',
+            className: 'modal-btn',
+            style: { background: '#0ea5e9', marginTop: '0', marginBottom: '10px' },
+            onClick: () => openAjoExpressModal('space')
+        }, ['← Back to My Ajo Space']));
+    }
+
+    children.push(
+        el('p', { style: { marginBottom: '8px' } }, ['Cycle: ', el('b', {}, [cycleLabel]), ` (${daysInMonth} days) • Merchant: `, el('b', {}, [phone || 'N/A'])]),
+        el('div', { className: 'form-group' }, [
+            el('label', {}, ['Daily Contribution (₦, min 100)']),
+            el('input', { type: 'number', id: 'ajoDailyAmt', value: '1000', min: '100', step: '50' })
+        ]),
+        el('div', { className: 'form-group' }, [
+            el('label', {}, [`Starting Day of Month (Today = Day ${defaultStart})`]),
+            el('input', { type: 'number', id: 'ajoStartDay', value: String(defaultStart), min: '1', max: String(daysInMonth) })
+        ]),
+        el('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px', cursor: 'pointer', fontSize: '0.78rem' } }, [
+            el('input', { type: 'checkbox', id: 'ajoTermsCheck', checked: 'checked' }),
+            el('span', {}, ['I accept AJO EXPRESS T&C (tiered daily fee, no overdraft, 1st contrib + 5% remaining on early exit).'])
+        ]),
+        el('button', {
+            type: 'button',
+            className: 'modal-btn',
+            style: { background: '#10b981', marginTop: '0', width: '100%' },
+            onClick: enrollAjoPlan
+        }, ['✅ Start My Ajo Space']),
+        el('div', { id: 'ajoActionFeedback', style: { marginTop: '10px', fontSize: '0.78rem', color: '#38bdf8' } })
     );
+
+    showModal('🏺 JOIN AJO EXPRESS', el('div', {
+        style: { textAlign: 'left', fontSize: '0.82rem', color: '#cbd5e1', background: '#0f172a', padding: '14px', borderRadius: '12px', border: '1px solid #334155' }
+    }, children));
 }
 
 async function enrollAjoPlan() {
@@ -1273,7 +1484,7 @@ async function runAjoAutoDebit(planId) {
     const status = resp?.outcome?.status || resp?.status || 'DONE';
     const copy = ajoStatusCopy(status);
     if (feedback) {
-        feedback.innerHTML = `${copy.headline} (Drop: ${formatNaira(dailyAmount)} + Fee: ${formatNaira(gatewayFee)}) | Ledger: ${formatNaira(merchant.balance || 0)}`;
+        feedback.textContent = `${copy.headline} (Drop: ${formatNaira(dailyAmount)} + Fee: ${formatNaira(gatewayFee)}) | Ledger: ${formatNaira(merchant.balance || 0)}`;
     }
     if (resp?.status !== 'error') {
         setTimeout(() => openAjoExpressModal('space', planId), 750);
@@ -1310,11 +1521,37 @@ async function openStocksModal(event) {
     if (event) event.preventDefault();
     const data = await dashFetchFirst(['/api/v1/equities/market', '/api/v1/stocks/quotes', '/api/v1/stocks']);
     const stocks = Array.isArray(data?.stocks) ? data.stocks : (Array.isArray(data?.equities) ? data.equities : []);
-    const rows = stocks.length
-        ? stocks.map(s => `<div style="display:flex;justify-content:space-between;padding:8px;border-bottom:1px solid #334155;"><span><b>${s.symbol || s.ticker || 'EQ'}</b> — ${s.name || 'Equity'}</span><span style="color:#10b981;font-weight:700;">${formatNaira(s.price || 0)}</span></div>`).join('')
-        : `<p style="font-size:0.82rem;color:#94a3b8;">Equity desk ready. Connect or query your server equities endpoint to list live NGX/global counters.</p>`;
-    showModal('📈 BUY STOCKS & EQUITY', `<div style="text-align:left;background:#0f172a;border:1px solid #334155;border-radius:10px;padding:10px;">${rows}</div>`);
+    const box = el('div', { style: { textAlign: 'left', background: '#0f172a', border: '1px solid #334155', borderRadius: '10px', padding: '10px' } });
+
+    if (!stocks.length) {
+        box.appendChild(el('p', { style: { fontSize: '0.82rem', color: '#94a3b8' } }, [
+            'Equity desk ready. Connect or query your server equities endpoint to list live NGX/global counters.'
+        ]));
+    } else {
+        stocks.forEach(s => {
+            box.appendChild(el('div', { style: { display: 'flex', justifyContent: 'space-between', padding: '8px', borderBottom: '1px solid #334155' } }, [
+                el('span', {}, [el('b', {}, [s.symbol || s.ticker || 'EQ']), ` — ${s.name || 'Equity'}`]),
+                el('span', { style: { color: '#10b981', fontWeight: '700' } }, [formatNaira(s.price || 0)])
+            ]));
+        });
+    }
+
+    showModal('📈 BUY STOCKS & EQUITY', box);
 }
+
+document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('btnResetPin').addEventListener('click', openResetPinModal);
+    document.getElementById('btnSignOut').addEventListener('click', signOut);
+    document.getElementById('btnFundWallet').addEventListener('click', openFundModal);
+    document.getElementById('btnTransferFunds').addEventListener('click', openWithdrawModal);
+    document.getElementById('btnBankStatement').addEventListener('click', downloadBankStatement);
+    document.getElementById('btnToggleLedger').addEventListener('click', () => toggleBalance('ledger'));
+    document.getElementById('btnToggleCredit').addEventListener('click', () => toggleBalance('credit'));
+    document.getElementById('cardAjoExpress').addEventListener('click', () => openAjoExpressModal());
+    document.getElementById('cardStocks').addEventListener('click', openStocksModal);
+    document.getElementById('btnCloseModal').addEventListener('click', closeModal);
+    initSession();
+});
 </script>
 
 </body>
