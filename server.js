@@ -733,6 +733,30 @@ function buildProductCheckoutQuote({ productCode, quantity = 1, rawAmount }) {
 // UNIFIED SQUAD VA GENERATOR (BUSINESS + INDIVIDUAL + DYNAMIC CHECKOUT)
 // =========================================================================
 
+function formatSquadDobStrict(rawDob) {
+    if (typeof normalizeSquadDob === "function") {
+        const normalized = String(normalizeSquadDob(rawDob) || "").trim();
+        if (/^(0[1-9]|1[0-2])\/(0[1-9]|[12]\d|3[01])\/\d{4}$/.test(normalized)) {
+            return normalized;
+        }
+    }
+
+    const s = String(rawDob || "").trim();
+    if (!s) return "";
+
+    let m = s.match(/^(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])\/(\d{4})$/);
+    if (m) {
+        return `${m[1].padStart(2, "0")}/${m[2].padStart(2, "0")}/${m[3]}`;
+    }
+
+    m = s.match(/^(\d{4})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])$/);
+    if (m) {
+        return `${m[2].padStart(2, "0")}/${m[3].padStart(2, "0")}/${m[1]}`;
+    }
+
+    return "";
+}
+
 async function createSquadVirtualAccount(input = {}) {
     const accountType = String(
         input.account_type || input.accountType || (input.business_name || input.businessName ? "business" : "individual")
@@ -807,7 +831,7 @@ async function createSquadVirtualAccount(input = {}) {
         const firstName = String(input.first_name || input.firstName || "").trim();
         const lastName = String(input.last_name || input.lastName || "").trim();
         const email = String(input.email || "").trim();
-        const dob = normalizeSquadDob(input.dob);
+        const dob = formatSquadDobStrict(input.dob);
 
         if (!firstName || !lastName || !email || !dob) {
             return {
@@ -830,7 +854,7 @@ async function createSquadVirtualAccount(input = {}) {
             email,
             bvn,
             dob,
-            ...(input.gender ? { gender: String(input.gender) } : {}),
+            ...(input.gender ? { gender: String(input.gender).trim() } : {}),
             ...(input.address ? { address: String(input.address).trim() } : {})
         };
     }
@@ -875,7 +899,7 @@ async function createSquadVirtualAccount(input = {}) {
         };
     } catch (error) {
         const errMsg = String(error?.response?.data?.message || error?.message || "");
-        const normalizedDob = typeof normalizeSquadDob === "function" ? normalizeSquadDob(input.dob) : "";
+        const normalizedDob = formatSquadDobStrict(input.dob);
         const email = String(input.email || "").trim();
         const nameParts = String(
             input.business_name || input.businessName || input.merchantName || ""
@@ -894,7 +918,7 @@ async function createSquadVirtualAccount(input = {}) {
             email &&
             normalizedDob
         ) {
-            console.warn("↪️ Business VA rejected on dob; retrying as individual Squad VA:", {
+            console.warn("↪️ Business VA rejected on dob; retrying as individual Squad VA (MM/DD/YYYY):", {
                 phone: cleanPhone,
                 errMsg
             });
@@ -948,7 +972,7 @@ async function createDynamicSquadCheckoutVA(opts = {}) {
             customer_identifier: customerIdentifier,
             mobile_num: cleanPhone || CORPORATE_MERCHANT_PHONE,
             bvn: bvnDigits,
-            dob: opts.dob,
+            dob: formatSquadDobStrict(opts.dob),
             email: opts.email
         });
 
