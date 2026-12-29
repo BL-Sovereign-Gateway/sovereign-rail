@@ -978,6 +978,30 @@ function hashMerchantPinOrPassword(secret) {
     return authCrypto.createHash('sha256').update(String(secret || '').trim()).digest('hex');
 }
 
+function extractVerifiedSquadNuban(vaResult, existing = {}, incoming = {}) {
+    // Strictly avoid falling back to payout/settlement account numbers.
+    const candidate = String(
+        vaResult?.nuban ||
+        vaResult?.virtualAccountNumber ||
+        incoming.virtualNuban ||
+        existing.virtualNuban ||
+        ''
+    ).trim();
+
+    const payoutAcct = String(
+        incoming.settlementAccount ||
+        incoming.accountNumber ||
+        existing.settlementAccount ||
+        existing.accountNumber ||
+        ''
+    ).trim();
+
+    if (!candidate || (payoutAcct && candidate === payoutAcct && vaResult?.source !== 'SQUAD_VA')) {
+        return '';
+    }
+    return candidate;
+}
+
 function buildMerchantRecord(existing = {}, incoming = {}, vaResult = null) {
     const cleanPhone = typeof normalizePhoneNumber === 'function'
         ? normalizePhoneNumber(incoming.phone || existing.phone || '')
@@ -1002,12 +1026,7 @@ function buildMerchantRecord(existing = {}, incoming = {}, vaResult = null) {
         'Address on file (Onboarding)'
     ).trim();
 
-    const virtualNuban = String(
-        vaResult?.nuban ||
-        incoming.virtualNuban ||
-        existing.virtualNuban ||
-        ''
-    ).trim();
+    const virtualNuban = extractVerifiedSquadNuban(vaResult, existing, incoming);
 
     const defaultBank = typeof MASTER_SQUAD_BANK === 'string' && MASTER_SQUAD_BANK
         ? MASTER_SQUAD_BANK
@@ -1020,9 +1039,13 @@ function buildMerchantRecord(existing = {}, incoming = {}, vaResult = null) {
         defaultBank
     ).trim();
 
+    const vaSource = virtualNuban
+        ? String(vaResult?.source || existing.vaSource || 'SQUAD_VA').trim()
+        : 'NONE';
+
     const vaStatus = virtualNuban
         ? 'ACTIVE'
-        : String(vaResult?.vaStatus || incoming.vaStatus || existing.vaStatus || 'PENDING_PROVIDER').trim();
+        : String(vaResult?.vaStatus || existing.vaStatus || 'PENDING_PROVIDER').trim();
 
     const settlementAccount = String(
         incoming.settlementAccount ||
@@ -1032,6 +1055,9 @@ function buildMerchantRecord(existing = {}, incoming = {}, vaResult = null) {
         ''
     ).trim();
 
+    const bankName = String(incoming.bankName || existing.bankName || '').trim();
+    const bankCode = String(incoming.bankCode || existing.bankCode || '').trim();
+
     return {
         ...existing,
         ...incoming,
@@ -1040,12 +1066,13 @@ function buildMerchantRecord(existing = {}, incoming = {}, vaResult = null) {
         fullName: merchantName,
         businessName: merchantName,
         address,
-        bankName: String(incoming.bankName || existing.bankName || '').trim(),
-        bankCode: String(incoming.bankCode || existing.bankCode || '').trim(),
+        bankName,
+        bankCode,
         settlementAccount,
-        accountNumber: settlementAccount,
+        payoutAccountNumber: settlementAccount,
         virtualNuban,
         virtualBank,
+        vaSource,
         vaStatus,
         ...(vaResult?.vaError ? { vaError: vaResult.vaError } : {})
     };
@@ -1053,16 +1080,34 @@ function buildMerchantRecord(existing = {}, incoming = {}, vaResult = null) {
 
 function sanitizeMerchantForClient(account, fallbackPhone = '') {
     if (!account) return null;
-    const { passwordHash, pinHash, password, pin, passcode, transactionPin, ...safe } = account;
+    const {
+        passwordHash,
+        pinHash,
+        password,
+        pin,
+        passcode,
+        transactionPin,
+        accountNumber: _legacyAcct,
+        ...safe
+    } = account;
+
     const normalized = buildMerchantRecord({}, safe);
+    const hasSquadVa = Boolean(normalized.virtualNuban);
+
     return {
         ...normalized,
         phone: normalized.phone || fallbackPhone,
         balance: Number(account.balance || 0),
         virtualAccount: {
-            bank: normalized.virtualBank,
-            accountNumber: normalized.virtualNuban,
-            status: normalized.vaStatus
+            bank: normalized.virtualBank || 'GTBank',
+            accountNumber: hasSquadVa ? normalized.virtualNuban : '',
+            status: hasSquadVa ? 'ACTIVE' : 'PENDING_PROVIDER',
+            source: hasSquadVa ? normalized.vaSource : 'NONE'
+        },
+        payoutAccount: {
+            bankName: normalized.bankName || '',
+            bankCode: normalized.bankCode || '',
+            accountNumber: normalized.settlementAccount || ''
         },
         corporate: CORPORATE_IDENTITY
     };
@@ -1106,11 +1151,16 @@ function resolveSessionMerchant(req) {
 }
 
 async function provisionMerchantVirtualAccountWithDiagnostics(merchantData = {}) {
+    const defaultBank = typeof MASTER_SQUAD_BANK === 'string' && MASTER_SQUAD_BANK
+        ? MASTER_SQUAD_BANK
+        : 'GTBank';
+
     if (typeof createSquadVirtualAccount !== 'function') {
         return {
             success: false,
+            source: 'NONE',
             nuban: '',
-            bank: typeof MASTER_SQUAD_BANK === 'string' && MASTER_SQUAD_BANK ? MASTER_SQUAD_BANK : 'GTBank',
+            bank: defaultBank,
             vaStatus: 'PENDING_PROVIDER',
             vaError: 'Squad VA helper unavailable'
         };
@@ -1123,7 +1173,11 @@ async function provisionMerchantVirtualAccountWithDiagnostics(merchantData = {})
     });
 
     if (vaResult && vaResult.success && vaResult.nuban) {
-        return vaResult;
+        return {
+            ...vaResult,
+            source: 'SQUAD_VA',
+            vaStatus: 'ACTIVE'
+        };
     }
 
     console.warn('⚠️ Squad VA provisioning pending:', {
@@ -1138,10 +1192,11 @@ async function provisionMerchantVirtualAccountWithDiagnostics(merchantData = {})
 
     return {
         success: false,
+        source: 'NONE',
         accountType,
         nuban: '',
         virtualAccountNumber: '',
-        bank: typeof MASTER_SQUAD_BANK === 'string' && MASTER_SQUAD_BANK ? MASTER_SQUAD_BANK : 'GTBank',
+        bank: defaultBank,
         accountName: String(
             merchantData.business_name ||
             merchantData.businessName ||
@@ -1190,11 +1245,13 @@ app.post([
         }
 
         const address = String(body.address || body.businessAddress || 'Address on file (Onboarding)').trim();
+        const settlementAccount = String(body.settlementAccount || body.accountNumber || '').trim();
+
         const vaResult = await provisionMerchantVirtualAccountWithDiagnostics({
             account_type: 'business',
             business_name: merchantName || `Merchant ${phone}`,
             merchantName: merchantName || `Merchant ${phone}`,
-            beneficiary_account: String(body.settlementAccount || body.accountNumber || '').trim(),
+            beneficiary_account: settlementAccount,
             customer_identifier: String(body.customerIdentifier || phone).trim(),
             mobile_num: phone,
             bvn: String(body.bvn || '').replace(/\D/g, '').trim(),
@@ -1217,7 +1274,7 @@ app.post([
                 address,
                 bankName: String(body.bankName || '').trim(),
                 bankCode: String(body.bankCode || '').trim(),
-                settlementAccount: String(body.settlementAccount || body.accountNumber || '').trim(),
+                settlementAccount,
                 passwordHash: hashMerchantPinOrPassword(rawSecret),
                 balance: 0,
                 transactions: [],
