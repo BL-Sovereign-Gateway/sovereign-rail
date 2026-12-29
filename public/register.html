@@ -88,8 +88,9 @@
             </div>
 
             <div class="form-group">
-                <label for="dob">Date of Birth (DD/MM/YYYY) *</label>
-                <input type="text" id="dob" placeholder="DD/MM/YYYY" required>
+                <label for="dob">Date of Birth (MM/DD/YYYY) *</label>
+                <input type="text" id="dob" placeholder="MM/DD/YYYY" pattern="(0[1-9]|1[0-2])/(0[1-9]|[12]\d|3[01])/\d{4}" inputmode="numeric" required>
+                <span class="field-hint">Squad format: e.g. 07/19/1990</span>
             </div>
 
             <div class="form-group">
@@ -103,7 +104,7 @@
             <div class="form-group">
                 <label for="password">Account Password *</label>
                 <div class="password-wrap">
-                    <input type="password" id="password" placeholder="Create password" required>
+                    <input type="password" id="password" placeholder="Create password" minlength="4" required>
                     <button type="button" class="toggle-pass" id="togglePassBtn" aria-label="Toggle password visibility">👁️</button>
                 </div>
             </div>
@@ -139,25 +140,23 @@
 
 <script>
 const FALLBACK_BANKS = [
-    { name: "Access Bank Plc", code: "044" },
-    { name: "Citibank Nigeria Limited", code: "023" },
-    { name: "Ecobank Nigeria Plc", code: "050" },
-    { name: "Fidelity Bank Plc", code: "070" },
-    { name: "First Bank Nigeria Limited", code: "011" },
+    { name: "Access Bank", code: "044" },
+    { name: "First Bank of Nigeria", code: "011" },
+    { name: "Guaranty Trust Bank (GTCO)", code: "058" },
+    { name: "United Bank for Africa (UBA)", code: "033" },
+    { name: "Zenith Bank", code: "057" },
+    { name: "Fidelity Bank", code: "070" },
     { name: "First City Monument Bank (FCMB)", code: "214" },
-    { name: "Globus Bank Limited", code: "00103" },
-    { name: "Guaranty Trust Bank (GTBank / GTCO)", code: "058" },
-    { name: "Keystone Bank Limited", code: "082" },
-    { name: "Moniepoint Microfinance Bank", code: "50515" },
+    { name: "Polaris Bank", code: "076" },
+    { name: "Stanbic IBTC Bank", code: "221" },
+    { name: "Sterling Bank", code: "232" },
+    { name: "Union Bank of Nigeria", code: "032" },
+    { name: "Wema Bank", code: "035" },
+    { name: "Kuda Microfinance Bank", code: "50211" },
+    { name: "Moniepoint MFB", code: "50515" },
     { name: "OPay Digital Services", code: "999992" },
-    { name: "PalmPay Limited", code: "999991" },
-    { name: "Polaris Bank Plc", code: "076" },
-    { name: "Stanbic IBTC Bank Plc", code: "221" },
-    { name: "Sterling Bank Plc", code: "232" },
-    { name: "Union Bank of Nigeria Plc", code: "032" },
-    { name: "United Bank for Africa (UBA) Plc", code: "033" },
-    { name: "Wema Bank Plc (ALAT)", code: "035" },
-    { name: "Zenith Bank Plc", code: "057" }
+    { name: "PalmPay", code: "999991" },
+    { name: "Nomba MFB", code: "090645" }
 ];
 
 function extractText(val) {
@@ -175,8 +174,19 @@ function normalizeBank(entry) {
     }
     if (!entry || typeof entry !== 'object') return null;
     const name = String(entry.name || entry.bankName || entry.label || '').trim();
-    const code = String(entry.code || entry.bankCode || entry.cbnCode || name).trim();
+    const code = String(entry.code || entry.bankCode || entry.cbnCode || '').trim();
     return name ? { name, code } : null;
+}
+
+function normalizeDobInput(rawDob) {
+    const s = String(rawDob || '').trim();
+    let m = s.match(/^(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])\/(\d{4})$/);
+    if (m) return `${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}/${m[3]}`;
+
+    m = s.match(/^(\d{4})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])$/);
+    if (m) return `${m[2].padStart(2, '0')}/${m[3].padStart(2, '0')}/${m[1]}`;
+
+    return '';
 }
 
 function togglePassword() {
@@ -219,9 +229,9 @@ async function populateBanksDropdown(preferredBank = '') {
     banks.forEach((bank) => {
         const opt = document.createElement('option');
         opt.value = bank.name;
-        opt.dataset.bankCode = bank.code;
+        if (bank.code) opt.dataset.bankCode = bank.code;
         opt.textContent = bank.name;
-        if (preferred && (bank.name.toLowerCase() === preferred || bank.code.toLowerCase() === preferred)) {
+        if (preferred && (bank.name.toLowerCase() === preferred || (bank.code && bank.code.toLowerCase() === preferred))) {
             opt.selected = true;
         }
         select.appendChild(opt);
@@ -237,19 +247,26 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
     const bankSelect = document.getElementById('bankName');
     const selectedOpt = bankSelect.options[bankSelect.selectedIndex];
 
+    const normalizedDob = normalizeDobInput(document.getElementById('dob').value);
+    if (!normalizedDob) {
+        statusEl.style.color = '#ef4444';
+        statusEl.textContent = '❌ Enter a valid Date of Birth in MM/DD/YYYY format (e.g. 07/19/1990).';
+        return;
+    }
+
     const payload = {
         merchantName: document.getElementById('merchantName').value.trim(),
         customerIdentifier: document.getElementById('customerIdentifier').value.trim(),
         email: document.getElementById('email').value.trim(),
         phone: document.getElementById('phone').value.trim(),
-        bvn: document.getElementById('bvn').value.trim(),
-        dob: document.getElementById('dob').value.trim(),
+        bvn: document.getElementById('bvn').value.replace(/\D/g, '').trim(),
+        dob: normalizedDob,
         gender: document.getElementById('gender').value,
         password: document.getElementById('password').value,
         address: document.getElementById('address').value.trim(),
         bankName: bankSelect.value,
         bankCode: selectedOpt?.dataset?.bankCode || '',
-        settlementAccount: document.getElementById('settlementAccount').value.trim()
+        settlementAccount: document.getElementById('settlementAccount').value.replace(/\D/g, '').trim()
     };
 
     btn.disabled = true;
@@ -274,17 +291,19 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
                     localStorage.setItem('merchantPhone', data.merchant.phone);
                 }
             }
-            const vaBadge = data.merchant?.vaStatus === 'ACTIVE'
-                ? 'ACTIVE'
-                : (data.merchant?.vaStatus || 'PROVISIONED');
-            const nuban = extractText(data.merchant?.virtualNuban) || 'Assigned';
-            const vBank = extractText(data.merchant?.virtualBank) || 'GTBank';
+
+            const merchant = data.merchant || {};
+            const vaAcct = merchant.virtualAccount || {};
+            const nuban = extractText(vaAcct.accountNumber || merchant.virtualNuban);
+            const hasActiveVa = Boolean(nuban) && (vaAcct.status === 'ACTIVE' || merchant.vaStatus === 'ACTIVE');
+            const vaBadge = hasActiveVa ? 'ACTIVE' : (vaAcct.status || merchant.vaStatus || 'PENDING_PROVIDER');
+            const vBank = extractText(vaAcct.bank || merchant.virtualBank) || 'GTBank';
 
             statusEl.style.color = '#10b981';
             statusEl.replaceChildren();
             statusEl.append('✅ Merchant onboarded! Virtual NUBAN: ');
             const nubanEl = document.createElement('strong');
-            nubanEl.textContent = nuban;
+            nubanEl.textContent = hasActiveVa ? nuban : 'Pending (Squad VA)';
             const badgeEl = document.createElement('strong');
             badgeEl.textContent = vaBadge;
             statusEl.append(nubanEl, ` (${vBank}) • Status: `, badgeEl, '. Redirecting to dashboard...');
@@ -316,11 +335,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (m.customerIdentifier) document.getElementById('customerIdentifier').value = extractText(m.customerIdentifier);
             if (m.email) document.getElementById('email').value = extractText(m.email);
             if (m.bvn) document.getElementById('bvn').value = extractText(m.bvn);
-            if (m.dob) document.getElementById('dob').value = extractText(m.dob);
+            if (m.dob) document.getElementById('dob').value = normalizeDobInput(m.dob) || extractText(m.dob);
             if (m.gender) document.getElementById('gender').value = extractText(m.gender);
             if (m.address) document.getElementById('address').value = extractText(m.address);
             if (m.settlementAccount) document.getElementById('settlementAccount').value = extractText(m.settlementAccount);
-            preferredBank = extractText(m.bankName);
+            preferredBank = extractText(m.bankName || m.payoutAccount?.bankName);
         }
     } catch (_) {}
     await populateBanksDropdown(preferredBank);
