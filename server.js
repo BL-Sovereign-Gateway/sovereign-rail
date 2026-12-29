@@ -7578,7 +7578,10 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     const _path = require('path');
     const _crypto = require('crypto');
 
-    const dataFile = _path.join(__dirname, 'data', 'newsletter.json');
+    const dataFile = _path.join(
+        process.env.NEWSLETTER_DATA_DIR || _path.join(__dirname, 'data'),
+        'newsletter.json'
+    );
     const adminPassword = String(
         process.env.ADMIN_PASSWORD ||
         process.env.NEWSLETTER_ADMIN_PASSWORD ||
@@ -7594,6 +7597,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
             content: 'Betting Top-Up Rail Live: 26 sportsbooks active via Gateway Wallet & 15-Min Dynamic NUBAN.',
             imageUrl: null,
             videoUrl: null,
+            notifySubscribers: false,
             createdAt: '2026-12-28T00:00:00.000Z'
         },
         {
@@ -7603,15 +7607,31 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
             content: 'Settlement & Ajo Desk: Automated daily collections and merchant ledger active.',
             imageUrl: null,
             videoUrl: null,
+            notifySubscribers: false,
             createdAt: '2026-12-28T00:00:00.000Z'
         }
     ];
 
+    function isSafeMediaUrl(url) {
+        if (typeof url !== 'string') return false;
+        const trimmed = url.trim();
+        if (!trimmed) return false;
+        if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
+        if (/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(trimmed)) return true;
+        if (/^data:video\/(mp4|webm|ogg);base64,/i.test(trimmed)) return true;
+        try {
+            const parsed = new URL(trimmed);
+            return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+        } catch (_) {
+            return false;
+        }
+    }
+
     function ensureStore() {
         _fs.mkdirSync(_path.dirname(dataFile), { recursive: true });
         if (!_fs.existsSync(dataFile)) {
-            const initial = { articles: DEFAULT_ARTICLES, subscribers: [] };
-            _fs.writeFileSync(dataFile, JSON.stringify(initial, null, 2), 'utf8');
+            const initial = { articles: [...DEFAULT_ARTICLES], subscribers: [] };
+            saveStore(initial);
             return initial;
         }
         try {
@@ -7626,7 +7646,10 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
     }
 
     function saveStore(store) {
-        _fs.writeFileSync(dataFile, JSON.stringify(store, null, 2), 'utf8');
+        _fs.mkdirSync(_path.dirname(dataFile), { recursive: true });
+        const tmpFile = `${dataFile}.${process.pid}.tmp`;
+        _fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), 'utf8');
+        _fs.renameSync(tmpFile, dataFile);
     }
 
     function safeEqual(a, b) {
@@ -7636,12 +7659,28 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         return _crypto.timingSafeEqual(ba, bb);
     }
 
+    function normalizeArticle(raw) {
+        if (!raw || typeof raw !== 'object') return null;
+        return {
+            id: String(raw.id || `pub-${Date.now()}`),
+            title: String(raw.title || raw.headline || 'Untitled Notice').trim(),
+            summary: String(raw.summary || raw.content || '').trim(),
+            content: String(raw.content || raw.summary || '').trim(),
+            imageUrl: isSafeMediaUrl(raw.imageUrl) ? String(raw.imageUrl).trim() : null,
+            videoUrl: isSafeMediaUrl(raw.videoUrl) ? String(raw.videoUrl).trim() : null,
+            notifySubscribers: Boolean(raw.notifySubscribers),
+            createdAt: String(raw.createdAt || raw.date || new Date().toISOString())
+        };
+    }
+
     app.get('/api/v1/newsletter/feed', (_req, res) => {
         const store = ensureStore();
+        const articles = store.articles.map(normalizeArticle).filter(Boolean);
+        res.set('Cache-Control', 'no-store');
         res.json({
             status: 'success',
-            articles: store.articles,
-            publications: store.articles,
+            articles,
+            publications: articles,
             subscribersCount: store.subscribers.length
         });
     });
@@ -7660,12 +7699,13 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
             store.subscribers.push({ email: email || null, phone: phone || null, joinedAt: new Date().toISOString() });
             saveStore(store);
         }
+        res.set('Cache-Control', 'no-store');
         return res.json({ status: 'success', message: 'Subscribed to @BL Sovereign Gateway updates.' });
     });
 
     app.post('/api/v1/newsletter/publish', (req, res) => {
         const body = req.body || {};
-        const suppliedPassword = String(body.adminPassword || req.headers['x-admin-password'] || '').trim();
+        const suppliedPassword = String(req.headers['x-admin-password'] || body.adminPassword || '').trim();
 
         if (!adminPassword || !safeEqual(suppliedPassword, adminPassword)) {
             return res.status(401).json({ status: 'error', message: 'Invalid admin password.' });
@@ -7680,28 +7720,31 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
         }
 
         const store = ensureStore();
-        const article = {
+        const article = normalizeArticle({
             id: `pub-${Date.now()}`,
             title,
             summary,
             content,
-            imageUrl: body.imageUrl || null,
-            videoUrl: body.videoUrl || null,
+            imageUrl: body.imageUrl,
+            videoUrl: body.videoUrl,
             notifySubscribers: Boolean(body.notifySubscribers),
             createdAt: new Date().toISOString()
-        };
+        });
 
         store.articles.unshift(article);
         saveStore(store);
 
+        res.set('Cache-Control', 'no-store');
         return res.json({
             status: 'success',
+            success: true,
             article,
             notifiedCount: article.notifySubscribers ? store.subscribers.length : 0
         });
     });
 
     app.get('/newsletter', (_req, res) => {
+        res.set('Cache-Control', 'no-store');
         res.type('html').send(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -7709,7 +7752,7 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>@BL Sovereign Gateway Bulletins</title>
 <style>
-  *{box-sizing:border-box;margin:0;padding:0;font-family:'Segoe UI',Tahoma,sans-serif}
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0;font-family:'Segoe UI',Tahoma,sans-serif}
   body{background:#0f172a;color:#f8fafc;padding:24px}
   .wrap{max-width:860px;margin:0 auto}
   .banner{background:#1e293b;border:1px solid #38bdf8;border-radius:12px;padding:20px;margin-bottom:20px}
@@ -7725,13 +7768,14 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
   .sub-box{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:18px;margin-top:22px;display:flex;gap:10px;flex-wrap:wrap}
   .sub-box input{flex:1;min-width:220px;padding:10px 12px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#fff}
   .sub-box button{padding:10px 18px;border:none;border-radius:8px;background:#10b981;color:#fff;font-weight:700;cursor:pointer}
+  .status{width:100%;font-size:.82rem;color:#94a3b8;min-height:18px}
 </style>
 </head>
 <body>
 <div class="wrap">
   <section class="banner">
     <h1>📢 @BL SOVEREIGN GATEWAY BULLETINS</h1>
-    <p>ALL TIME BUSINESS LTD — Operational &amp; Infrastructure Notices</p>
+    <p>ALL TIME BUSINESS LTD (RC: 950444) — Operational &amp; Infrastructure Notices</p>
     <div class="top-links">
       <a href="/dashboard">← Back to Dashboard Desk</a>
       <a href="/private">Publisher Portal</a>
@@ -7743,26 +7787,79 @@ app.get(['/api/v1/clubkonnect/status', '/api/clubkonnect/status'], (req, res) =>
   <form class="sub-box" id="subForm">
     <input type="email" id="subEmail" placeholder="Subscribe with email for updates" required>
     <button type="submit">Subscribe</button>
+    <div class="status" id="subStatus"></div>
   </form>
 </div>
 <script>
-const esc = (s) => String(s || '').replace(/[&<>"']/g, (m) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const CACHE_KEY = 'publishedGatewayArticles';
+function isSafeMediaUrl(url) {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
+  if (/^data:image\\/(png|jpe?g|webp|gif);base64,/i.test(trimmed)) return true;
+  if (/^data:video\\/(mp4|webm|ogg);base64,/i.test(trimmed)) return true;
+  try {
+    const parsed = new URL(trimmed, window.location.origin);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch (_) {
+    return false;
+  }
+}
+function renderList(list) {
+  const feed = document.getElementById('feed');
+  feed.replaceChildren();
+  if (!Array.isArray(list) || !list.length) {
+    const p = document.createElement('p');
+    p.textContent = 'No bulletins yet.';
+    feed.appendChild(p);
+    return;
+  }
+  list.forEach((a) => {
+    const article = document.createElement('article');
+    article.className = 'post';
+    const h2 = document.createElement('h2');
+    h2.textContent = a.title || a.headline || 'Untitled Notice';
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = a.createdAt || a.date || '';
+    const p = document.createElement('p');
+    p.textContent = a.content || a.summary || '';
+    article.append(h2, meta, p);
+    if (isSafeMediaUrl(a.imageUrl)) {
+      const img = document.createElement('img');
+      img.src = a.imageUrl.trim();
+      img.alt = 'Banner';
+      img.loading = 'lazy';
+      article.appendChild(img);
+    }
+    if (isSafeMediaUrl(a.videoUrl)) {
+      const video = document.createElement('video');
+      video.src = a.videoUrl.trim();
+      video.controls = true;
+      video.preload = 'metadata';
+      article.appendChild(video);
+    }
+    feed.appendChild(article);
+  });
+}
 async function loadFeed() {
-  const res = await fetch('/api/v1/newsletter/feed?_t=' + Date.now(), { cache: 'no-store' });
-  const data = await res.json().catch(() => ({}));
-  const list = Array.isArray(data.articles) ? data.articles : [];
-  document.getElementById('feed').innerHTML = list.map((a) => \`
-    <article class="post">
-      <h2>\${esc(a.title)}</h2>
-      <div class="meta">\${esc(a.createdAt || '')}</div>
-      <p>\${esc(a.content || a.summary || '')}</p>
-      \${a.imageUrl ? '<img src="' + esc(a.imageUrl) + '" alt="Banner">' : ''}
-      \${a.videoUrl ? '<video src="' + esc(a.videoUrl) + '" controls></video>' : ''}
-    </article>
-  \`).join('') || '<p>No bulletins yet.</p>';
+  let cached = [];
+  try { cached = JSON.parse(localStorage.getItem(CACHE_KEY) || '[]'); } catch (_) {}
+  if (Array.isArray(cached) && cached.length) renderList(cached);
+  try {
+    const res = await fetch('/api/v1/newsletter/feed?_t=' + Date.now(), { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    const list = Array.isArray(data.articles) ? data.articles : [];
+    if (res.ok && list.length) {
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify(list)); } catch (_) {}
+      renderList(list);
+    }
+  } catch (_) {}
 }
 document.getElementById('subForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  const status = document.getElementById('subStatus');
   const email = document.getElementById('subEmail').value.trim();
   const res = await fetch('/api/v1/newsletter/subscribe', {
     method: 'POST',
@@ -7770,7 +7867,8 @@ document.getElementById('subForm').addEventListener('submit', async (e) => {
     body: JSON.stringify({ email })
   });
   const out = await res.json().catch(() => ({}));
-  alert(out.message || 'Done.');
+  status.textContent = out.message || (res.ok ? 'Subscribed.' : 'Subscription failed.');
+  status.style.color = res.ok ? '#10b981' : '#ef4444';
   if (res.ok) e.target.reset();
 });
 loadFeed();
