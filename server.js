@@ -793,10 +793,7 @@ async function createSquadVirtualAccount(input = {}) {
             };
         }
 
-        const normalizedDob = typeof normalizeSquadDob === "function"
-            ? normalizeSquadDob(input.dob)
-            : "";
-
+        // Squad's /virtual-account/business schema rejects "dob" as not allowed.
         endpoint = `${SQUAD_BASE_URL}/virtual-account/business`;
         payload = {
             customer_identifier: customerIdentifier,
@@ -804,7 +801,6 @@ async function createSquadVirtualAccount(input = {}) {
             mobile_num: cleanPhone,
             bvn,
             beneficiary_account: beneficiaryAccount,
-            ...(normalizedDob ? { dob: normalizedDob } : {}),
             ...(input.email ? { email: String(input.email).trim() } : {})
         };
     } else {
@@ -878,6 +874,41 @@ async function createSquadVirtualAccount(input = {}) {
             details: response.data
         };
     } catch (error) {
+        const errMsg = String(error?.response?.data?.message || error?.message || "");
+        const normalizedDob = typeof normalizeSquadDob === "function" ? normalizeSquadDob(input.dob) : "";
+        const email = String(input.email || "").trim();
+        const nameParts = String(
+            input.business_name || input.businessName || input.merchantName || ""
+        ).trim().split(/\s+/).filter(Boolean);
+        const firstName = String(input.first_name || input.firstName || nameParts[0] || "").trim();
+        const lastName = String(
+            input.last_name || input.lastName || (nameParts.length > 1 ? nameParts.slice(1).join(" ") : firstName)
+        ).trim();
+
+        if (
+            accountType === "business" &&
+            !input._skipIndividualFallback &&
+            /dob/i.test(errMsg) &&
+            firstName &&
+            lastName &&
+            email &&
+            normalizedDob
+        ) {
+            console.warn("↪️ Business VA rejected on dob; retrying as individual Squad VA:", {
+                phone: cleanPhone,
+                errMsg
+            });
+            return createSquadVirtualAccount({
+                ...input,
+                _skipIndividualFallback: true,
+                account_type: "individual",
+                first_name: firstName,
+                last_name: lastName,
+                email,
+                dob: normalizedDob
+            });
+        }
+
         return {
             success: false,
             source: "NONE",
