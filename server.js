@@ -924,13 +924,21 @@ async function createDynamicSquadCheckoutVA(opts = {}) {
 }
 
 // =========================================================================
-// MERCHANT AUTHENTICATION, SESSION, BANKS & NEWSLETTER MODULE (PRE-404 GUARD)
+// MERCHANT AUTH, SESSION, BANKS, SQUAD VA & NEWSLETTER MODULE (SINGLE FILE)
 // =========================================================================
 
 const authCrypto = typeof crypto !== 'undefined' ? crypto : require('crypto');
 
 const AUTH_SESSION_COOKIE = 'blsg_session';
 const activeSessions = new Map(); // token -> { phone, createdAt }
+
+const CORPORATE_IDENTITY = {
+    companyName: 'ALL TIME BUSINESS LTD',
+    rcNumber: '950444',
+    corporateAddress:
+        process.env.CORPORATE_ADDRESS ||
+        '14 Jinadu Odesanya Street, off Wera Palace, Eyita, Ikorodu, Lagos, Nigeria'
+};
 
 const NIGERIAN_SETTLEMENT_BANKS = [
     { name: 'Access Bank', code: '044' },
@@ -970,13 +978,93 @@ function hashMerchantPinOrPassword(secret) {
     return authCrypto.createHash('sha256').update(String(secret || '').trim()).digest('hex');
 }
 
+function buildMerchantRecord(existing = {}, incoming = {}, vaResult = null) {
+    const cleanPhone = typeof normalizePhoneNumber === 'function'
+        ? normalizePhoneNumber(incoming.phone || existing.phone || '')
+        : String(incoming.phone || existing.phone || '').trim();
+
+    const merchantName = String(
+        incoming.merchantName ||
+        incoming.businessName ||
+        incoming.fullName ||
+        incoming.name ||
+        existing.merchantName ||
+        existing.businessName ||
+        existing.fullName ||
+        (cleanPhone ? `Merchant ${cleanPhone}` : 'Merchant')
+    ).trim();
+
+    const address = String(
+        incoming.address ||
+        incoming.businessAddress ||
+        existing.address ||
+        existing.businessAddress ||
+        'Address on file (Onboarding)'
+    ).trim();
+
+    const virtualNuban = String(
+        vaResult?.nuban ||
+        incoming.virtualNuban ||
+        existing.virtualNuban ||
+        ''
+    ).trim();
+
+    const defaultBank = typeof MASTER_SQUAD_BANK === 'string' && MASTER_SQUAD_BANK
+        ? MASTER_SQUAD_BANK
+        : 'GTBank';
+
+    const virtualBank = String(
+        vaResult?.bank ||
+        incoming.virtualBank ||
+        existing.virtualBank ||
+        defaultBank
+    ).trim();
+
+    const vaStatus = virtualNuban
+        ? 'ACTIVE'
+        : String(vaResult?.vaStatus || incoming.vaStatus || existing.vaStatus || 'PENDING_PROVIDER').trim();
+
+    const settlementAccount = String(
+        incoming.settlementAccount ||
+        incoming.accountNumber ||
+        existing.settlementAccount ||
+        existing.accountNumber ||
+        ''
+    ).trim();
+
+    return {
+        ...existing,
+        ...incoming,
+        phone: cleanPhone,
+        merchantName,
+        fullName: merchantName,
+        businessName: merchantName,
+        address,
+        bankName: String(incoming.bankName || existing.bankName || '').trim(),
+        bankCode: String(incoming.bankCode || existing.bankCode || '').trim(),
+        settlementAccount,
+        accountNumber: settlementAccount,
+        virtualNuban,
+        virtualBank,
+        vaStatus,
+        ...(vaResult?.vaError ? { vaError: vaResult.vaError } : {})
+    };
+}
+
 function sanitizeMerchantForClient(account, fallbackPhone = '') {
     if (!account) return null;
     const { passwordHash, pinHash, password, pin, passcode, transactionPin, ...safe } = account;
+    const normalized = buildMerchantRecord({}, safe);
     return {
-        ...safe,
-        phone: account.phone || fallbackPhone,
-        balance: Number(account.balance || 0)
+        ...normalized,
+        phone: normalized.phone || fallbackPhone,
+        balance: Number(account.balance || 0),
+        virtualAccount: {
+            bank: normalized.virtualBank,
+            accountNumber: normalized.virtualNuban,
+            status: normalized.vaStatus
+        },
+        corporate: CORPORATE_IDENTITY
     };
 }
 
@@ -1008,11 +1096,67 @@ function resolveSessionMerchant(req) {
         ? findMerchantAccountByIdentifier({ phone: identifier })
         : (() => {
             const map = typeof loadAccounts === 'function' ? loadAccounts() : {};
-            const clean = typeof normalizePhoneNumber === 'function' ? normalizePhoneNumber(identifier) : String(identifier).trim();
+            const clean = typeof normalizePhoneNumber === 'function'
+                ? normalizePhoneNumber(identifier)
+                : String(identifier).trim();
             return map[clean] ? { account: map[clean], key: clean } : { account: null };
         })();
 
     return found?.account ? sanitizeMerchantForClient(found.account, found.key) : null;
+}
+
+async function provisionMerchantVirtualAccountWithDiagnostics(merchantData = {}) {
+    if (typeof createSquadVirtualAccount !== 'function') {
+        return {
+            success: false,
+            nuban: '',
+            bank: typeof MASTER_SQUAD_BANK === 'string' && MASTER_SQUAD_BANK ? MASTER_SQUAD_BANK : 'GTBank',
+            vaStatus: 'PENDING_PROVIDER',
+            vaError: 'Squad VA helper unavailable'
+        };
+    }
+
+    const accountType = merchantData.account_type || merchantData.accountType || 'business';
+    const vaResult = await createSquadVirtualAccount({
+        ...merchantData,
+        account_type: accountType
+    });
+
+    if (vaResult && vaResult.success && vaResult.nuban) {
+        return vaResult;
+    }
+
+    console.warn('⚠️ Squad VA provisioning pending:', {
+        accountType,
+        phone: typeof normalizePhoneNumber === 'function'
+            ? normalizePhoneNumber(merchantData.mobile_num || merchantData.mobileNum || merchantData.phone || '')
+            : String(merchantData.phone || ''),
+        status: vaResult?.status || null,
+        error: vaResult?.error || 'Squad VA unavailable',
+        details: vaResult?.details || null
+    });
+
+    return {
+        success: false,
+        accountType,
+        nuban: '',
+        virtualAccountNumber: '',
+        bank: typeof MASTER_SQUAD_BANK === 'string' && MASTER_SQUAD_BANK ? MASTER_SQUAD_BANK : 'GTBank',
+        accountName: String(
+            merchantData.business_name ||
+            merchantData.businessName ||
+            merchantData.merchantName ||
+            ''
+        ).trim(),
+        customerIdentifier: String(
+            merchantData.customer_identifier ||
+            merchantData.customerIdentifier ||
+            ''
+        ).trim(),
+        vaStatus: 'PENDING_PROVIDER',
+        vaError: vaResult?.error || 'Squad VA unavailable',
+        raw: vaResult?.details || null
+    };
 }
 
 // 1. POST Sign Up / Register
@@ -1022,12 +1166,14 @@ app.post([
     '/api/v1/merchant/register',
     '/api/merchant/register',
     '/api/register'
-], (req, res) => {
+], async (req, res) => {
     try {
         const body = req.body || {};
         const rawPhone = String(body.phone || body.merchantPhone || body.phoneNumber || '').trim();
         const phone = typeof normalizePhoneNumber === 'function' ? normalizePhoneNumber(rawPhone) : rawPhone;
-        const fullName = String(body.fullName || body.name || body.businessName || '').trim();
+        const merchantName = String(
+            body.merchantName || body.businessName || body.fullName || body.name || ''
+        ).trim();
         const email = String(body.email || '').trim().toLowerCase();
         const rawSecret = String(body.password || body.pin || body.passcode || '').trim();
 
@@ -1043,18 +1189,42 @@ app.post([
             return res.status(409).json({ status: 'error', message: 'An account with this phone number already exists.' });
         }
 
-        const newMerchant = {
-            phone,
-            fullName: fullName || `Merchant ${phone}`,
-            businessName: String(body.businessName || fullName || '').trim(),
+        const address = String(body.address || body.businessAddress || 'Address on file (Onboarding)').trim();
+        const vaResult = await provisionMerchantVirtualAccountWithDiagnostics({
+            account_type: 'business',
+            business_name: merchantName || `Merchant ${phone}`,
+            merchantName: merchantName || `Merchant ${phone}`,
+            beneficiary_account: String(body.settlementAccount || body.accountNumber || '').trim(),
+            customer_identifier: String(body.customerIdentifier || phone).trim(),
+            mobile_num: phone,
+            bvn: String(body.bvn || '').replace(/\D/g, '').trim(),
             email,
-            bankName: String(body.bankName || '').trim(),
-            accountNumber: String(body.accountNumber || '').trim(),
-            passwordHash: hashMerchantPinOrPassword(rawSecret),
-            balance: 0,
-            transactions: [],
-            createdAt: new Date().toISOString()
-        };
+            dob: body.dob,
+            gender: body.gender,
+            address
+        });
+
+        const newMerchant = buildMerchantRecord(
+            {},
+            {
+                phone,
+                customerIdentifier: String(body.customerIdentifier || phone).trim(),
+                merchantName: merchantName || `Merchant ${phone}`,
+                email,
+                bvn: String(body.bvn || '').replace(/\D/g, '').trim(),
+                dob: String(body.dob || '').trim(),
+                gender: String(body.gender || '').trim(),
+                address,
+                bankName: String(body.bankName || '').trim(),
+                bankCode: String(body.bankCode || '').trim(),
+                settlementAccount: String(body.settlementAccount || body.accountNumber || '').trim(),
+                passwordHash: hashMerchantPinOrPassword(rawSecret),
+                balance: 0,
+                transactions: [],
+                createdAt: new Date().toISOString()
+            },
+            vaResult
+        );
 
         accounts[phone] = newMerchant;
         if (typeof saveAccounts === 'function') {
@@ -1070,6 +1240,7 @@ app.post([
             token,
             merchant: safeMerchant,
             user: safeMerchant,
+            corporate: CORPORATE_IDENTITY,
             message: 'Merchant account created successfully.'
         });
     } catch (err) {
@@ -1126,7 +1297,6 @@ app.post([
             return res.status(401).json({ status: 'error', message: 'Incorrect password or PIN.' });
         }
 
-        // Persist SHA-256 passwordHash if migrating a legacy account record
         if (!account.passwordHash) {
             account.passwordHash = incomingHash;
             const allAccounts = typeof loadAccounts === 'function' ? loadAccounts() : {};
@@ -1145,6 +1315,7 @@ app.post([
             token,
             merchant: safeMerchant,
             user: safeMerchant,
+            corporate: CORPORATE_IDENTITY,
             message: 'Signed in successfully.'
         });
     } catch (err) {
@@ -1163,7 +1334,8 @@ app.get(['/api/v1/auth/session', '/api/auth/session'], (req, res) => {
             ok: false,
             authenticated: false,
             merchant: null,
-            user: null
+            user: null,
+            corporate: CORPORATE_IDENTITY
         });
     }
     return res.status(200).json({
@@ -1171,7 +1343,8 @@ app.get(['/api/v1/auth/session', '/api/auth/session'], (req, res) => {
         ok: true,
         authenticated: true,
         merchant,
-        user: merchant
+        user: merchant,
+        corporate: CORPORATE_IDENTITY
     });
 });
 
@@ -1189,7 +1362,7 @@ app.post(['/api/v1/auth/logout', '/api/auth/logout'], (req, res) => {
     });
 });
 
-// 5. GET Settlement Banks Directory (eliminates /register 404)
+// 5. GET Settlement Banks Directory
 app.get(['/api/v1/banks', '/api/banks'], (req, res) => {
     return res.status(200).json({
         status: 'success',
@@ -1198,30 +1371,48 @@ app.get(['/api/v1/banks', '/api/banks'], (req, res) => {
     });
 });
 
-// 6. GET Gateway Bulletins / Newsletter (eliminates /newsletter 404)
+// 6. GET Gateway Bulletins / Newsletter (prefers persistent store, falls back to bulletins)
 app.get('/newsletter', (req, res) => {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+    let articles = [];
+    try {
+        if (typeof ensureStore === 'function') {
+            const store = ensureStore();
+            if (Array.isArray(store?.articles)) articles = store.articles;
+        }
+    } catch (_) {}
+
+    const listHtml = articles.length
+        ? articles.map((a) => {
+            const title = String(a.title || 'Gateway Bulletin').replace(/</g, '&lt;');
+            const summary = String(a.summary || a.excerpt || a.body || '').replace(/</g, '&lt;');
+            return `<div class="item"><strong style="color:#38bdf8;">● ${title}</strong><div>${summary}</div></div>`;
+        }).join('')
+        : `
+            <div class="item"><strong style="color:#10b981;">● Betting Top-Up Rail Live:</strong> 26 sportsbooks active via Gateway Wallet &amp; 15-Min Dynamic NUBAN.</div>
+            <div class="item"><strong style="color:#f59e0b;">● Settlement &amp; Ajo Desk:</strong> Automated daily collections and merchant ledger active.</div>
+        `;
+
     return res.status(200).type('html').send(`<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Gateway Updates & Bulletins | @BL SOVEREIGN GATEWAY</title>
+    <title>Gateway Updates &amp; Bulletins | @BL SOVEREIGN GATEWAY</title>
     <style>
         body { background: #0f172a; color: #fff; font-family: 'Segoe UI', sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; margin: 0; }
-        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 28px; max-width: 480px; width: 100%; }
+        .card { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 28px; max-width: 560px; width: 100%; }
         h2 { color: #38bdf8; margin: 0 0 8px; font-size: 1.25rem; }
         p { color: #cbd5e1; font-size: 0.9rem; line-height: 1.5; margin-bottom: 16px; }
-        .item { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 12px; margin-bottom: 10px; font-size: 0.85rem; }
+        .item { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 12px; margin-bottom: 10px; font-size: 0.85rem; line-height: 1.45; }
         a { color: #38bdf8; text-decoration: none; font-weight: 700; display: inline-block; margin-top: 10px; }
     </style>
 </head>
 <body>
     <div class="card">
         <h2>📢 @BL SOVEREIGN GATEWAY BULLETINS</h2>
-        <p>ALL TIME BUSINESS LTD — Operational & Infrastructure Notices</p>
-        <div class="item"><strong style="color:#10b981;">● Betting Top-Up Rail Live:</strong> 26 sportsbooks active via Gateway Wallet & 15-Min Dynamic NUBAN.</div>
-        <div class="item"><strong style="color:#f59e0b;">● Settlement & Ajo Desk:</strong> Automated daily collections and merchant ledger active.</div>
+        <p>${CORPORATE_IDENTITY.companyName} (RC: ${CORPORATE_IDENTITY.rcNumber}) — Operational &amp; Infrastructure Notices</p>
+        ${listHtml}
         <a href="/dashboard">← Back to Dashboard Desk</a>
     </div>
 </body>
