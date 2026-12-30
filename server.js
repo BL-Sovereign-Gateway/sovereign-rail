@@ -742,23 +742,38 @@ const DEFAULT_CORPORATE_SQUAD_BENEFICIARY = String(
 ).replace(/\D/g, "").trim();
 
 function formatSquadDobStrict(rawDob) {
-    if (typeof normalizeSquadDob === "function") {
-        const normalized = String(normalizeSquadDob(rawDob) || "").trim();
-        if (normalized) return normalized;
-    }
-
     const s = String(rawDob || "").trim();
     if (!s) return "";
 
-    // Legacy pass-through / DD-MM-YYYY or MM-DD-YYYY normalization
-    const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
-    if (m) {
-        return `${m[1].padStart(2, "0")}/${m[2].padStart(2, "0")}/${m[3]}`;
-    }
-
+    // ISO YYYY-MM-DD or YYYY/MM/DD -> MM/DD/YYYY
     const iso = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
     if (iso) {
-        return `${iso[3].padStart(2, "0")}/${iso[2].padStart(2, "0")}/${iso[1]}`;
+        const month = Number(iso[2]);
+        const day = Number(iso[3]);
+        if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+            return `${String(month).padStart(2, "0")}/${String(day).padStart(2, "0")}/${iso[1]}`;
+        }
+        return "";
+    }
+
+    // Slash or dash separated -> normalize strictly to MM/DD/YYYY for Squad /virtual-account
+    const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (m) {
+        const part1 = Number(m[1]);
+        const part2 = Number(m[2]);
+        const year = m[3];
+
+        // If first part > 12, caller supplied DD/MM/YYYY (e.g. 19/07/1990) -> flip to MM/DD/YYYY
+        if (part1 > 12 && part1 <= 31 && part2 >= 1 && part2 <= 12) {
+            return `${String(part2).padStart(2, "0")}/${String(part1).padStart(2, "0")}/${year}`;
+        }
+
+        // Standard MM/DD/YYYY (e.g. 07/19/1990 or 07/12/1990)
+        if (part1 >= 1 && part1 <= 12 && part2 >= 1 && part2 <= 31) {
+            return `${String(part1).padStart(2, "0")}/${String(part2).padStart(2, "0")}/${year}`;
+        }
+
+        return "";
     }
 
     return s;
@@ -846,13 +861,15 @@ async function createSquadVirtualAccount(input = {}) {
     const { firstName, lastName, middleName } = splitSquadPersonName(input);
     const email = String(input.email || "").trim();
     const dob = formatSquadDobStrict(input.dob);
+    const gender = String(input.gender || "1").trim();
+    const address = String(input.address || "Ikorodu, Lagos, Nigeria").trim();
 
-    if (!firstName || !lastName || !email || !dob || !corporateBeneficiaryAccount) {
+    if (!firstName || !lastName || !dob || !gender || !address || !corporateBeneficiaryAccount) {
         return {
             success: false,
             source: "NONE",
             vaStatus: "PENDING_PROVIDER",
-            error: "For Squad /virtual-account: first_name, last_name, email, dob, and corporate GTBank beneficiary_account are required"
+            error: "For Squad /virtual-account: first_name, last_name, dob (MM/DD/YYYY), gender, address, and beneficiary_account are required"
         };
     }
 
@@ -861,6 +878,7 @@ async function createSquadVirtualAccount(input = {}) {
             phone: cleanPhone,
             firstName,
             lastName,
+            dob,
             beneficiaryAccount: corporateBeneficiaryAccount
         });
     }
@@ -872,12 +890,12 @@ async function createSquadVirtualAccount(input = {}) {
         last_name: lastName,
         ...(middleName ? { middle_name: middleName } : {}),
         mobile_num: cleanPhone,
-        email,
+        ...(email ? { email } : {}),
         bvn,
         dob,
-        beneficiary_account: corporateBeneficiaryAccount,
-        ...(input.gender ? { gender: String(input.gender).trim() } : {}),
-        ...(input.address ? { address: String(input.address).trim() } : {})
+        gender,
+        address,
+        beneficiary_account: corporateBeneficiaryAccount
     };
 
     try {
@@ -966,7 +984,9 @@ async function createDynamicSquadCheckoutVA(opts = {}) {
             mobile_num: cleanPhone || CORPORATE_MERCHANT_PHONE,
             bvn: bvnDigits,
             dob: formatSquadDobStrict(opts.dob),
-            email: opts.email
+            email: opts.email,
+            gender: opts.gender,
+            address: opts.address
         });
 
         if (liveVa && liveVa.success && liveVa.nuban) {
@@ -994,25 +1014,49 @@ async function createDynamicSquadCheckoutVA(opts = {}) {
 // RETRY VA PROVISIONING FOR EXISTING MERCHANTS (AUTO-REGISTERED ON APP)
 // =========================================================================
 
-function registerMerchantRetryVaRoute(targetApp, deps = {}) {
-    if (!targetApp || typeof targetApp.post !== "function" || targetApp._merchantRetryVaRegistered) {
-        return;
-    }
-    targetApp._merchantRetryVaRegistered = true;
-
-    const normalizePhoneFn = deps.normalizePhoneNumber || normalizePhoneNumber;
+function resolveMerchantStore(deps = {}) {
     const findMerchantFn = deps.findMerchantByPhone || (async (phone) => {
         if (typeof findMerchantByPhone === "function") return findMerchantByPhone(phone);
         if (typeof getMerchantByPhone === "function") return getMerchantByPhone(phone);
+        if (typeof merchants !== "undefined" && merchants) {
+            if (merchants instanceof Map) return merchants.get(phone) || null;
+            if (Array.isArray(merchants)) {
+                return merchants.find((m) => normalizePhoneNumber(m?.phone) === phone) || null;
+            }
+            if (typeof merchants === "object") return merchants[phone] || null;
+        }
         return null;
     });
+
     const saveMerchantFn = deps.saveMerchant || (async (merchant) => {
         if (typeof saveMerchant === "function") return saveMerchant(merchant);
-        if (typeof persistMerchants === "function") return persistMerchants();
+        if (typeof persistMerchants === "function") return persistMerchants(merchant);
+        if (typeof merchants !== "undefined" && merchants && merchant?.phone) {
+            const key = normalizePhoneNumber(merchant.phone);
+            if (merchants instanceof Map) merchants.set(key, merchant);
+            else if (typeof merchants === "object" && !Array.isArray(merchants)) merchants[key] = merchant;
+        }
     });
+
+    return { findMerchantFn, saveMerchantFn };
+}
+
+function registerMerchantRetryVaRoute(targetApp, deps = {}) {
+    const appInstance = targetApp || (typeof app !== "undefined" ? app : null);
+    if (!appInstance || typeof appInstance.post !== "function") {
+        return false;
+    }
+
+    if (appInstance._merchantRetryVaRegistered) {
+        return true;
+    }
+    appInstance._merchantRetryVaRegistered = true;
+
+    const normalizePhoneFn = deps.normalizePhoneNumber || normalizePhoneNumber;
+    const { findMerchantFn, saveMerchantFn } = resolveMerchantStore(deps);
     const generateVaFn = deps.generateMerchantVirtualAccount || generateMerchantVirtualAccount;
 
-    targetApp.post("/api/v1/merchants/:phone/retry-va", async (req, res) => {
+    appInstance.post("/api/v1/merchants/:phone/retry-va", async (req, res) => {
         try {
             const cleanPhone = normalizePhoneFn(req.params.phone);
             const merchant = await findMerchantFn(cleanPhone);
@@ -1077,6 +1121,7 @@ function registerMerchantRetryVaRoute(targetApp, deps = {}) {
     });
 
     console.log("✅ Merchant retry-va route registered: POST /api/v1/merchants/:phone/retry-va");
+    return true;
 }
 
 if (typeof app !== "undefined" && app && typeof app.post === "function") {
