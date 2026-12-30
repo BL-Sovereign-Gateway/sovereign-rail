@@ -39,7 +39,11 @@
         .btn-submit { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 1rem; margin-top: 8px; }
         .btn-submit:hover { background: #059669; }
         .btn-submit:disabled { opacity: 0.65; cursor: not-allowed; }
+        .btn-retry { width: 100%; padding: 11px; background: #0284c7; color: #fff; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 0.9rem; margin-top: 10px; display: none; }
+        .btn-retry:hover { background: #0369a1; }
+        .btn-retry:disabled { opacity: 0.65; cursor: not-allowed; }
         .status-msg { margin-top: 12px; font-size: 0.85rem; line-height: 1.45; }
+        .trace-note { margin-top: 6px; font-size: 0.74rem; color: #94a3b8; word-break: break-all; }
         .footer-link { text-align: center; margin-top: 14px; font-size: 0.82rem; color: #94a3b8; }
         .footer-link a { color: #38bdf8; text-decoration: none; font-weight: 700; }
 
@@ -130,7 +134,9 @@
         </div>
 
         <button type="submit" class="btn-submit" id="submitBtn">Complete Merchant Onboarding</button>
+        <button type="button" class="btn-retry" id="retryVaBtn">Retry Squad Virtual Account</button>
         <div class="status-msg" id="statusMsg"></div>
+        <div class="trace-note" id="traceNote"></div>
     </form>
 
     <div class="footer-link">
@@ -158,6 +164,8 @@ const FALLBACK_BANKS = [
     { name: "PalmPay", code: "999991" },
     { name: "Nomba MFB", code: "090645" }
 ];
+
+let pendingRetryPhone = '';
 
 function extractText(val) {
     if (typeof val === 'string' || typeof val === 'number') return String(val).trim();
@@ -192,6 +200,47 @@ function normalizeDobInput(rawDob) {
 function togglePassword() {
     const input = document.getElementById('password');
     input.type = input.type === 'password' ? 'text' : 'password';
+}
+
+function buildOnboardingPayload() {
+    const bankSelect = document.getElementById('bankName');
+    const selectedOpt = bankSelect.options[bankSelect.selectedIndex];
+    const normalizedDob = normalizeDobInput(document.getElementById('dob').value);
+    return {
+        normalizedDob,
+        payload: {
+            merchantName: document.getElementById('merchantName').value.trim(),
+            customerIdentifier: document.getElementById('customerIdentifier').value.trim(),
+            email: document.getElementById('email').value.trim(),
+            phone: document.getElementById('phone').value.replace(/\D/g, '').trim(),
+            mobile_num: document.getElementById('phone').value.replace(/\D/g, '').trim(),
+            bvn: document.getElementById('bvn').value.replace(/\D/g, '').trim(),
+            dob: normalizedDob,
+            gender: document.getElementById('gender').value,
+            password: document.getElementById('password').value,
+            address: document.getElementById('address').value.trim(),
+            bankName: bankSelect.value,
+            bankCode: selectedOpt?.dataset?.bankCode || '',
+            settlementAccount: document.getElementById('settlementAccount').value.replace(/\D/g, '').trim()
+        }
+    };
+}
+
+async function retryMerchantVirtualAccount(phone, overrides = {}) {
+    const cleanPhone = String(phone || '').replace(/\D/g, '').trim();
+    const res = await fetch(`/api/v1/merchants/${encodeURIComponent(cleanPhone)}/retry-va`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(overrides)
+    });
+    const data = await res.json();
+
+    if (res.ok && data.status === 'success' && data.merchant) {
+        const serialized = JSON.stringify(data.merchant);
+        localStorage.setItem('activeMerchant', serialized);
+        localStorage.setItem('merchantSession', serialized);
+    }
+    return { ok: res.ok, status: res.status, data };
 }
 
 const phoneInput = document.getElementById('phone');
@@ -240,34 +289,67 @@ async function populateBanksDropdown(preferredBank = '') {
 
 document.getElementById('togglePassBtn').addEventListener('click', togglePassword);
 
+document.getElementById('retryVaBtn').addEventListener('click', async () => {
+    const retryBtn = document.getElementById('retryVaBtn');
+    const statusEl = document.getElementById('statusMsg');
+    const traceEl = document.getElementById('traceNote');
+    const { normalizedDob, payload } = buildOnboardingPayload();
+    const targetPhone = pendingRetryPhone || payload.phone;
+
+    if (!targetPhone) return;
+
+    retryBtn.disabled = true;
+    retryBtn.textContent = 'Retrying Squad Virtual Account...';
+    statusEl.style.color = '#38bdf8';
+    statusEl.textContent = `Re-running Squad VA provisioning for ${targetPhone}...`;
+
+    try {
+        const { ok, data } = await retryMerchantVirtualAccount(targetPhone, {
+            bvn: payload.bvn,
+            dob: normalizedDob || undefined,
+            mobile_num: payload.phone,
+            email: payload.email,
+            merchantName: payload.merchantName
+        });
+
+        if (ok && data.status === 'success') {
+            const nuban = extractText(data.virtualAccount?.nuban || data.merchant?.virtualNuban);
+            const bank = extractText(data.virtualAccount?.bank || data.merchant?.virtualBank) || 'GTBank';
+            retryBtn.style.display = 'none';
+            traceEl.textContent = '';
+            statusEl.style.color = '#10b981';
+            statusEl.textContent = `✅ Squad VA active: ${nuban} (${bank}). Redirecting to dashboard...`;
+            setTimeout(() => { window.location.href = '/dashboard'; }, 1200);
+        } else {
+            statusEl.style.color = '#f59e0b';
+            statusEl.textContent = `⚠️ Squad VA still not issued: ${extractText(data.message) || 'Provider rejected request.'}`;
+            traceEl.textContent = data.traceId ? `Trace ID: ${data.traceId}` : '';
+        }
+    } catch (_) {
+        statusEl.style.color = '#ef4444';
+        statusEl.textContent = '❌ Network error while retrying Squad VA.';
+    }
+
+    retryBtn.disabled = false;
+    retryBtn.textContent = 'Retry Squad Virtual Account';
+});
+
 document.getElementById('registerForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = document.getElementById('submitBtn');
+    const retryBtn = document.getElementById('retryVaBtn');
     const statusEl = document.getElementById('statusMsg');
-    const bankSelect = document.getElementById('bankName');
-    const selectedOpt = bankSelect.options[bankSelect.selectedIndex];
+    const traceEl = document.getElementById('traceNote');
+    const { normalizedDob, payload } = buildOnboardingPayload();
 
-    const normalizedDob = normalizeDobInput(document.getElementById('dob').value);
+    traceEl.textContent = '';
+    retryBtn.style.display = 'none';
+
     if (!normalizedDob) {
         statusEl.style.color = '#ef4444';
         statusEl.textContent = '❌ Enter a valid Date of Birth in DD/MM/YYYY format (e.g. 19/07/1990).';
         return;
     }
-
-    const payload = {
-        merchantName: document.getElementById('merchantName').value.trim(),
-        customerIdentifier: document.getElementById('customerIdentifier').value.trim(),
-        email: document.getElementById('email').value.trim(),
-        phone: document.getElementById('phone').value.trim(),
-        bvn: document.getElementById('bvn').value.replace(/\D/g, '').trim(),
-        dob: normalizedDob,
-        gender: document.getElementById('gender').value,
-        password: document.getElementById('password').value,
-        address: document.getElementById('address').value.trim(),
-        bankName: bankSelect.value,
-        bankCode: selectedOpt?.dataset?.bankCode || '',
-        settlementAccount: document.getElementById('settlementAccount').value.replace(/\D/g, '').trim()
-    };
 
     btn.disabled = true;
     btn.textContent = 'Provisioning Merchant Profile...';
@@ -295,25 +377,42 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
             const merchant = data.merchant || {};
             const vaAcct = merchant.virtualAccount || {};
             const nuban = extractText(vaAcct.accountNumber || merchant.virtualNuban);
-            const hasActiveVa = Boolean(nuban) && (vaAcct.status === 'ACTIVE' || merchant.vaStatus === 'ACTIVE');
-            const vaBadge = hasActiveVa ? 'ACTIVE' : (vaAcct.status || merchant.vaStatus || 'PENDING_PROVIDER');
+            const vaStatus = extractText(data.vaStatus || vaAcct.status || merchant.vaStatus || 'PENDING_PROVIDER');
+            const hasActiveVa = Boolean(nuban) && vaStatus === 'ACTIVE';
             const vBank = extractText(vaAcct.bank || merchant.virtualBank) || 'GTBank';
+            const vaError = extractText(data.vaError);
+            const vaTraceId = extractText(data.vaTraceId);
 
-            statusEl.style.color = '#10b981';
-            statusEl.replaceChildren();
-            statusEl.append('✅ Merchant onboarded! Virtual NUBAN: ');
-            const nubanEl = document.createElement('strong');
-            nubanEl.textContent = hasActiveVa ? nuban : 'Pending (Squad VA)';
-            const badgeEl = document.createElement('strong');
-            badgeEl.textContent = vaBadge;
-            statusEl.append(nubanEl, ` (${vBank}) • Status: `, badgeEl, '. Redirecting to dashboard...');
+            if (hasActiveVa) {
+                statusEl.style.color = '#10b981';
+                statusEl.replaceChildren();
+                statusEl.append('✅ Merchant onboarded! Virtual NUBAN: ');
+                const nubanEl = document.createElement('strong');
+                nubanEl.textContent = nuban;
+                const badgeEl = document.createElement('strong');
+                badgeEl.textContent = vaStatus;
+                statusEl.append(nubanEl, ` (${vBank}) • Status: `, badgeEl, '. Redirecting to dashboard...');
 
-            setTimeout(() => {
-                window.location.href = '/dashboard';
-            }, 1400);
+                setTimeout(() => {
+                    window.location.href = '/dashboard';
+                }, 1400);
+            } else {
+                pendingRetryPhone = extractText(merchant.phone) || payload.phone;
+                retryBtn.style.display = 'block';
+                statusEl.style.color = '#f59e0b';
+                statusEl.textContent = `⚠️ Account created, but Squad VA was not issued (${vaError || vaStatus}). Confirm BVN-linked phone/DOB or retry below.`;
+                if (vaTraceId) {
+                    traceEl.textContent = `Trace ID: ${vaTraceId}`;
+                }
+            }
         } else {
+            const msg = extractText(data.message) || 'Onboarding failed.';
             statusEl.style.color = '#ef4444';
-            statusEl.textContent = `❌ ${extractText(data.message) || 'Onboarding failed.'}`;
+            statusEl.textContent = `❌ ${msg}`;
+            if (/already exist/i.test(msg) && payload.phone) {
+                pendingRetryPhone = payload.phone;
+                retryBtn.style.display = 'block';
+            }
         }
     } catch (_) {
         statusEl.style.color = '#ef4444';
