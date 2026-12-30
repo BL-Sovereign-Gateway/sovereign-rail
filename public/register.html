@@ -92,9 +92,9 @@
             </div>
 
             <div class="form-group">
-                <label for="dob">Date of Birth (DD/MM/YYYY) *</label>
-                <input type="text" id="dob" placeholder="DD/MM/YYYY" pattern="(0[1-9]|[12]\d|3[01])/(0[1-9]|1[0-2])/\d{4}" inputmode="numeric" required>
-                <span class="field-hint">Format: e.g. 19/07/1990</span>
+                <label for="dob">Date of Birth (MM/DD/YYYY) *</label>
+                <input type="text" id="dob" placeholder="MM/DD/YYYY" pattern="(0[1-9]|1[0-2])/(0[1-9]|[12]\d|3[01])/\d{4}" inputmode="numeric" required>
+                <span class="field-hint">Format: MM/DD/YYYY (e.g. 07/19/1990)</span>
             </div>
 
             <div class="form-group">
@@ -188,11 +188,28 @@ function normalizeBank(entry) {
 
 function normalizeDobInput(rawDob) {
     const s = String(rawDob || '').trim();
-    let m = s.match(/^(0?[1-9]|[12]\d|3[01])[\/\-](0?[1-9]|1[0-2])[\/\-](\d{4})$/);
-    if (m) return `${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}/${m[3]}`;
 
-    m = s.match(/^(\d{4})[\/\-](0?[1-9]|1[0-2])[\/\-](0?[1-9]|[12]\d|3[01])$/);
-    if (m) return `${m[3].padStart(2, '0')}/${m[2].padStart(2, '0')}/${m[1]}`;
+    // ISO YYYY-MM-DD or YYYY/MM/DD -> MM/DD/YYYY
+    let m = s.match(/^(\d{4})[\/\-](0?[1-9]|1[0-2])[\/\-](0?[1-9]|[12]\d|3[01])$/);
+    if (m) return `${m[2].padStart(2, '0')}/${m[3].padStart(2, '0')}/${m[1]}`;
+
+    // Slash or dash separated -> normalize strictly to MM/DD/YYYY
+    m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (m) {
+        const part1 = Number(m[1]);
+        const part2 = Number(m[2]);
+        const year = m[3];
+
+        // If first part > 12, caller supplied DD/MM/YYYY (e.g. 19/07/1990) -> flip to MM/DD/YYYY
+        if (part1 > 12 && part1 <= 31 && part2 >= 1 && part2 <= 12) {
+            return `${String(part2).padStart(2, '0')}/${String(part1).padStart(2, '0')}/${year}`;
+        }
+
+        // Standard MM/DD/YYYY (e.g. 07/19/1990)
+        if (part1 >= 1 && part1 <= 12 && part2 >= 1 && part2 <= 31) {
+            return `${String(part1).padStart(2, '0')}/${String(part2).padStart(2, '0')}/${year}`;
+        }
+    }
 
     return '';
 }
@@ -309,6 +326,8 @@ document.getElementById('retryVaBtn').addEventListener('click', async () => {
             dob: normalizedDob || undefined,
             mobile_num: payload.phone,
             email: payload.email,
+            gender: payload.gender,
+            address: payload.address,
             merchantName: payload.merchantName
         });
 
@@ -347,7 +366,7 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
 
     if (!normalizedDob) {
         statusEl.style.color = '#ef4444';
-        statusEl.textContent = '❌ Enter a valid Date of Birth in DD/MM/YYYY format (e.g. 19/07/1990).';
+        statusEl.textContent = '❌ Enter a valid Date of Birth in MM/DD/YYYY format (e.g. 07/19/1990).';
         return;
     }
 
@@ -400,7 +419,7 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
                 pendingRetryPhone = extractText(merchant.phone) || payload.phone;
                 retryBtn.style.display = 'block';
                 statusEl.style.color = '#f59e0b';
-                statusEl.textContent = `⚠️ Account created, but Squad VA was not issued (${vaError || vaStatus}). Confirm BVN-linked phone/DOB or retry below.`;
+                statusEl.textContent = `⚠️ Account created, but Squad VA was not issued (${vaError || vaStatus}). Confirm BVN-linked phone/DOB (MM/DD/YYYY) or retry below.`;
                 if (vaTraceId) {
                     traceEl.textContent = `Trace ID: ${vaTraceId}`;
                 }
