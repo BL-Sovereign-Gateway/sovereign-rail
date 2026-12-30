@@ -991,21 +991,31 @@ async function createDynamicSquadCheckoutVA(opts = {}) {
 }
 
 // =========================================================================
-// RETRY VA PROVISIONING FOR EXISTING MERCHANTS
+// RETRY VA PROVISIONING FOR EXISTING MERCHANTS (AUTO-REGISTERED ON APP)
 // =========================================================================
 
-function registerMerchantRetryVaRoute(app, deps = {}) {
+function registerMerchantRetryVaRoute(targetApp, deps = {}) {
+    if (!targetApp || typeof targetApp.post !== "function" || targetApp._merchantRetryVaRegistered) {
+        return;
+    }
+    targetApp._merchantRetryVaRegistered = true;
+
     const normalizePhoneFn = deps.normalizePhoneNumber || normalizePhoneNumber;
-    const findMerchantFn = deps.findMerchantByPhone || (typeof findMerchantByPhone === "function" ? findMerchantByPhone : null);
-    const saveMerchantFn = deps.saveMerchant || (typeof saveMerchant === "function" ? saveMerchant : null);
+    const findMerchantFn = deps.findMerchantByPhone || (async (phone) => {
+        if (typeof findMerchantByPhone === "function") return findMerchantByPhone(phone);
+        if (typeof getMerchantByPhone === "function") return getMerchantByPhone(phone);
+        return null;
+    });
+    const saveMerchantFn = deps.saveMerchant || (async (merchant) => {
+        if (typeof saveMerchant === "function") return saveMerchant(merchant);
+        if (typeof persistMerchants === "function") return persistMerchants();
+    });
     const generateVaFn = deps.generateMerchantVirtualAccount || generateMerchantVirtualAccount;
 
-    app.post("/api/v1/merchants/:phone/retry-va", async (req, res) => {
+    targetApp.post("/api/v1/merchants/:phone/retry-va", async (req, res) => {
         try {
             const cleanPhone = normalizePhoneFn(req.params.phone);
-            const merchant = typeof findMerchantFn === "function"
-                ? await findMerchantFn(cleanPhone)
-                : null;
+            const merchant = await findMerchantFn(cleanPhone);
 
             if (!merchant) {
                 return res.status(404).json({ status: "error", message: "Merchant not found." });
@@ -1033,7 +1043,7 @@ function registerMerchantRetryVaRoute(app, deps = {}) {
                 merchant.vaStatus = "PENDING_PROVIDER";
                 if (cleanBvn) merchant.bvn = cleanBvn;
                 if (normalizedDob) merchant.dob = normalizedDob;
-                if (typeof saveMerchantFn === "function") await saveMerchantFn(merchant);
+                await saveMerchantFn(merchant);
 
                 return res.status(vaResult.status || 424).json({
                     status: "pending",
@@ -1058,13 +1068,19 @@ function registerMerchantRetryVaRoute(app, deps = {}) {
             };
             if (cleanBvn) merchant.bvn = cleanBvn;
             if (normalizedDob) merchant.dob = normalizedDob;
-            if (typeof saveMerchantFn === "function") await saveMerchantFn(merchant);
+            await saveMerchantFn(merchant);
 
             return res.json({ status: "success", merchant, virtualAccount: vaResult });
         } catch (err) {
             return res.status(500).json({ status: "error", message: err.message });
         }
     });
+
+    console.log("✅ Merchant retry-va route registered: POST /api/v1/merchants/:phone/retry-va");
+}
+
+if (typeof app !== "undefined" && app && typeof app.post === "function") {
+    registerMerchantRetryVaRoute(app);
 }
 
 // =========================================================================
