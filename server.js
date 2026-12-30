@@ -730,7 +730,7 @@ function buildProductCheckoutQuote({ productCode, quantity = 1, rawAmount }) {
 }
 
 // =========================================================================
-// UNIFIED SQUAD VA GENERATOR (BUSINESS + INDIVIDUAL + DYNAMIC CHECKOUT)
+// UNIFIED SQUAD VA GENERATOR (INDIVIDUAL ENDPOINT + DYNAMIC CHECKOUT)
 // =========================================================================
 
 const DEFAULT_CORPORATE_SQUAD_BENEFICIARY = String(
@@ -764,12 +764,46 @@ function formatSquadDobStrict(rawDob) {
     return s;
 }
 
+function splitSquadPersonName(input = {}) {
+    const explicitFirst = String(input.first_name || input.firstName || "").trim();
+    const explicitLast = String(input.last_name || input.lastName || "").trim();
+    const explicitMiddle = String(input.middle_name || input.middleName || "").trim();
+
+    if (explicitFirst && explicitLast) {
+        return {
+            firstName: explicitFirst,
+            lastName: explicitLast,
+            middleName: explicitMiddle
+        };
+    }
+
+    const rawFull = String(
+        input.merchantName || input.fullName || input.business_name || input.businessName || ""
+    ).trim();
+    const parts = rawFull.split(/\s+/).filter(Boolean);
+
+    if (parts.length === 0) {
+        return { firstName: explicitFirst, lastName: explicitLast, middleName: explicitMiddle };
+    }
+    if (parts.length === 1) {
+        return { firstName: parts[0], lastName: parts[0], middleName: "" };
+    }
+    if (parts.length === 2) {
+        return { firstName: parts[0], lastName: parts[1], middleName: "" };
+    }
+    return {
+        firstName: parts[0],
+        middleName: explicitMiddle || parts.slice(1, -1).join(" "),
+        lastName: parts[parts.length - 1]
+    };
+}
+
 async function createSquadVirtualAccount(input = {}) {
-    const accountType = String(
-        input.account_type || input.accountType || (input.business_name || input.businessName ? "business" : "individual")
-    )
+    // Squad merchant key is profiled strictly for /virtual-account (individual BVN-backed endpoint).
+    const requestedType = String(input.account_type || input.accountType || "individual")
         .trim()
         .toLowerCase();
+    const accountType = "individual";
 
     const cleanPhone = normalizePhoneNumber(
         input.mobile_num || input.mobileNum || input.phone
@@ -809,64 +843,42 @@ async function createSquadVirtualAccount(input = {}) {
         };
     }
 
-    let endpoint = "";
-    let payload = {};
+    const { firstName, lastName, middleName } = splitSquadPersonName(input);
+    const email = String(input.email || "").trim();
+    const dob = formatSquadDobStrict(input.dob);
 
-    if (accountType === "business") {
-        const businessName = String(
-            input.business_name || input.businessName || input.merchantName || ""
-        ).trim();
-
-        if (!businessName || !corporateBeneficiaryAccount) {
-            return {
-                success: false,
-                source: "NONE",
-                vaStatus: "PENDING_PROVIDER",
-                error: "For business VA: business_name and corporate GTBank beneficiary_account are required"
-            };
-        }
-
-        endpoint = `${SQUAD_BASE_URL}/virtual-account/business`;
-        payload = {
-            customer_identifier: customerIdentifier,
-            business_name: businessName,
-            mobile_num: cleanPhone,
-            bvn,
-            beneficiary_account: corporateBeneficiaryAccount,
-            ...(input.email ? { email: String(input.email).trim() } : {})
-        };
-    } else {
-        const firstName = String(input.first_name || input.firstName || "").trim();
-        const lastName = String(input.last_name || input.lastName || "").trim();
-        const email = String(input.email || "").trim();
-        const dob = formatSquadDobStrict(input.dob);
-
-        if (!firstName || !lastName || !email || !dob || !corporateBeneficiaryAccount) {
-            return {
-                success: false,
-                source: "NONE",
-                vaStatus: "PENDING_PROVIDER",
-                error: "For individual VA: first_name, last_name, email, dob, and beneficiary_account are required"
-            };
-        }
-
-        endpoint = `${SQUAD_BASE_URL}/virtual-account`;
-        payload = {
-            customer_identifier: customerIdentifier,
-            first_name: firstName,
-            last_name: lastName,
-            ...(input.middle_name || input.middleName
-                ? { middle_name: String(input.middle_name || input.middleName).trim() }
-                : {}),
-            mobile_num: cleanPhone,
-            email,
-            bvn,
-            dob,
-            beneficiary_account: corporateBeneficiaryAccount,
-            ...(input.gender ? { gender: String(input.gender).trim() } : {}),
-            ...(input.address ? { address: String(input.address).trim() } : {})
+    if (!firstName || !lastName || !email || !dob || !corporateBeneficiaryAccount) {
+        return {
+            success: false,
+            source: "NONE",
+            vaStatus: "PENDING_PROVIDER",
+            error: "For Squad /virtual-account: first_name, last_name, email, dob, and corporate GTBank beneficiary_account are required"
         };
     }
+
+    if (requestedType === "business") {
+        console.info("ℹ️ Routing business VA request directly to Squad individual /virtual-account endpoint:", {
+            phone: cleanPhone,
+            firstName,
+            lastName,
+            beneficiaryAccount: corporateBeneficiaryAccount
+        });
+    }
+
+    const endpoint = `${SQUAD_BASE_URL}/virtual-account`;
+    const payload = {
+        customer_identifier: customerIdentifier,
+        first_name: firstName,
+        last_name: lastName,
+        ...(middleName ? { middle_name: middleName } : {}),
+        mobile_num: cleanPhone,
+        email,
+        bvn,
+        dob,
+        beneficiary_account: corporateBeneficiaryAccount,
+        ...(input.gender ? { gender: String(input.gender).trim() } : {}),
+        ...(input.address ? { address: String(input.address).trim() } : {})
+    };
 
     try {
         const response = await axios.post(endpoint, payload, {
@@ -874,7 +886,7 @@ async function createSquadVirtualAccount(input = {}) {
                 Authorization: `Bearer ${squadSecretKey}`,
                 "Content-Type": "application/json",
                 Accept: "application/json",
-                "User-Agent": "BL-Sovereign-Gateway/1.0 (+https://www.alltimebusiness.com.ng)"
+                "User-Agent": "BL-Sovereign-Gateway/1.0"
             },
             timeout: 20000
         });
@@ -892,7 +904,7 @@ async function createSquadVirtualAccount(input = {}) {
                 nuban: vaNumber,
                 virtualAccountNumber: vaNumber,
                 bank: vaData.bank_name || MASTER_SQUAD_BANK || "GTBank",
-                accountName: vaData.account_name || input.business_name || `${input.first_name || ""} ${input.last_name || ""}`.trim(),
+                accountName: vaData.account_name || `${firstName} ${lastName}`.trim(),
                 beneficiaryAccount: corporateBeneficiaryAccount,
                 customerIdentifier,
                 vaStatus: "ACTIVE",
@@ -910,48 +922,8 @@ async function createSquadVirtualAccount(input = {}) {
         };
     } catch (error) {
         const statusCode = error?.response?.status || 502;
-        const errMsg = String(error?.response?.data?.message || error?.message || "");
-        const dob = formatSquadDobStrict(input.dob);
-        const email = String(input.email || "").trim();
-        const nameParts = String(
-            input.business_name || input.businessName || input.merchantName || ""
-        ).trim().split(/\s+/).filter(Boolean);
-        const firstName = String(input.first_name || input.firstName || nameParts[0] || "").trim();
-        const lastName = String(
-            input.last_name || input.lastName || (nameParts.length > 1 ? nameParts.slice(1).join(" ") : firstName)
-        ).trim();
-
-        // Only retry as individual VA on schema/DOB errors, never on WAF/403 or BVN/424 blocks.
-        if (
-            accountType === "business" &&
-            !input._skipIndividualFallback &&
-            statusCode !== 403 &&
-            statusCode !== 424 &&
-            /dob/i.test(errMsg) &&
-            firstName &&
-            lastName &&
-            email &&
-            dob
-        ) {
-            console.warn("↪️ Business VA rejected on dob; retrying as individual Squad VA:", {
-                phone: cleanPhone,
-                firstName,
-                lastName,
-                dob,
-                beneficiaryAccount: corporateBeneficiaryAccount,
-                errMsg
-            });
-            return createSquadVirtualAccount({
-                ...input,
-                _skipIndividualFallback: true,
-                account_type: "individual",
-                first_name: firstName,
-                last_name: lastName,
-                email,
-                dob,
-                corporate_beneficiary_account: corporateBeneficiaryAccount
-            });
-        }
+        const headers = error?.response?.headers || {};
+        const traceId = headers["cf-ray"] || headers["x-amzn-requestid"] || headers["x-request-id"] || null;
 
         return {
             success: false,
@@ -960,6 +932,7 @@ async function createSquadVirtualAccount(input = {}) {
             vaStatus: "PENDING_PROVIDER",
             error: error.response?.data?.message || error.message || "Squad virtual account creation failed",
             status: statusCode,
+            traceId,
             details: error.response?.data || null
         };
     }
@@ -969,10 +942,7 @@ async function generateMerchantVirtualAccount(merchantData = {}) {
     return createSquadVirtualAccount({
         ...merchantData,
         corporate_beneficiary_account: DEFAULT_CORPORATE_SQUAD_BENEFICIARY,
-        account_type:
-            merchantData.account_type ||
-            merchantData.accountType ||
-            "business"
+        account_type: "individual"
     });
 }
 
@@ -987,8 +957,10 @@ async function createDynamicSquadCheckoutVA(opts = {}) {
     const bvnDigits = String(opts.bvn || "").replace(/\D/g, "");
     if (bvnDigits.length === 11) {
         const liveVa = await createSquadVirtualAccount({
-            account_type: "business",
-            business_name: MASTER_SQUAD_ACCOUNT_NAME,
+            account_type: "individual",
+            first_name: opts.firstName || opts.first_name || "Tope",
+            last_name: opts.lastName || opts.last_name || "Ogegbo",
+            merchantName: opts.merchantName || MASTER_SQUAD_ACCOUNT_NAME,
             corporate_beneficiary_account: DEFAULT_CORPORATE_SQUAD_BENEFICIARY,
             customer_identifier: customerIdentifier,
             mobile_num: cleanPhone || CORPORATE_MERCHANT_PHONE,
@@ -1047,6 +1019,7 @@ function registerMerchantRetryVaRoute(app, deps = {}) {
             const mergedMerchant = {
                 ...merchant,
                 ...body,
+                account_type: "individual",
                 phone: cleanPhone,
                 mobile_num: cleanMobileNum,
                 ...(cleanBvn ? { bvn: cleanBvn } : {}),
@@ -1066,6 +1039,7 @@ function registerMerchantRetryVaRoute(app, deps = {}) {
                     status: "pending",
                     vaStatus: "PENDING_PROVIDER",
                     message: vaResult.error || "Squad VA provisioning still pending.",
+                    traceId: vaResult.traceId || null,
                     details: vaResult.details || null
                 });
             }
